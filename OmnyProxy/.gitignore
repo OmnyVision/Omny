@@ -1,0 +1,9 @@
+bin/
+*.exe
+*.test
+/omny-proxy
+spool.dat
+.aiforopenide/
+.idea/
+
+spool.dat.*

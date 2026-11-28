@@ -1,0 +1,2 @@
+ALTER TABLE lld_rule DROP COLUMN IF EXISTS updated_at;
+ALTER TABLE lld_rule DROP COLUMN IF EXISTS created_at;

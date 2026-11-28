@@ -1,0 +1,182 @@
+# Omny — production-стек (все сервисы в контейнерах)
+# Запуск: docker compose up -d --build
+# Сборка Go-сервисов использует контекст родительского каталога (monorepo replace-директивы).
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.16.1-pg16
+    container_name: omny-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omny}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-omny}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omny} -d ${POSTGRES_DB:-omny}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2.10.22-alpine
+    container_name: omny-nats
+    restart: unless-stopped
+    command: ["-js", "-m", "8222", "-sd", "/data"]
+    ports:
+      - "${NATS_CLIENT_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  omny-server:
+    image: omny-server:0.1.0
+    build:
+      context: ..
+      dockerfile: omny-server/Dockerfile
+    container_name: omny-server
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-server.yaml"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omny}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-omny}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+    volumes:
+      - ./config/omny-server.yaml:/etc/omny/omny-server.yaml:ro
+      - poll_journal:/var/lib/omny-server/poll
+    ports:
+      - "8080:8080"    # REST API
+      - "9090:9090"    # gRPC (proxy/gateway)
+      - "10051:10051"  # trapper (активные агенты)
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-frontend:
+    image: omny-frontend:0.1.0
+    build:
+      context: ../omny-frontend
+      dockerfile: Dockerfile
+    container_name: omny-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-808}:80"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+
+  omny-webservice:
+    image: omny-webservice:0.1.0
+    build:
+      context: ..
+      dockerfile: omny-webservice/Dockerfile
+    container_name: omny-webservice
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-webservice.yaml"]
+    volumes:
+      - ./config/omny-webservice.yaml:/etc/omny/omny-webservice.yaml:ro
+    ports:
+      - "8081:8081"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8081/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-gateway:
+    image: omny-gateway:0.1.0
+    build:
+      context: ..
+      dockerfile: omny-gateway/Dockerfile
+    container_name: omny-gateway
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-gateway.yaml"]
+    volumes:
+      - ./config/omny-gateway.yaml:/etc/omny/omny-gateway.yaml:ro
+    ports:
+      - "9091:9091"        # gRPC GatewayService
+      - "10162:162/udp"    # SNMP traps
+      - "9092:9092"        # HTTP health/readiness
+    depends_on:
+      - omny-server
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9092/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-proxy:
+    image: omny-proxy:0.1.0
+    build:
+      context: ..
+      dockerfile: omny-proxy/Dockerfile
+    container_name: omny-proxy
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-proxy.yaml"]
+    volumes:
+      - ./config/omny-proxy.yaml:/etc/omny/omny-proxy.yaml:ro
+      - proxy_spool:/var/lib/omny-proxy
+    ports:
+      - "10052:10052"  # trapper для локальных агентов
+      - "10053:10053"  # HTTP health/readiness
+    depends_on:
+      - omny-server
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:10053/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-agent:
+    image: omny-agent:0.1.0
+    build:
+      context: ..
+      dockerfile: omny-agent/Dockerfile
+    container_name: omny-agent
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-agent.yaml"]
+    volumes:
+      - /var/log:/var/log:ro
+      - agent-data:/var/lib/omny-agent
+      - ./config/omny-agent.yaml:/etc/omny/omny-agent.yaml:ro
+    ports:
+      - "10050:10050"  # пассивный режим
+      - "10055:10055"  # HTTP health/readiness
+    networks:
+      default:
+        aliases:
+          - omny-self
+    depends_on:
+      - omny-server
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:10055/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  agent-data:
+  poll_journal:
+  postgres_data:
+  nats_data:
+  proxy_spool:

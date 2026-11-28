@@ -1,0 +1,9 @@
+Omny развёрнут в кластере.
+
+Доступ к frontend: kubectl get service {{ include "omny.fullname" . }}-frontend
+
+Секреты: postgres.password и server.jwtSecret задаются через --set или Secret.
+
+{{- if and .Values.nats.enabled (not (dig "enabled" true (default dict .Values.nats.persistence))) }}
+JetStream использует временное хранилище. Пересоздание pod удалит сообщения и позиции consumers.
+{{- end }}

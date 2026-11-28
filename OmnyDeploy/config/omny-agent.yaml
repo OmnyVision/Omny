@@ -1,0 +1,19 @@
+Server: "0.0.0.0/0"
+ServerActive: "omny-server:10051"
+Hostname: "omny-self"
+HostMetadata: "linux omny"
+ActiveFormat: line  # line или zbxd
+ListenPort: 10050
+HealthListen: ":10055"
+Timeout: 3
+QueueDir: "/var/lib/omny-agent"
+QueueBytes: 268435456
+
+# Логи ВМ (опционально)
+Logs:
+  Enabled: true
+  Sources:
+    - Name: "auth"
+      Path: "/var/log/auth.log"
+    - Name: "syslog"
+      Path: "/var/log/syslog"

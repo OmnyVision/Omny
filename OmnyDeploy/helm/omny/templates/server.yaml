@@ -1,0 +1,95 @@
+{{- if .Values.server.enabled }}
+{{- $journal := default dict .Values.server.pollJournal }}
+{{- $claim := default (printf "%s-poll-journal" (include "omny.fullname" .)) $journal.existingClaim }}
+{{- if not $journal.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ default "ReadWriteOnce" $journal.accessMode | quote }}]
+  resources:
+    requests:
+      storage: {{ default "1Gi" $journal.size | quote }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "omny.fullname" . }}-server
+spec:
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  replicas: {{ .Values.server.replicas }}
+  selector:
+    matchLabels:
+      app: {{ include "omny.fullname" . }}-server
+  template:
+    metadata:
+      labels:
+        app: {{ include "omny.fullname" . }}-server
+    spec:
+      containers:
+        - name: server
+          image: {{ .Values.server.image | quote }}
+          args: ["-config", "/etc/omny/omny-server.yaml"]
+          env:
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.user | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "omny.fullname" . }}-secret
+                  key: postgres-password
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "omny.fullname" . }}-secret
+                  key: jwt-secret
+          ports:
+            - containerPort: 8080
+            - containerPort: 9090
+            - containerPort: 10051
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: poll-journal
+              mountPath: /var/lib/omny-server/poll
+            - name: config
+              mountPath: /etc/omny/omny-server.yaml
+              subPath: omny-server.yaml
+      volumes:
+        - name: poll-journal
+          persistentVolumeClaim:
+            claimName: {{ $claim }}
+        - name: config
+          configMap:
+            name: {{ include "omny.fullname" . }}-server-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "omny.fullname" . }}-server
+spec:
+  selector:
+    app: {{ include "omny.fullname" . }}-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+    - name: grpc
+      port: 9090
+      targetPort: 9090
+    - name: trapper
+      port: 10051
+      targetPort: 10051
+{{- end }}

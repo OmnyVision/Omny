@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: Install protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: "28.3"
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - run: make install-tools
+      - name: Check protobuf generation
+        run: make check
+      - name: Reject a stale generated file
+        run: |
+          printf '\n' >> proxy/v1/proxy.pb.go
+          if make check; then exit 1; fi
+          git restore -- proxy/v1/proxy.pb.go
+
+  compatibility:
+    env:
+      BASELINE_SHA: ${{ vars.OMNY_PROTO_BASELINE_SHA }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - uses: bufbuild/buf-setup-action@v1
+        with:
+          version: '1.50.0'
+      - name: Check schema compatibility
+        run: make compatibility
+      - name: Check exported Go selectors and RPC methods
+        run: make go-api
+      - name: Exercise compatible and breaking schema changes
+        run: python3 verify/compatibility_test.py

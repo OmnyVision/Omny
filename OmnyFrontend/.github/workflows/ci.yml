@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node --version && npm --version
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  incompatible-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Verify the Node.js engine requirement
+        run: |
+          node --version && npm --version
+          if npm ci > "$RUNNER_TEMP/npm-ci.log" 2>&1; then exit 1; fi
+          cat "$RUNNER_TEMP/npm-ci.log"
+          grep -F EBADENGINE "$RUNNER_TEMP/npm-ci.log"
+
+  alpine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --no-cache --progress=plain -t omny-frontend:ci .
+      - run: |
+          docker run -d --name frontend --add-host omny-server:127.0.0.1 -p 127.0.0.1:18080:80 omny-frontend:ci
+          curl --retry 10 --retry-connrefused --max-time 5 --fail http://127.0.0.1:18080/login > /dev/null
+      - name: Check login and language in Chrome
+        env:
+          FRONTEND_URL: http://127.0.0.1:18080
+        run: |
+          chromedriver --port=9515 > "$RUNNER_TEMP/chromedriver.log" 2>&1 &
+          driver_pid=$!
+          trap 'kill "$driver_pid" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --max-time 5 --fail http://127.0.0.1:9515/status
+          go test -v -timeout 90s verify/browser_test.go
+      - if: always()
+        run: docker rm -f frontend

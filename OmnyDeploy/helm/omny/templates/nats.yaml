@@ -1,0 +1,97 @@
+{{- if .Values.nats.enabled }}
+{{- $name := printf "%s-nats" (include "omny.fullname" .) }}
+{{- $storage := mergeOverwrite (dict "enabled" true "size" "10Gi" "existingClaim" "" "storageClass" "") (default dict .Values.nats.persistence) }}
+{{- $claim := default (printf "%s-data" $name) $storage.existingClaim }}
+{{- $desired := ternary $claim "" $storage.enabled }}
+{{- if .Release.IsUpgrade }}
+{{- with lookup "apps/v1" "Deployment" .Release.Namespace $name }}
+{{- $previous := "" }}
+{{- range .spec.template.spec.volumes }}
+{{- if and (eq .name "jetstream") .persistentVolumeClaim }}
+{{- $previous = .persistentVolumeClaim.claimName }}
+{{- end }}
+{{- end }}
+{{- $annotations := default dict .spec.template.metadata.annotations }}
+{{- if and (or (ne $previous $desired) (not (hasKey $annotations "omny.dev/jetstream-storage"))) (or (gt (int .spec.replicas) 0) (gt (int .status.replicas) 0)) }}
+{{- fail "JetStream storage transition: back up streams and durable consumers, verify a trial restore, then scale the old NATS Deployment to zero and wait for its pods to terminate before upgrading." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $storage.enabled (not $storage.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $storage.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $storage.size | quote }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "omny.fullname" . }}-nats
+spec:
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ include "omny.fullname" . }}-nats
+  template:
+    metadata:
+      annotations:
+        omny.dev/jetstream-storage: {{ default "ephemeral" $desired | quote }}
+      labels:
+        app: {{ include "omny.fullname" . }}-nats
+    spec:
+      {{- if $storage.enabled }}
+      securityContext:
+        fsGroup: 1000
+        runAsUser: 1000
+        runAsGroup: 1000
+      volumes:
+        - name: jetstream
+          persistentVolumeClaim:
+            claimName: {{ $claim }}
+      {{- end }}
+      containers:
+        - name: nats
+          image: {{ .Values.nats.image | quote }}
+          args: ["-js", "-m", "8222", "-sd", "/data"]
+          readinessProbe:
+            httpGet:
+              path: /healthz?js-enabled-only=true
+              port: 8222
+          {{- if $storage.enabled }}
+          volumeMounts:
+            - name: jetstream
+              mountPath: /data
+          {{- end }}
+          ports:
+            - containerPort: 4222
+            - containerPort: 8222
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "omny.fullname" . }}-nats
+spec:
+  selector:
+    app: {{ include "omny.fullname" . }}-nats
+  ports:
+    - name: client
+      port: 4222
+      targetPort: 4222
+    - name: monitor
+      port: 8222
+      targetPort: 8222
+{{- end }}

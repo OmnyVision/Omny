@@ -1,0 +1,6 @@
+bin/
+*.exe
+*.test
+.aiforopenide/
+.idea/
+/verify/baseline

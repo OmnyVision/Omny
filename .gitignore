@@ -1,0 +1,9 @@
+.aiforopenide/
+.gigacode/
+.idea/
+/.local-stack.*/
+/OmnyLoad/
+/omny-pkg
+/omny-proto
+.DS_Store
+__pycache__/

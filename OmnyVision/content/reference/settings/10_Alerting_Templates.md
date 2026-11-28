@@ -1,0 +1,163 @@
+# Настройка алертинга и шаблонов
+
+Как работать с шаблонами, действиями, медиа-типами, окнами обслуживания и
+уведомлениями через REST API и веб-интерфейс.
+
+Все запросы ниже — к `/api/v1` с заголовком `Authorization: Bearer <JWT>`.
+Запись (`POST`/`PUT`/`DELETE`) доступна только роли `admin`.
+
+---
+
+## 1. Шаблоны (templates)
+
+Шаблон — переиспользуемый набор конфигурации с наследованием, макросами и версиями.
+
+### Создание и наследование
+
+```bash
+# создать шаблоны
+curl -X POST /api/v1/templates -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' -d '{"name":"Linux base","description":"..."}'
+curl -X POST /api/v1/templates -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' -d '{"name":"Linux base + DB"}'
+
+# связать child -> parent (наследование)
+curl -X POST /api/v1/templates/$CHILD/links -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' -d '{"parent_templateid":$PARENT}'
+```
+
+### Макросы
+
+```bash
+# задать макрос {$PORT} = 5432
+curl -X POST /api/v1/templates/$ID/macros -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' -d '{"macro":"{$PORT}","value":"5432"}'
+```
+
+Макросы раскрываются в `name` и `key` элементов. Приоритет: parent → child (child
+переопределяет parent). Циклическое наследование отклоняется.
+
+### Effective config
+
+```bash
+curl /api/v1/templates/$ID/effective -H 'Authorization: Bearer $TOKEN'
+```
+
+Возвращает итоговые макросы (с `origin`) и элементы после наследования.
+
+### Версии
+
+```bash
+# создать версию (snapshot макросов)
+curl -X POST /api/v1/templates/$ID/versions -H 'Authorization: Bearer $TOKEN'
+
+# опубликовать / откатить
+curl -X POST /api/v1/templates/$ID/versions/$V/publish -H 'Authorization: Bearer $TOKEN'
+curl -X POST /api/v1/templates/$ID/versions/$V/rollback -H 'Authorization: Bearer $TOKEN'
+```
+
+`publish` делает версию опубликованной (архивируя остальные); `rollback` восстанавливает
+указанную версию как опубликованную.
+
+---
+
+## 2. Медиа-типы (media types)
+
+Каналы доставки уведомлений: `webhook`, `smtp`, `script`.
+
+```bash
+# webhook
+curl -X POST /api/v1/mediatypes -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Ops webhook","type":"webhook","config":{"url":"https://hooks.example.com/x"}}'
+
+# smtp
+curl -X POST /api/v1/mediatypes -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Mail","type":"smtp","config":{"server":"smtp.example.com:587","from":"omny@example.com","username":"...","password":"REPLACE_WITH_YOUR_PASSWORD"}}'
+
+# script (выключен по умолчанию — включить явно)
+curl -X POST /api/v1/mediatypes -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Script","type":"script","config":{"command":"/usr/local/bin/notify.sh","enabled":true}}'
+```
+
+Секреты (пароль SMTP, URL webhook) хранятся в `config`; не логируются.
+
+---
+
+## 3. Действия (actions)
+
+Действие — правило: при событии, удовлетворяющем условиям, выполнить операции
+(отправка уведомления).
+
+```bash
+# создать действие
+curl -X POST /api/v1/actions -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Notify on critical","status":0,"esc_period":"1h"}'
+```
+
+Условия (`action_conditions`) и операции (`action_operations`) добавляются через
+store/API. Поддерживаемые условия: severity (`>=`/`=`/`<=`), имя проблемы
+(`contains`/`=`), имя хоста (`contains`/`=`).
+
+---
+
+## 4. Окна обслуживания (maintenance)
+
+Подавляют уведомления на время плановых работ (событие/проблема сохраняются).
+
+```bash
+curl -X POST /api/v1/maintenance -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"DB upgrade","active_since":1730000000,"active_till":1730003600,"status":0}'
+```
+
+`active_since`/`active_till` — epoch-секунды (0 = без ограничения).
+
+---
+
+## 5. Уведомления (alerts)
+
+История доставки и повтор.
+
+```bash
+# список уведомлений
+curl /api/v1/alerts -H 'Authorization: Bearer $TOKEN'
+
+# повторить неудачную доставку
+curl -X POST /api/v1/alerts/$ALERTID/retry -H 'Authorization: Bearer $TOKEN'
+
+# попытки доставки
+curl /api/v1/alerts/$ALERTID/deliveries -H 'Authorization: Bearer $TOKEN'
+```
+
+Статусы: `0` pending, `1` sent, `2` failed, `3` recovered. Повтор — экспоненциальный
+backoff (до 5 попыток).
+
+---
+
+## 6. Веб-интерфейс
+
+Страницы в сайдбаре (секция System):
+
+- **Templates** — список/создание, effective config, макросы, версии, link parent.
+- **Actions** — список/создание действий.
+- **Media types** — список/создание каналов.
+- **Maintenance** — окна обслуживания.
+- **Alerts** — история доставки + Retry.
+
+---
+
+## 7. Подавление событий (suppressions)
+
+Правила подавления уведомлений по условиям.
+
+```bash
+curl -X POST /api/v1/suppressions -H 'Authorization: Bearer $TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Ignore test env","conditions":{"host_contains":"test-"},"status":0}'
+```
+
+Поддерживаемые ключи условий: `severity_min`, `name_contains`, `host_contains`.

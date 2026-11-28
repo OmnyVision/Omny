@@ -1,0 +1,21 @@
+name: JetStream persistence
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - run: bash verify/jetstream-render.sh
+      - uses: helm/kind-action@v1
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: false
+      - run: go install github.com/nats-io/natscli/nats@v0.2.4
+      - run: bash verify/jetstream-cluster.sh

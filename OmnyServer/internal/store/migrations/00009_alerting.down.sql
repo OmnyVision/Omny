@@ -1,0 +1,15 @@
+DROP TABLE IF EXISTS event_tags;
+DROP TABLE IF EXISTS notification_templates;
+DROP TABLE IF EXISTS escalation_steps;
+DROP TABLE IF EXISTS escalations;
+DROP TABLE IF EXISTS event_correlations;
+DROP TABLE IF EXISTS event_suppressions;
+DROP TABLE IF EXISTS maintenance_windows;
+DROP TABLE IF EXISTS timeperiods;
+DROP TABLE IF EXISTS alert_deliveries;
+DROP TABLE IF EXISTS alerts;
+DROP TABLE IF EXISTS user_media;
+DROP TABLE IF EXISTS action_operations;
+DROP TABLE IF EXISTS action_conditions;
+DROP TABLE IF EXISTS actions;
+DROP TABLE IF EXISTS media_types;

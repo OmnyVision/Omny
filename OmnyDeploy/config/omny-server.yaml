@@ -1,0 +1,26 @@
+listen: ":8080"
+grpc_listen: ":9090"
+trapper_listen: ":10051"
+gateway: "omny-gateway:9091"
+db:
+  dsn: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable"
+  max_open_conns: 20
+  max_idle_conns: 10
+nats:
+  url: "nats://nats:4222"
+  stream: "omny"
+jwt_secret: "${JWT_SECRET}"
+workers:
+  pollers: 10
+  preprocessors: 5
+  triggers: 5
+  alerters: 2
+  discoverers: 1
+  housekeepers: 1
+logging:
+  level: "info"
+  format: "json"
+
+# Логи ВМ
+logs:
+  retention_days: 3

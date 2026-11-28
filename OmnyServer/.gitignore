@@ -1,0 +1,6 @@
+bin/
+*.exe
+*.test
+/omny-server
+.aiforopenide/
+.idea/

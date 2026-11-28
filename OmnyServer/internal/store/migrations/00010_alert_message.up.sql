@@ -1,0 +1,2 @@
+ALTER TABLE alerts ADD COLUMN subject text NOT NULL DEFAULT '';
+ALTER TABLE alerts ADD COLUMN message text NOT NULL DEFAULT '';

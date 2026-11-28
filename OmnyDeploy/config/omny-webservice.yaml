@@ -1,0 +1,2 @@
+listen: ":8081"
+server_url: "http://omny-server:8080"

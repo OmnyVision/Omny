@@ -1,0 +1,134 @@
+syntax = "proto3";
+
+package omny.proxy.v1;
+
+option go_package = "omny.dev/proto/proxy/v1;proxyv1";
+
+// ProxyService is the internal gRPC API between omny-server and omny-proxy.
+service ProxyService {
+  // Конфигурация прокси и признак поддержки подтверждений по sample_id.
+  // Отправитель включает поштучный режим после получения supports_sample_results.
+  rpc GetConfig(ProxyConfigRequest) returns (ProxyConfig);
+
+  // Приём одной партии за RPC с общим batch_id во всех фрагментах и в финальном ответе.
+  // Повтор той же партии сохраняет batch_id. Новая нарезка получает новый batch_id и сохраняет sample_id.
+  // Для партии с ID сервер возвращает один результат на каждый уникальный переданный sample_id.
+  // stored подтверждает commit или проверенную квитанцию идентичной записи. Изменение содержимого
+  // при том же ID даёт rejected. retry означает временную ошибку, rejected — постоянный отказ с причиной.
+  // До проверки всего ответа отправитель удерживает партию. Чужой batch_id или sample_id, повтор
+  // результата и неизвестный ненулевой статус делают весь ответ непригодным. Пропущенный ID,
+  // unspecified и retry остаются в очереди, rejected переносится на разбор, stored можно удалить.
+  // При потере ответа или откате сервера к суммарному ответу партия остаётся для повтора.
+  // Сервер сохраняет прежнюю статистику для старых клиентов.
+  rpc SendData(stream ProxyData) returns (SendDataResponse);
+}
+
+// ProxyConfigRequest identifies the proxy requesting its configuration.
+message ProxyConfigRequest {
+  string name = 1;     // proxy name
+  string version = 2;  // proxy version
+  string hostname = 3; // proxy hostname
+  bool supports_logs = 4;
+}
+
+// ProxyConfig is the monitoring configuration for a proxy.
+message ProxyConfig {
+  string config_id = 1;          // snapshot id reported back by the proxy
+  repeated ProxyHost hosts = 2;  // hosts (and their items) to monitor
+  bool supports_sample_results = 3;
+}
+
+// ProxyHost describes a monitored host and its items.
+message ProxyHost {
+  uint64 hostid = 1;
+  string name = 2;
+  repeated ProxyItem items = 3;
+  bool accepts_logs = 4;
+}
+
+// ProxyItem describes a single item the proxy must collect.
+message ProxyItem {
+  uint64 itemid = 1;
+  string key = 2;        // item key, e.g. "system.cpu.load[all,avg1]"
+  int32 type = 3;        // item type (agent, SNMP, HTTP, ...)
+  string delay = 4;      // poll interval, e.g. "30"
+  int32 value_type = 5;  // value type (float/uint/str/text/log)
+  repeated ProxyPreprocessingStep preprocessing = 6;
+
+  // Collector parameters (JSON-serialized for maps/jsonb).
+  string params = 7;    // JSON object (url/method/expression/function/key/...)
+  string headers = 8;   // JSON object of HTTP headers
+  string auth_ref = 9;  // credential reference
+  int32 timeout = 10;   // seconds; 0 = default
+  int32 retries = 11;   // retry count; 0 = default
+  uint64 master_itemid = 12;  // for dependent items
+  uint64 security_profile_id = 13;
+}
+
+// ProxyPreprocessingStep is one step of the value preprocessing chain.
+message ProxyPreprocessingStep {
+  int32 type = 1;    // step type
+  string params = 2; // serialized step parameters
+}
+
+// Фрагмент партии с измерениями одного хоста.
+message ProxyData {
+  uint64 hostid = 1;
+  string host = 2;
+  string config_id = 3;         // config snapshot this data belongs to
+  repeated ProxyValue values = 4;
+  string batch_id = 5;
+  repeated ProxyLog logs = 6;
+}
+
+// ProxyValue is a single collected value.
+message ProxyValue {
+  uint64 itemid = 1;
+  string key = 2;
+  string value = 3;
+  int64 clock = 4;
+  int64 ns = 5;
+
+  // Log-item fields (only for log items).
+  int64 lastlogsize = 6;
+  int64 mtime = 7;
+  int32 logeventid = 8;
+  int32 severity = 9;
+  string source = 10;
+  int64 timestamp = 11;
+  string sample_id = 12;
+}
+
+// Результат приёма одного измерения и машинно-читаемая причина.
+message SampleResult {
+  enum Status {
+    unspecified = 0;
+    stored = 1;
+    retry = 2;
+    rejected = 3;
+  }
+
+  string sample_id = 1;
+  Status status = 2;
+  string reason = 3;
+}
+
+// SendDataResponse is the server's ack with processing statistics.
+message SendDataResponse {
+  bool success = 1;
+  string info = 2;      // human-readable "processed: N; failed: M; total: T"
+  int64 processed = 3;
+  int64 failed = 4;
+  int64 total = 5;
+  string batch_id = 6;
+  repeated SampleResult results = 7;
+}
+
+message ProxyLog {
+  string sample_id = 1;
+  string source = 2;
+  string severity = 3;
+  string message = 4;
+  int64 clock = 5;
+  int64 ns = 6;
+}

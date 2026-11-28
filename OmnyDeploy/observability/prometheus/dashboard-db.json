@@ -1,0 +1,45 @@
+{
+  "title": "Omny — Database",
+  "uid": "omny-db",
+  "panels": [
+    {
+      "title": "DB pool connections",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "omny_db_pool_acquired" },
+        { "expr": "omny_db_pool_idle" },
+        { "expr": "omny_db_pool_max" }
+      ]
+    },
+    {
+      "title": "DB query latency (avg)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "rate(omny_db_query_nanos_total[5m]) / clamp_min(rate(omny_db_query_count[5m]), 0.001)" }
+      ]
+    },
+    {
+      "title": "Hypertable size",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "omny_hypertable_size_bytes" }
+      ]
+    },
+    {
+      "title": "Hypertable chunks (compressed)",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "omny_hypertable_chunks" },
+        { "expr": "omny_hypertable_compressed_chunks" }
+      ]
+    },
+    {
+      "title": "Retention applied",
+      "type": "timeseries",
+      "targets": [
+        { "expr": "omny_retention_items_deleted" },
+        { "expr": "omny_retention_errors" }
+      ]
+    }
+  ]
+}

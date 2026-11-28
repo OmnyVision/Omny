@@ -1,0 +1,44 @@
+# Omny Helm values.
+# Секреты задаются через --set или Kubernetes Secrets, НЕ в этом файле.
+
+postgres:
+  enabled: true
+  image: timescale/timescaledb:2.16.1-pg16
+  user: omny
+  # password задаётся через --set postgres.password=<secret>
+  password: ""
+  database: omny
+  storage: 10Gi
+
+nats:
+  enabled: true
+  image: nats:2.10.22-alpine
+  persistence:
+    enabled: true
+    size: 10Gi
+    storageClass: ""
+    existingClaim: ""
+
+server:
+  pollJournal:
+    size: 1Gi
+    accessMode: ReadWriteOnce
+    existingClaim: ""
+  enabled: true
+  image: omny-server:0.1.0
+  # jwtSecret задаётся через --set server.jwtSecret=<secret>
+  jwtSecret: ""
+  replicas: 1
+
+frontend:
+  enabled: true
+  image: omny-frontend:0.1.0
+
+agent:
+  enabled: false
+proxy:
+  enabled: false
+gateway:
+  enabled: false
+webservice:
+  enabled: false

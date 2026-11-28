@@ -1,0 +1,162 @@
+# Omny — production-стек (готовые образы, без сборки)
+# Используется на ВМ с предзагруженными образами (docker load).
+# Секреты передаются через переменные окружения (см. .env.example).
+
+services:
+  postgres:
+    image: timescale/timescaledb:2.16.1-pg16
+    container_name: omny-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omny}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-omny}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omny} -d ${POSTGRES_DB:-omny}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2.10.22-alpine
+    container_name: omny-nats
+    restart: unless-stopped
+    command: ["-js", "-m", "8222", "-sd", "/data"]
+    volumes:
+      - nats_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  omny-server:
+    image: omny-server:0.1.0
+    container_name: omny-server
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-server.yaml"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omny}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-omny}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+    volumes:
+      - ./config/omny-server.yaml:/etc/omny/omny-server.yaml:ro
+      - poll_journal:/var/lib/omny-server/poll
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+      - "10051:10051"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-frontend:
+    image: omny-frontend:0.1.0
+    container_name: omny-frontend
+    restart: unless-stopped
+    ports:
+      - "808:80"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+
+  omny-webservice:
+    image: omny-webservice:0.1.0
+    container_name: omny-webservice
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-webservice.yaml"]
+    volumes:
+      - ./config/omny-webservice.yaml:/etc/omny/omny-webservice.yaml:ro
+    ports:
+      - "8081:8081"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8081/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-gateway:
+    image: omny-gateway:0.1.0
+    container_name: omny-gateway
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-gateway.yaml"]
+    volumes:
+      - ./config/omny-gateway.yaml:/etc/omny/omny-gateway.yaml:ro
+    ports:
+      - "9091:9091"
+      - "10162:162/udp"
+      - "9092:9092"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9092/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-proxy:
+    image: omny-proxy:0.1.0
+    container_name: omny-proxy
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-proxy.yaml"]
+    volumes:
+      - ./config/omny-proxy.yaml:/etc/omny/omny-proxy.yaml:ro
+      - proxy_spool:/var/lib/omny-proxy
+    ports:
+      - "10052:10052"
+      - "10053:10053"
+    depends_on:
+      omny-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:10053/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omny-agent:
+    image: omny-agent:0.1.0
+    container_name: omny-agent
+    restart: unless-stopped
+    command: ["-config", "/etc/omny/omny-agent.yaml"]
+    volumes:
+      - /var/log:/var/log:ro
+      - agent-data:/var/lib/omny-agent
+      - ./config/omny-agent.yaml:/etc/omny/omny-agent.yaml:ro
+    ports:
+      - "10050:10050"
+      - "10055:10055"
+    networks:
+      default:
+        aliases:
+          - omny-self
+    depends_on:
+      omny-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:10055/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  agent-data:
+  poll_journal:
+  postgres_data:
+  nats_data:
+  proxy_spool:

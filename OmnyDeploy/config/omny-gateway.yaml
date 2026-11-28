@@ -1,0 +1,3 @@
+grpc_listen: ":9091"
+snmptrap_listen: ":162"
+health_listen: ":9092"

@@ -1,0 +1,1 @@
+ALTER TABLE item_prototypes ADD COLUMN IF NOT EXISTS type integer NOT NULL DEFAULT 0;

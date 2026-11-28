@@ -1,0 +1,8 @@
+mode: active
+server: "omny-server:9090"
+trapper_listen: ":10052"
+health_listen: ":10053"
+spool:
+  path: "/var/lib/omny-proxy/spool.dat"
+  max_size_mb: 1024
+  flush_interval: "5s"

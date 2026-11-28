@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package omny.gateway.v1;
+
+option go_package = "omny.dev/proto/gateway/v1;gatewayv1";
+
+// GatewayService is the internal gRPC API between omny-server and omny-gateway.
+service GatewayService {
+  // CollectJMX requests a single JMX attribute value from a Java application.
+  rpc CollectJMX(JMXRequest) returns (JMXResponse);
+
+  // CollectSNMP requests a single SNMP value (GET/WALK/BULK) from a device.
+  rpc CollectSNMP(SNMPRequest) returns (SNMPResponse);
+}
+
+// JMXRequest describes a JMX attribute to read.
+message JMXRequest {
+  string host = 1;         // target host
+  int32 port = 2;          // JMX/RMI port
+  string object_name = 3;  // JMX ObjectName
+  string attribute = 4;    // attribute name
+  string username = 5;     // optional authentication
+  string password = 6;     // optional authentication
+}
+
+// JMXResponse carries the read value or an error.
+message JMXResponse {
+  bool success = 1;
+  string value = 2;
+  string error = 3;
+}
+
+// SNMPRequest describes an SNMP value to read.
+message SNMPRequest {
+  string host = 1;         // target host
+  int32 port = 2;          // SNMP port (default 161)
+  string version = 3;      // v1 | v2c | v3
+  string community = 4;    // v1/v2c community string
+  string oid = 5;          // OID to read
+  string mode = 6;         // get | walk | bulk
+  string username = 7;     // v3 security name
+  string security_level = 8; // noAuthNoPriv | authNoPriv | authPriv
+  string auth_protocol = 9;  // MD5 | SHA | SHA256
+  string auth_password = 10;
+  string priv_protocol = 11; // DES | AES
+  string priv_password = 12;
+}
+
+// SNMPResponse carries the read value or an error.
+message SNMPResponse {
+  bool success = 1;
+  string value = 2;
+  string error = 3;
+}

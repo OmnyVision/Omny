@@ -1,0 +1,157 @@
+openapi: 3.0.3
+info:
+  title: Omny API
+  version: 1.0.0
+  description: REST API системы мониторинга Omny.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /auth/login:
+    post:
+      summary: Аутентификация (JWT)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: JWT-токен
+  /hosts:
+    get:
+      summary: Список хостов
+      responses:
+        '200':
+          description: OK
+    post:
+      summary: Создать хост (admin)
+      responses:
+        '201':
+          description: Created
+  /hosts/{id}:
+    get:
+      summary: Получить хост
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: OK }
+    put:
+      summary: Обновить хост (admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: OK }
+    delete:
+      summary: Удалить хост (admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '204': { description: No Content }
+  /items:
+    get:
+      summary: Список элементов данных
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать элемент (admin)
+      responses:
+        '201': { description: Created }
+  /history:
+    get:
+      summary: История значений
+      parameters:
+        - { name: itemids, in: query, required: true, schema: { type: string } }
+        - { name: time_from, in: query, required: true, schema: { type: integer } }
+        - { name: time_till, in: query, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: OK }
+  /trends:
+    get:
+      summary: Тренды (почасовые агрегаты)
+      parameters:
+        - { name: itemids, in: query, required: true, schema: { type: string } }
+        - { name: time_from, in: query, required: true, schema: { type: integer } }
+        - { name: time_till, in: query, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: OK }
+  /triggers:
+    get:
+      summary: Список триггеров
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать триггер (admin)
+      responses:
+        '201': { description: Created }
+  /problems:
+    get:
+      summary: Активные проблемы
+      responses:
+        '200': { description: OK }
+  /problems/{id}/ack:
+    post:
+      summary: Подтвердить проблему
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: OK }
+  /events:
+    get:
+      summary: События
+      responses:
+        '200': { description: OK }
+  /templates:
+    get:
+      summary: Список шаблонов
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать шаблон (admin)
+      responses:
+        '201': { description: Created }
+  /dashboards:
+    get:
+      summary: Список дашбордов
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать дашборд (admin)
+      responses:
+        '201': { description: Created }
+  /services:
+    get:
+      summary: Список IT-сервисов
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать IT-сервис (admin)
+      responses:
+        '201': { description: Created }
+  /users:
+    get:
+      summary: Список пользователей
+      responses:
+        '200': { description: OK }
+    post:
+      summary: Создать пользователя (bootstrap/admin)
+      responses:
+        '201': { description: Created }
+  /auditlog:
+    get:
+      summary: Журнал аудита
+      responses:
+        '200': { description: OK }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    services:
+      timescaledb:
+        image: timescale/timescaledb:2.16.1-pg16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: Checkout sibling modules (monorepo replace directives)
+        run: |
+          git clone https://gitverse.ru/omny/OmnyPkg.git ../omny-pkg
+          git -C ../omny-pkg checkout --detach dad46ce3345df7930ca82d97a77e7e71f451a292
+          git clone https://gitverse.ru/omny/OmnyProto.git ../omny-proto
+          git -C ../omny-proto checkout --detach 54e03b2cacfba37076d72fb85ba466f00b2d95bf
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        env:
+          OMNY_INGEST_TEST_CONTAINER: ${{ job.services.timescaledb.id }}
+          OMNY_INGEST_TEST_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+        run: |
+          test -n "$OMNY_INGEST_TEST_CONTAINER"
+          go test ./...

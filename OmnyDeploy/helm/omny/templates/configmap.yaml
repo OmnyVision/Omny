@@ -1,0 +1,29 @@
+{{- if .Values.server.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "omny.fullname" . }}-server-config
+data:
+  omny-server.yaml: |
+    listen: ":8080"
+    grpc_listen: ":9090"
+    trapper_listen: ":10051"
+    db:
+      dsn: "postgres://{{ .Values.postgres.user }}:${POSTGRES_PASSWORD}@{{ include "omny.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}?sslmode=disable"
+      max_open_conns: 20
+      max_idle_conns: 10
+    nats:
+      url: "nats://{{ include "omny.fullname" . }}-nats:4222"
+      stream: "omny"
+    jwt_secret: "${JWT_SECRET}"
+    workers:
+      pollers: 10
+      preprocessors: 5
+      triggers: 5
+      alerters: 2
+      discoverers: 1
+      housekeepers: 1
+    logging:
+      level: "info"
+      format: "json"
+{{- end }}

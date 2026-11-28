@@ -1,0 +1,38 @@
+groups:
+  - name: omny
+    rules:
+      - alert: OmnyServerDown
+        expr: up{job="omny-server"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "omny-server недоступен"
+          description: "Метрики omny-server не собираются более 1 минуты."
+
+      - alert: OmnyPollsFailing
+        expr: omny_polls_failed > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Наблюдаются неудачные опросы"
+          description: "Счётчик omny_polls_failed растёт."
+
+      - alert: OmnyDBPoolSaturated
+        expr: omny_db_pool_max > 0 and (omny_db_pool_acquired / omny_db_pool_max) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Пул соединений PostgreSQL почти исчерпан"
+          description: "Используется более 90% соединений пула (omny_db_pool_acquired / omny_db_pool_max)."
+
+      - alert: OmnyDBQueryLatencyHigh
+        expr: rate(omny_db_query_nanos_total[5m]) / clamp_min(rate(omny_db_query_count[5m]), 0.001) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Высокая средняя латентность запросов к БД"
+          description: "Средняя латентность запросов превышает 200 мс за 5 минут."

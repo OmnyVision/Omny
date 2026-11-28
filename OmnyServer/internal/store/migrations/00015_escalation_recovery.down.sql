@@ -1,0 +1,13 @@
+DROP INDEX IF EXISTS idx_alert_deliveries_escalation;
+ALTER TABLE escalation_steps DROP COLUMN delay_seconds;
+ALTER TABLE escalation_steps DROP COLUMN severity;
+ALTER TABLE escalation_steps DROP COLUMN send_to;
+ALTER TABLE escalations DROP COLUMN repeat_interval;
+ALTER TABLE actions DROP COLUMN escalation_id;
+ALTER TABLE action_operations DROP COLUMN set_severity;
+ALTER TABLE action_operations DROP COLUMN ack_problem;
+ALTER TABLE action_operations DROP COLUMN close_problem;
+ALTER TABLE action_operations DROP COLUMN send_to;
+ALTER TABLE action_operations DROP COLUMN op_type;
+ALTER TABLE alert_deliveries DROP COLUMN escalation_step;
+ALTER TABLE alerts DROP COLUMN escalation_id;

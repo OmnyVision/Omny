@@ -1,0 +1,11 @@
+ALTER TABLE event_suppressions DROP COLUMN active_until;
+ALTER TABLE event_suppressions DROP COLUMN tag_value;
+ALTER TABLE event_suppressions DROP COLUMN tag_key;
+ALTER TABLE event_suppressions DROP COLUMN trigger_id;
+ALTER TABLE event_suppressions DROP COLUMN host_id;
+ALTER TABLE event_suppressions DROP COLUMN item_id;
+DROP TABLE IF EXISTS event_correlation_links;
+DROP TABLE IF EXISTS correlation_state;
+ALTER TABLE event_correlations DROP COLUMN action;
+ALTER TABLE event_correlations DROP COLUMN group_key;
+ALTER TABLE event_correlations DROP COLUMN group_by;
