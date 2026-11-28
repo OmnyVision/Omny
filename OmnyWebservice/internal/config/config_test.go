@@ -19,7 +19,7 @@ func TestValidateMultiError(t *testing.T) {
 }
 
 func TestValidateOK(t *testing.T) {
-	if err := (Config{Listen: ":8081", ServerURL: "http://localhost:8080"}).Validate(); err != nil {
+	if err := Default().Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
