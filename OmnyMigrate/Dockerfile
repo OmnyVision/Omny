@@ -1,10 +1,10 @@
 # Build context: the parent Omny/ directory.
-#   docker build -f omny-migrate/Dockerfile -t omny-migrate .
+#   docker build -f OmnyMigrate/Dockerfile -t omny-migrate .
 FROM golang:1.26 AS build
 WORKDIR /src
-COPY omny-pkg/ ./omny-pkg/
-COPY omny-migrate/ ./omny-migrate/
-WORKDIR /src/omny-migrate
+COPY OmnyPkg/ ./OmnyPkg/
+COPY OmnyMigrate/ ./OmnyMigrate/
+WORKDIR /src/OmnyMigrate
 RUN CGO_ENABLED=0 go build -o /omny-migrate ./cmd/omny-migrate
 
 FROM gcr.io/distroless/static-debian12

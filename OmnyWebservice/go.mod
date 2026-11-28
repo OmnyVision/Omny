@@ -8,7 +8,7 @@ require (
 	omny.dev/pkg v0.0.0
 )
 
-replace omny.dev/pkg => ../omny-pkg
+replace omny.dev/pkg => ../OmnyPkg
 
 require (
 	github.com/mattn/go-colorable v0.1.14 // indirect

@@ -255,19 +255,19 @@ def verify(profile, directory, report):
         revisions = {}
         report["step"] = "build"
         for line in (DEPLOY / "verify/revisions.tsv").read_text().splitlines():
-            directory_name, _, revision = line.split()
-            revisions[directory_name] = revision
+            directory_name, _, _ = line.split()
             module = ROOT / directory_name
+            revisions[directory_name] = output("git", "-C", module, "rev-parse", "HEAD")
             if (module / "go.mod").exists():
                 run("go", "build", "./...", cwd=module, timeout=600)
         revisions["omny-deploy"] = output("git", "-C", DEPLOY, "rev-parse", "HEAD")
         report.update(revisions=revisions, project=project_id,
                       deploy_worktree=output("git", "-C", DEPLOY, "status", "--porcelain"))
-        frontend = ROOT / "omny-frontend"
+        frontend = ROOT / "OmnyFrontend"
         run("npm", "ci", cwd=frontend, timeout=300)
         run("npm", "run", "build", cwd=frontend, timeout=300)
         run(*main.command, "build", "--no-cache", timeout=1200)
-        run("docker", "build", "--no-cache", "-f", ROOT / "omny-migrate/Dockerfile",
+        run("docker", "build", "--no-cache", "-f", ROOT / "OmnyMigrate/Dockerfile",
             "-t", "omny-migrate:0.1.0", ROOT, timeout=600)
         report["step"] = "startup"
         main.up()

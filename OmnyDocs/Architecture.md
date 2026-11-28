@@ -46,8 +46,8 @@ flowchart TD
 | **omny-webservice** | PDF-отчёты, webhook-интеграции |
 | **omny-migrate** | CLI миграции с Zabbix |
 | **omny-frontend** | Веб-интерфейс (React) |
-| **omny-pkg** | Общие Go-пакеты |
-| **omny-proto** | gRPC-контракты |
+| **OmnyPkg** | Общие Go-пакеты |
+| **OmnyProto** | gRPC-контракты |
 | **omny-deploy** | docker-compose + Helm |
 
 ---

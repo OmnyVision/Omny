@@ -21,6 +21,6 @@ require (
 )
 
 replace (
-	omny.dev/pkg => ../omny-pkg
-	omny.dev/proto => ../omny-proto
+	omny.dev/pkg => ../OmnyPkg
+	omny.dev/proto => ../OmnyProto
 )

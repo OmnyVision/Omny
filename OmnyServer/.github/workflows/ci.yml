@@ -23,10 +23,10 @@ jobs:
           go-version: '1.26'
       - name: Checkout sibling modules (monorepo replace directives)
         run: |
-          git clone https://gitverse.ru/omny/OmnyPkg.git ../omny-pkg
-          git -C ../omny-pkg checkout --detach dad46ce3345df7930ca82d97a77e7e71f451a292
-          git clone https://gitverse.ru/omny/OmnyProto.git ../omny-proto
-          git -C ../omny-proto checkout --detach 54e03b2cacfba37076d72fb85ba466f00b2d95bf
+          git clone https://gitverse.ru/omny/OmnyPkg.git ../OmnyPkg
+          git -C ../OmnyPkg checkout --detach f9e822da37007b5d775c3b7258b4e5af457aa672
+          git clone https://gitverse.ru/omny/OmnyProto.git ../OmnyProto
+          git -C ../OmnyProto checkout --detach 585a4156e85b89306919c55ae04cb20269138d65
       - name: Build
         run: go build ./...
       - name: Vet

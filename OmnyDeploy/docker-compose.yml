@@ -42,7 +42,7 @@ services:
     image: omny-server:0.1.0
     build:
       context: ..
-      dockerfile: omny-server/Dockerfile
+      dockerfile: OmnyServer/Dockerfile
     container_name: omny-server
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-server.yaml"]
@@ -72,7 +72,7 @@ services:
   omny-frontend:
     image: omny-frontend:0.1.0
     build:
-      context: ../omny-frontend
+      context: ../OmnyFrontend
       dockerfile: Dockerfile
     container_name: omny-frontend
     restart: unless-stopped
@@ -86,7 +86,7 @@ services:
     image: omny-webservice:0.1.0
     build:
       context: ..
-      dockerfile: omny-webservice/Dockerfile
+      dockerfile: OmnyWebservice/Dockerfile
     container_name: omny-webservice
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-webservice.yaml"]
@@ -107,7 +107,7 @@ services:
     image: omny-gateway:0.1.0
     build:
       context: ..
-      dockerfile: omny-gateway/Dockerfile
+      dockerfile: OmnyGateway/Dockerfile
     container_name: omny-gateway
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-gateway.yaml"]
@@ -129,7 +129,7 @@ services:
     image: omny-proxy:0.1.0
     build:
       context: ..
-      dockerfile: omny-proxy/Dockerfile
+      dockerfile: OmnyProxy/Dockerfile
     container_name: omny-proxy
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-proxy.yaml"]
@@ -151,7 +151,7 @@ services:
     image: omny-agent:0.1.0
     build:
       context: ..
-      dockerfile: omny-agent/Dockerfile
+      dockerfile: OmnyAgent/Dockerfile
     container_name: omny-agent
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-agent.yaml"]

@@ -15,4 +15,4 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace omny.dev/pkg => ../omny-pkg
+replace omny.dev/pkg => ../OmnyPkg

@@ -1,10 +1,10 @@
 # Build context: the parent Omny/ directory.
-#   docker build -f omny-webservice/Dockerfile -t omny-webservice .
+#   docker build -f OmnyWebservice/Dockerfile -t omny-webservice .
 FROM golang:1.26 AS build
 WORKDIR /src
-COPY omny-webservice/ ./omny-webservice/
-COPY omny-pkg/ ./omny-pkg/
-WORKDIR /src/omny-webservice
+COPY OmnyWebservice/ ./OmnyWebservice/
+COPY OmnyPkg/ ./OmnyPkg/
+WORKDIR /src/OmnyWebservice
 RUN CGO_ENABLED=0 go build -o /omny-webservice ./cmd/omny-webservice
 
 FROM alpine:3.20
