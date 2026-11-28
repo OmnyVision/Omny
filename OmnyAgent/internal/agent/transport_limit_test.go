@@ -3,10 +3,11 @@ package agent
 import (
 	"encoding/json"
 	"net"
-	"omny.dev/pkg/protocol"
 	"strings"
 	"testing"
 	"time"
+
+	"omny.dev/pkg/protocol"
 )
 
 func TestResponseLengthIncludesDelimiter(t *testing.T) {

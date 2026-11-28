@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"omny.dev/pkg/protocol"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,18 +17,19 @@ import (
 	"syscall"
 	"time"
 
-	"omny.dev/agent/internal/outbox"
-
 	"github.com/rs/zerolog"
+	"omny.dev/pkg/health"
+	"omny.dev/pkg/protocol"
 
 	"omny.dev/agent/internal/agent"
 	"omny.dev/agent/internal/config"
+	"omny.dev/agent/internal/outbox"
 	"omny.dev/agent/internal/plugin"
-	"omny.dev/pkg/health"
 )
 
 func main() {
 	configPath := flag.String("config", "", "path to config file")
+	adopt := flag.Bool("adopt-legacy-queue", false, "bind the existing unowned SQLite queue to the configured server and host")
 	flag.Parse()
 
 	cfg, err := config.Load(*configPath)
@@ -50,7 +50,7 @@ func main() {
 
 	reg := plugin.NewRegistry(
 		plugin.NewAgentPlugin(),
-		plugin.NewSystemPlugin(),
+		plugin.NewSystemPlugin(ctx),
 		plugin.NewMemoryPlugin(),
 		plugin.NewVFSPlugin(),
 		plugin.NewProcPlugin(),
@@ -59,24 +59,18 @@ func main() {
 
 	listener := agent.NewListener(reg, cfg, log)
 	listenAddr := fmt.Sprintf(":%d", cfg.ListenPort)
-	go func() {
-		log.Info().Str("addr", listenAddr).Msg("passive listener started")
-		if err := listener.Serve(ctx, listenAddr); err != nil && ctx.Err() == nil {
-			log.Error().Err(err).Msg("listener stopped")
-		}
-	}()
-
-	// Health/readiness: пассивный listener готов, когда порт принимает соединения.
+	passive, err := listener.Listen(listenAddr)
+	if err != nil {
+		log.Fatal().Err(err).Msg("open passive listener")
+	}
+	defer passive.Close()
+	healthSocket, err := net.Listen("tcp", cfg.HealthListen)
+	if err != nil {
+		log.Fatal().Err(err).Msg("open health listener")
+	}
+	defer healthSocket.Close()
 	healthReg := health.New()
-	healthReg.Register(health.NewCheck("listener", func(ctx context.Context) error {
-		d := net.Dialer{Timeout: time.Second}
-		conn, err := d.DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", cfg.ListenPort))
-		if err != nil {
-			return err
-		}
-		_ = conn.Close()
-		return nil
-	}))
+	healthReg.Register(health.NewCheck("listener", func(context.Context) error { return ctx.Err() }))
 	mux := http.NewServeMux()
 	mux.Handle("/", healthReg.Handler())
 	var workers sync.WaitGroup
@@ -94,7 +88,13 @@ func main() {
 			log.Fatal().Err(err).Msg("initialize queue")
 		}
 		defer store.Close()
-		sched := agent.NewScheduler(reg, cfg, log, store)
+		if err := store.Bind(ctx, cfg.ServerActive, cfg.Hostname, *adopt); err != nil {
+			log.Fatal().Err(err).Msg("bind queue")
+		}
+		sched, err := agent.NewScheduler(reg, cfg, log, store)
+		if err != nil {
+			log.Fatal().Err(err).Msg("initialize scheduler")
+		}
 		mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 			st, err := store.Status(r.Context())
 			if err != nil {
@@ -113,14 +113,32 @@ func main() {
 			workers.Go(func() { lc.Run(ctx) })
 		}
 	}
-	go func() {
-		log.Info().Str("addr", cfg.HealthListen).Msg("health server started")
-		if err := http.ListenAndServe(cfg.HealthListen, mux); err != nil && ctx.Err() == nil {
-			log.Error().Err(err).Msg("health server failed")
+	healthServer := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	failures := make(chan error, 2)
+	workers.Go(func() {
+		if err := listener.Serve(ctx, passive); err != nil {
+			failures <- err
+			stop()
 		}
-	}()
-
+	})
+	workers.Go(func() {
+		if err := healthServer.Serve(healthSocket); err != nil && err != http.ErrServerClosed {
+			failures <- err
+			stop()
+		}
+	})
+	log.Info().Str("passive", passive.Addr().String()).Str("health", healthSocket.Addr().String()).Msg("agent listeners started")
 	<-ctx.Done()
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := healthServer.Shutdown(shutdown); err != nil {
+		healthServer.Close()
+	}
 	workers.Wait()
+	select {
+	case err := <-failures:
+		log.Fatal().Err(err).Msg("listener stopped")
+	default:
+	}
 	log.Info().Msg("shutting down")
 }

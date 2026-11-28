@@ -12,10 +12,7 @@ import (
 
 // roundTrip отправляет JSON-запрос и читает JSON-ответ (активный протокол).
 // Общий транспорт для Scheduler (метрики) и LogCollector (логи).
-func roundTrip(addr string, timeout time.Duration, tlsConfig *tls.Config, tlsErr error, formatName string, req any, out any) error {
-	if tlsErr != nil {
-		return tlsErr
-	}
+func roundTrip(addr string, timeout time.Duration, tlsConfig *tls.Config, formatName string, req any, out any) error {
 	format, err := protocol.ParseFormat(formatName)
 	if err != nil {
 		return err

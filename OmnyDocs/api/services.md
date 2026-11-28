@@ -36,10 +36,10 @@ Liveness возвращает HTTP 200 и `{"status":"ok"}`. Readiness возв�
 **Agent, GET /status.** HTTP 200, объект JSON без обёртки result. При ошибке чтения очереди — HTTP 503 с текстом `queue unavailable`.
 
 ```json
-{"pending_bytes":0,"rejected_bytes":0,"oldest_age_sec":0,"pending_logs":0,"last_success":1795840089,"lost_measurements":0,"first_loss":0,"source_errors":0,"skipped_ranges":0,"rejected_by_reason":{},"delivery":"ready"}
+{"pending_bytes":0,"rejected_bytes":0,"rejected_overflow":0,"oldest_age_sec":0,"pending_logs":0,"last_success":1795840089,"lost_measurements":0,"first_loss":0,"source_errors":0,"skipped_ranges":0,"rejected_by_reason":{},"delivery":"ready"}
 ```
 
-`delivery` принимает `waiting_for_schedule`, `waiting_for_sample_results` или `ready`. `pending_bytes` и `rejected_bytes` показывают размер очередей. `last_success` и `first_loss` — Unix-секунды. `rejected_by_reason` группирует отказы по причине.
+`delivery` принимает `waiting_for_schedule`, `waiting_for_sample_results` или `ready`. `pending_bytes` и `rejected_bytes` показывают размер очередей. `last_success` и `first_loss` — Unix-секунды. `rejected_by_reason` группирует сохранённые отказы по причине. `rejected_overflow` — накопительный счётчик отказов получателя, для которых не хватило квоты на сохранение диагностики. Счётчик сохраняется в SQLite после перезапуска.
 
 **Proxy, GET /status.** HTTP 200. `config_id` обозначает загруженный снимок. `queue` — число записей, `oldest_age_sec` — возраст старшей записи, `last_success` — время успешной доставки. Счётчики показывают пропуски опросов и ошибки сбора или отправки.
 

@@ -9,11 +9,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"omny.dev/agent/internal/outbox"
 )
 
+// CursorReader follows regular files and persists acknowledged offsets across rotations.
 type CursorReader struct {
 	Path, Name string
 	host       string
@@ -73,7 +76,7 @@ func (s *CursorReader) open(ctx context.Context) error {
 			}
 		}
 	}
-	f, err := os.Open(path)
+	f, err := openLog(path)
 	if err != nil {
 		return err
 	}
@@ -86,6 +89,9 @@ func (s *CursorReader) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if !info.Mode().IsRegular() {
+		return errors.New("log source is not a regular file")
+	}
 	prefix, err := fileID(info)
 	if err != nil {
 		return err
@@ -95,7 +101,9 @@ func (s *CursorReader) open(ctx context.Context) error {
 		if err = s.store.StartSource(ctx, p); err != nil {
 			return err
 		}
-	} else if missing || !strings.HasPrefix(p.Generation, prefix) || info.Size() < p.Offset {
+	} else if !missing && !strings.HasPrefix(p.Generation, prefix) {
+		return errors.New("log generation changed while reopening")
+	} else if missing || info.Size() < p.Offset {
 		next := outbox.Position{Source: key, Generation: prefix + s.newID()}
 		if err = s.store.Advance(ctx, p, next, "generation_missing_or_truncated"); err != nil {
 			return err
@@ -111,6 +119,141 @@ func (s *CursorReader) open(ctx context.Context) error {
 	s.offset = p.Offset
 	return nil
 }
+
+type generation struct {
+	path string
+	info os.FileInfo
+}
+
+// Generation zero is the active file. Only canonical positive numbers define archive order.
+func (s *CursorReader) generations() (map[int]generation, error) {
+	entries, err := os.ReadDir(filepath.Dir(s.Path))
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[int]generation)
+	base := filepath.Base(s.Path)
+	for _, entry := range entries {
+		n := 0
+		if entry.Name() != base {
+			suffix, ok := strings.CutPrefix(entry.Name(), base+".")
+			if !ok {
+				continue
+			}
+			n, err = strconv.Atoi(suffix)
+			if err != nil || n < 1 || strconv.Itoa(n) != suffix {
+				continue
+			}
+		}
+		path := filepath.Join(filepath.Dir(s.Path), entry.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			files[n] = generation{path, info}
+		}
+	}
+	return files, nil
+}
+
+func openLog(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+// Pin the selected inode before committing the cursor. A changed directory view
+// leaves the old descriptor and cursor intact for the next poll.
+func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func(string) (*os.File, error)) error {
+	files, err := s.generations()
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	current, ok := files[0]
+	if !ok || !os.SameFile(current.info, active) {
+		return nil
+	}
+	old, err := s.file.Stat()
+	if err != nil {
+		return err
+	}
+	number := -1
+	for n, f := range files {
+		if os.SameFile(old, f.info) {
+			number = n
+			break
+		}
+	}
+	nextNumber := 0
+	for n := range files {
+		if nextNumber < n && n < number {
+			nextNumber = n
+		}
+	}
+	chosen := files[nextNumber]
+	f, err := open(chosen.path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if s.file != f {
+			f.Close()
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, chosen.info) {
+		return nil
+	}
+	after, err := s.generations()
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(files) != len(after) {
+		return nil
+	}
+	for n, g := range files {
+		other, ok := after[n]
+		if !ok || !os.SameFile(g.info, other.info) {
+			return nil
+		}
+	}
+	reason := ""
+	switch {
+	case number < 0:
+		reason = "rotation_order_unknown"
+	case number > nextNumber+1:
+		reason = "rotation_gap"
+	case s.offset > s.pos.Offset:
+		reason = "incomplete_rotated_line"
+	}
+	id, err := fileID(info)
+	if err != nil {
+		return err
+	}
+	next := outbox.Position{Source: s.pos.Source, Generation: id + s.newID()}
+	if err = s.store.Advance(ctx, s.pos, next, reason); err != nil {
+		return err
+	}
+	s.Close()
+	s.file = f
+	s.reader = bufio.NewReaderSize(f, 8192)
+	s.pos = next
+	s.offset = 0
+	return nil
+}
+
+// ReadNew emits complete lines. After a callback error the next call resumes at the persisted cursor.
 func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Position, int64, string) error) error {
 	if s.file == nil {
 		if err := s.open(ctx); err != nil {
@@ -150,16 +293,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Posit
 			if strings.HasPrefix(s.pos.Generation, prefix) && current.Size() >= s.offset {
 				return nil
 			}
-			next := outbox.Position{Source: s.pos.Source, Generation: prefix + s.newID()}
-			reason := ""
-			if s.offset > s.pos.Offset {
-				reason = "incomplete_rotated_line"
-			}
-			if e = s.store.Advance(ctx, s.pos, next, reason); e != nil {
-				return e
-			}
-			s.Close()
-			return nil
+			return s.rotate(ctx, current, openLog)
 		}
 		if err != nil {
 			return err
@@ -173,6 +307,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Posit
 			err = appendLine(s.pos, s.offset, string(text))
 		}
 		if err != nil {
+			s.Close()
 			return err
 		}
 		s.pos = next
@@ -183,6 +318,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Posit
 	return nil
 }
 
+// NewCursorReader creates a reader that starts at EOF for a previously unseen source.
 func NewCursorReader(host, path, name string, store *outbox.Store, newID func() string) *CursorReader {
 	return &CursorReader{host: host, Path: path, Name: name, store: store, newID: newID}
 }

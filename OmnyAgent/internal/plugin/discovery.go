@@ -1,6 +1,9 @@
 package plugin
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+)
 
 // DiscoveryPlugin реализует ключи low-level discovery (*.*.discovery),
 // возвращающие JSON-массив объектов с макросами {#...}.
@@ -10,17 +13,17 @@ func NewDiscoveryPlugin() *DiscoveryPlugin { return &DiscoveryPlugin{} }
 
 func (p *DiscoveryPlugin) Keys() []string { return []string{"vfs.fs.discovery"} }
 
-func (p *DiscoveryPlugin) Execute(key string, _ []string) (string, error) {
+func (p *DiscoveryPlugin) Execute(ctx context.Context, key string, _ []string) (string, error) {
 	switch key {
 	case "vfs.fs.discovery":
-		return fsDiscovery()
+		return fsDiscovery(ctx)
 	}
 	return "", ErrUnsupported
 }
 
 // fsDiscovery возвращает JSON-массив смонтированных файловых систем.
-func fsDiscovery() (string, error) {
-	mounts, err := sysMounts()
+func fsDiscovery(ctx context.Context) (string, error) {
+	mounts, err := sysMounts(ctx)
 	if err != nil {
 		return "", err
 	}

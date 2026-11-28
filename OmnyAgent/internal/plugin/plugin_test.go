@@ -1,6 +1,10 @@
 package plugin
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
 
 func TestParseKey(t *testing.T) {
 	cases := []struct {
@@ -57,7 +61,7 @@ type fakePlugin struct {
 }
 
 func (f *fakePlugin) Keys() []string { return f.keys }
-func (f *fakePlugin) Execute(key string, params []string) (string, error) {
+func (f *fakePlugin) Execute(ctx context.Context, key string, params []string) (string, error) {
 	return f.fn(key, params)
 }
 
@@ -69,7 +73,7 @@ func TestRegistryDispatch(t *testing.T) {
 		},
 	})
 
-	got, err := reg.Execute("test.key[value]")
+	got, err := reg.Execute(t.Context(), "test.key[value]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +81,17 @@ func TestRegistryDispatch(t *testing.T) {
 		t.Fatalf("got %q, want ok:value", got)
 	}
 
-	if _, err := reg.Execute("unknown.key"); err != ErrUnsupported {
+	if _, err := reg.Execute(t.Context(), "unknown.key"); err != ErrUnsupported {
 		t.Fatalf("expected ErrUnsupported, got %v", err)
+	}
+}
+
+func TestCPUUtil(t *testing.T) {
+	get := newCPUUtil(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	value, err := get(ctx)
+	if err != nil || value < 0 || value > 100 {
+		t.Fatalf("util=%v err=%v", value, err)
 	}
 }

@@ -6,6 +6,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"net"
+	"net/netip"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -36,73 +39,103 @@ func NewListener(reg *plugin.Registry, cfg config.Config, log zerolog.Logger) *L
 	}
 }
 
-// Serve слушает addr до отмены ctx.
-func (l *Listener) Serve(ctx context.Context, addr string) error {
-	tlsCfg, err := serverTLSConfig(l.cfg)
+// Listen opens the passive socket after validating its TLS configuration.
+func (l *Listener) Listen(addr string) (net.Listener, error) {
+	cfg, err := serverTLSConfig(l.cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if cfg != nil {
+		return tls.NewListener(ln, cfg), nil
+	}
+	return ln, nil
+}
+
+// trustedPeer checks the TCP peer against Server before reading any application data.
+func (l *Listener) trustedPeer(ctx context.Context, ip netip.Addr, resolver *net.Resolver) bool {
+	ip = ip.Unmap()
+	var names []string
+	for _, entry := range strings.Split(l.cfg.Server, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			if prefix.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			if addr.Unmap() == ip {
+				return true
+			}
+			continue
+		}
+		names = append(names, entry)
+	}
+	for _, entry := range names {
+		ips, err := resolver.LookupNetIP(ctx, "ip", entry)
+		if err == nil {
+			for _, addr := range ips {
+				if addr.Unmap() == ip {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (l *Listener) Serve(ctx context.Context, ln net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
 	defer ln.Close()
-
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-
-	handshakeTimeout := time.Duration(l.cfg.Timeout) * time.Second
-	if handshakeTimeout <= 0 {
-		handshakeTimeout = 3 * time.Second
+	timeout := time.Duration(l.cfg.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 3 * time.Second
 	}
-
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			l.log.Warn().Err(err).Msg("listener accept failed")
-			continue
+			return err
 		}
-
-		// TLS-обёртка (PSK/cert) для пассивных проверок.
-		if tlsCfg != nil {
-			tlsConn := tls.Server(conn, tlsCfg)
-			_ = tlsConn.SetDeadline(time.Now().Add(handshakeTimeout))
-			if err := tlsConn.Handshake(); err != nil {
-				l.log.Debug().Err(err).Msg("tls handshake failed")
-				_ = tlsConn.Close()
-				continue
-			}
-			conn = tlsConn
-		}
-
-		// Ограничение числа одновременных соединений.
 		select {
 		case l.sem <- struct{}{}:
-			go func() {
+			handlers.Go(func() {
 				defer func() { <-l.sem }()
-				l.handle(conn)
-			}()
+				defer conn.Close()
+				ctx, cancel := context.WithTimeout(ctx, timeout)
+				defer cancel()
+				closeOnCancel := context.AfterFunc(ctx, func() { conn.Close() })
+				defer closeOnCancel()
+				addr, ok := conn.RemoteAddr().(*net.TCPAddr)
+				if !ok || !l.trustedPeer(ctx, addr.AddrPort().Addr(), net.DefaultResolver) {
+					return
+				}
+				l.handle(ctx, conn)
+			})
 		default:
-			// Лимит исчерпан — закрываем соединение без обработки.
-			_ = conn.Close()
+			conn.Close()
 		}
 	}
 }
-
-func (l *Listener) handle(conn net.Conn) {
+func (l *Listener) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
-	timeout := time.Duration(l.cfg.Timeout) * time.Second
-	if timeout <= 0 {
-		timeout = 3 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
 	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-
 	// Ограничение размера входящего запроса.
 	r := bufio.NewReader(conn)
 	format, err := protocol.Detect(r)
@@ -127,7 +160,13 @@ func (l *Listener) handle(conn net.Conn) {
 			if err := json.Unmarshal(line, &checks); err != nil || len(checks.Data) != 1 {
 				result.Data = []protocol.CheckResult{{Error: "expected one passive check"}}
 			} else {
-				value := l.execute(checks.Data[0].Key)
+				check := checks.Data[0]
+				if check.Timeout > 0 && int64(check.Timeout) <= int64((1<<63-1)/time.Second) {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, time.Duration(check.Timeout)*time.Second)
+					defer cancel()
+				}
+				value := l.execute(ctx, check.Key)
 				entry := protocol.CheckResult{Value: &value}
 				if protocol.IsNotSupported(value) {
 					entry = protocol.CheckResult{Error: value}
@@ -137,19 +176,19 @@ func (l *Listener) handle(conn net.Conn) {
 			reply.JSON(result)
 			return
 		}
-		reply.JSON(protocol.PassiveResponse{Response: l.execute(req.Request)})
+		reply.JSON(protocol.PassiveResponse{Response: l.execute(ctx, req.Request)})
 		return
 	}
 
 	// Простой протокол (агенты младше 3.4): отвечаем обычным значением.
-	_ = format.Write(conn, []byte(l.execute(string(line))))
+	_ = format.Write(conn, []byte(l.execute(ctx, string(line))))
 }
 
-func (l *Listener) execute(key string) string {
+func (l *Listener) execute(ctx context.Context, key string) string {
 	if !l.allowed(key) {
 		return protocol.NotSupportedPrefix + ": Key is not allowed."
 	}
-	value, err := l.registry.Execute(key)
+	value, err := l.registry.Execute(ctx, key)
 	if err != nil {
 		return protocol.NotSupportedPrefix + ": " + err.Error()
 	}

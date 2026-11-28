@@ -1,6 +1,9 @@
 package plugin
 
-import "strconv"
+import (
+	"context"
+	"strconv"
+)
 
 // MemoryPlugin реализует ключ vm.memory.size[<mode>].
 type MemoryPlugin struct{}
@@ -9,7 +12,7 @@ func NewMemoryPlugin() *MemoryPlugin { return &MemoryPlugin{} }
 
 func (p *MemoryPlugin) Keys() []string { return []string{"vm.memory.size"} }
 
-func (p *MemoryPlugin) Execute(_ string, params []string) (string, error) {
+func (p *MemoryPlugin) Execute(ctx context.Context, _ string, params []string) (string, error) {
 	mode := "total"
 	if len(params) > 0 && params[0] != "" {
 		mode = params[0]
@@ -61,7 +64,7 @@ func NewVFSPlugin() *VFSPlugin { return &VFSPlugin{} }
 
 func (p *VFSPlugin) Keys() []string { return []string{"vfs.fs.size"} }
 
-func (p *VFSPlugin) Execute(_ string, params []string) (string, error) {
+func (p *VFSPlugin) Execute(ctx context.Context, _ string, params []string) (string, error) {
 	path := "/"
 	if len(params) > 0 && params[0] != "" {
 		path = params[0]
@@ -102,11 +105,11 @@ func NewProcPlugin() *ProcPlugin { return &ProcPlugin{} }
 
 func (p *ProcPlugin) Keys() []string { return []string{"proc.num"} }
 
-func (p *ProcPlugin) Execute(_ string, params []string) (string, error) {
+func (p *ProcPlugin) Execute(ctx context.Context, _ string, params []string) (string, error) {
 	if len(params) == 0 || params[0] == "" {
 		return "", ErrUnsupported
 	}
-	n, err := sysProcCount(params[0])
+	n, err := sysProcCount(ctx, params[0])
 	if err != nil {
 		return "", err
 	}

@@ -3,6 +3,7 @@
 package plugin
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strconv"
@@ -82,26 +83,35 @@ func readCPUTimes() (cpuTimes, error) {
 	}
 	line := strings.SplitN(string(data), "\n", 2)[0]
 	fields := strings.Fields(line)
-	if len(fields) < 8 || fields[0] != "cpu" {
+	if len(fields) < 9 || fields[0] != "cpu" {
 		return cpuTimes{}, errors.New("bad /proc/stat")
 	}
 	var t cpuTimes
 	vals := make([]uint64, 8)
 	for i := 0; i < 8; i++ {
-		vals[i], _ = strconv.ParseUint(fields[i+1], 10, 64)
+		vals[i], err = strconv.ParseUint(fields[i+1], 10, 64)
+		if err != nil {
+			return cpuTimes{}, err
+		}
 	}
 	t.user, t.nice, t.system, t.idle, t.iowait, t.irq, t.softirq, t.steal =
 		vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7]
 	return t, nil
 }
 
+func newCPUUtil(context.Context) func(context.Context) (float64, error) { return sysCPUUtil }
+
 // sysCPUUtil возвращает общую загрузку CPU в процентах (0-100).
-func sysCPUUtil() (float64, error) {
+func sysCPUUtil(ctx context.Context) (float64, error) {
 	t1, err := readCPUTimes()
 	if err != nil {
 		return 0, err
 	}
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+	}
 	t2, err := readCPUTimes()
 	if err != nil {
 		return 0, err
@@ -115,7 +125,7 @@ func sysCPUUtil() (float64, error) {
 }
 
 // sysMounts возвращает реальные (не псевдо) смонтированные файловые системы.
-func sysMounts() ([]mount, error) {
+func sysMounts(ctx context.Context) ([]mount, error) {
 	data, err := os.ReadFile("/proc/mounts")
 	if err != nil {
 		return nil, err
@@ -143,13 +153,16 @@ func sysMounts() ([]mount, error) {
 	return out, nil
 }
 
-func sysProcCount(name string) (int, error) {
+func sysProcCount(ctx context.Context, name string) (int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0, err
 	}
 	count := 0
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		if !e.IsDir() {
 			continue
 		}

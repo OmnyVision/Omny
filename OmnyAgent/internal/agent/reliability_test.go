@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +23,14 @@ import (
 	"omny.dev/pkg/protocol"
 )
 
+func testScheduler(t *testing.T, reg *plugin.Registry, cfg config.Config, log zerolog.Logger, store *outbox.Store) *Scheduler {
+	t.Helper()
+	s, err := NewScheduler(reg, cfg, log, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
 func openQueue(t *testing.T, path string) (*outbox.Store, func()) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", path)
@@ -86,9 +95,11 @@ func TestCollectorRestartAndLostAck(t *testing.T) {
 	for range 9 {
 		read()
 	}
-	sched := NewScheduler(nil, cfg, zerolog.Nop(), store)
+	sched := testScheduler(t, nil, cfg, zerolog.Nop(), store)
 	seen := map[string]string{}
 	lost := true
+	counts := map[string]int{}
+	lostIDs := map[string]bool{}
 	sched.exchange = func(req, reply any) error {
 		d := req.(delivery)
 		raw, _ := json.Marshal(d)
@@ -103,6 +114,10 @@ func TestCollectorRestartAndLostAck(t *testing.T) {
 			}
 			if old, ok := seen[l.Message]; ok && old != l.SampleID {
 				t.Fatal("unstable ID", l.Message)
+			}
+			counts[l.SampleID]++
+			if lost {
+				lostIDs[l.SampleID] = true
 			}
 			seen[l.Message] = l.SampleID
 			ack.Results = append(ack.Results, protocol.SampleResult{SampleID: l.SampleID, Status: "stored"})
@@ -135,6 +150,15 @@ func TestCollectorRestartAndLostAck(t *testing.T) {
 			t.Fatalf("missing %d", i)
 		}
 	}
+	for id := range lostIDs {
+		if counts[id] < 2 {
+			t.Fatal("missing retry", id)
+		}
+	}
+	st, err := store.Status(ctx)
+	if err != nil || st.Bytes != 0 || st.Logs != 0 {
+		t.Fatal(st, err)
+	}
 	rows, err := store.Pending(ctx, "log data", 1<<20)
 	if err != nil || len(rows) != 0 {
 		t.Fatal(len(rows), err)
@@ -147,7 +171,7 @@ func TestActiveCollectionRestoresSchedule(t *testing.T) {
 	cfg := config.Default()
 	reg := plugin.NewRegistry(plugin.NewAgentPlugin())
 	store, closeDB := openQueue(t, path)
-	s := NewScheduler(reg, cfg, zerolog.Nop(), store)
+	s := testScheduler(t, reg, cfg, zerolog.Nop(), store)
 	schedule := protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true, SupportsLogResults: true, Data: []protocol.ActiveCheckItem{{Key: "agent.ping", Delay: "1"}}}
 	if err := s.applyChecks(ctx, schedule, true); err != nil {
 		t.Fatal(err)
@@ -159,7 +183,7 @@ func TestActiveCollectionRestoresSchedule(t *testing.T) {
 	closeDB()
 	store, closeDB = openQueue(t, path)
 	defer closeDB()
-	s = NewScheduler(reg, cfg, zerolog.Nop(), store)
+	s = testScheduler(t, reg, cfg, zerolog.Nop(), store)
 	if err := s.restore(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +212,7 @@ func TestDeliveryEncodedLimit(t *testing.T) {
 	defer closeDB()
 	cfg := config.Default()
 	cfg.Hostname = "host<with>escapes"
-	sched := NewScheduler(nil, cfg, zerolog.Nop(), s)
+	sched := testScheduler(t, nil, cfg, zerolog.Nop(), s)
 	id := sampleID()
 	_, budget := envelope(cfg.Hostname, "agent data", id)
 	d := protocol.AgentData{Host: cfg.Hostname, Key: "cpu", SampleID: id, Value: "<"}
@@ -277,5 +301,131 @@ func TestCollectorFragmentsLineLimitAndCopytruncate(t *testing.T) {
 	st, err := store.Status(ctx)
 	if err != nil || st.Skips != 1 {
 		t.Fatalf("got %d skipped ranges, want 1, err=%v", st.Skips, err)
+	}
+}
+
+func TestDoubleRotationAndCallbackRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, "")
+	s, closeDB := openQueue(t, filepath.Join(t.TempDir(), "queue"))
+	defer closeDB()
+	reader := logtail.NewCursorReader("host", path, "log", s, sampleID)
+	defer reader.Close()
+	var got []string
+	read := func() {
+		t.Helper()
+		err := reader.ReadNew(t.Context(), func(p outbox.Position, end int64, line string) error {
+			got = append(got, line)
+			return s.Append(t.Context(), "log data", sampleID(), []byte("{}"), &p, end)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	write(path, "A\n")
+	rename(path, path+".2")
+	write(path+".1", "B\n")
+	write(path, "C\n")
+	sentinel := errors.New("temporary")
+	if err := reader.ReadNew(t.Context(), func(outbox.Position, int64, string) error { return sentinel }); err != sentinel {
+		t.Fatal(err)
+	}
+	for range 5 {
+		read()
+	}
+	if strings.Join(got, ",") != "A,B,C" {
+		t.Fatal(got)
+	}
+}
+
+func TestFIFOIsRejectedWithoutWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, closeDB := openQueue(t, filepath.Join(t.TempDir(), "queue"))
+	defer closeDB()
+	reader := logtail.NewCursorReader("host", path, "pipe", s, sampleID)
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() { done <- reader.ReadNew(t.Context(), nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("accepted FIFO")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked opening FIFO")
+	}
+}
+
+func TestLogLargerThanQueueDoesNotBlockNextLine(t *testing.T) {
+	dir := t.TempDir()
+	ctx := t.Context()
+	path := filepath.Join(dir, "log")
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "queue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err := outbox.Open(ctx, db, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reader := logtail.NewCursorReader("host", path, "source", s, sampleID)
+	defer reader.Close()
+	collector := LogCollector{host: "host", store: s}
+	if err = collector.read(ctx, reader); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(strings.Repeat("x", 490)+"\nshort\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Occupy space temporarily. The short line must be retried, while the oversized line is skipped once.
+	if err = s.Append(ctx, "agent data", "filler", []byte(`"`+strings.Repeat("x", 440)+`"`), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = collector.read(ctx, reader); err == nil {
+		t.Fatal("expected backpressure")
+	}
+	filler, err := s.Pending(ctx, "agent data", 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Apply(ctx, "ack", filler, protocol.InfoResponse{BatchID: "ack", Response: "success", Results: []protocol.SampleResult{{SampleID: "filler", Status: "stored"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = collector.read(ctx, reader); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Pending(ctx, "log data", 512)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	var msg protocol.LogEntry
+	if err = json.Unmarshal(rows[0].Payload, &msg); err != nil || msg.Message != "short" {
+		t.Fatal(msg, err)
+	}
+	var reason string
+	if err = db.QueryRow("SELECT reason FROM skips").Scan(&reason); err != nil || reason != "record_too_large" {
+		t.Fatal(reason, err)
 	}
 }

@@ -141,3 +141,55 @@ func TestSQLiteQuotaAndPartialAck(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRecipientBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.db")
+	ctx := t.Context()
+	s := localStore(t, path)
+	if err := s.Append(ctx, "agent data", "a", []byte("{}"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.Bind(ctx, "first", "host", false) == nil {
+		t.Fatal("unowned legacy queue accepted")
+	}
+	if err := s.Bind(ctx, "first", "host", true); err != nil {
+		t.Fatal(err)
+	}
+	other := localStore(t, path)
+	if other.Bind(ctx, "second", "host", true) == nil || other.Bind(ctx, "first", "other", false) == nil {
+		t.Fatal("ownership changed")
+	}
+	if err := other.Bind(ctx, "first", "host", false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := other.Pending(ctx, "agent data", 100)
+	if err != nil || len(rows) != 1 || rows[0].ID != "a" {
+		t.Fatal(rows, err)
+	}
+}
+
+func TestMixedAckAtRejectionQuota(t *testing.T) {
+	s := localStore(t, filepath.Join(t.TempDir(), "agent.db"))
+	s.limit = 8
+	ctx := t.Context()
+	if err := s.Reject(ctx, "agent data", "old", []byte("{}"), "reason"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := s.Append(ctx, "agent data", id, []byte("{}"), nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.Pending(ctx, "agent data", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := protocol.InfoResponse{Response: "success", BatchID: "batch", Results: []protocol.SampleResult{{SampleID: "a", Status: "rejected", Reason: "invalid"}, {SampleID: "b", Status: "stored"}}}
+	if err := s.Apply(ctx, "batch", rows, ack); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Status(ctx)
+	if err != nil || st.Bytes != 0 || st.RejectedOverflow != 1 || st.RejectedBytes != 8 || st.LastSuccess == 0 {
+		t.Fatal(st, err)
+	}
+}

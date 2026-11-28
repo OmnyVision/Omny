@@ -3,11 +3,15 @@
 package plugin
 
 import (
+	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os/exec"
-	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -61,8 +65,8 @@ func sysFSStats(path string) (uint64, uint64, error) {
 }
 
 // sysMounts возвращает смонтированные файловые системы через `mount` (darwin).
-func sysMounts() ([]mount, error) {
-	out, err := exec.Command("mount").Output()
+func sysMounts(ctx context.Context) ([]mount, error) {
+	out, err := exec.CommandContext(ctx, "mount").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -82,8 +86,8 @@ func sysMounts() ([]mount, error) {
 	return mounts, nil
 }
 
-func sysProcCount(name string) (int, error) {
-	out, err := exec.Command("ps", "-axo", "comm=").Output()
+func sysProcCount(ctx context.Context, name string) (int, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-axo", "comm=").Output()
 	if err != nil {
 		return 0, err
 	}
@@ -96,27 +100,70 @@ func sysProcCount(name string) (int, error) {
 	return count, nil
 }
 
-// sysCPUUtil возвращает приблизительную загрузку CPU в процентах (0-100) на macOS.
-// Использует среднюю нагрузку за 1 минуту как приближение (kern.cp_time
-// недоступен на Apple Silicon). Это нужно только для локальной разработки;
-// в production агенты работают на Linux с точной реализацией через /proc/stat.
-func sysCPUUtil() (float64, error) {
-	data, err := unix.SysctlRaw("vm.loadavg")
+// iostat publishes a boot average immediately, then one CPU interval per second.
+// Keep one process per system plugin, tied to the agent lifetime.
+func newCPUUtil(lifetime context.Context) func(context.Context) (float64, error) {
+	var mu sync.RWMutex
+	var value float64
+	var lastErr error
+	ready := make(chan struct{})
+	var first sync.Once
+	publish := func(v float64, err error) {
+		mu.Lock()
+		value, lastErr = v, err
+		mu.Unlock()
+		first.Do(func() { close(ready) })
+	}
+	go func() {
+		for lifetime.Err() == nil {
+			err := sampleDarwinCPU(lifetime, func(v float64) { publish(v, nil) })
+			publish(0, err)
+			select {
+			case <-lifetime.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
+	return func(ctx context.Context) (float64, error) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-lifetime.Done():
+			return 0, lifetime.Err()
+		case <-ready:
+		}
+		mu.RLock()
+		defer mu.RUnlock()
+		return value, lastErr
+	}
+}
+
+func sampleDarwinCPU(ctx context.Context, publish func(float64)) error {
+	cmd := exec.CommandContext(ctx, "/usr/sbin/iostat", "-w", "1", "-n", "0")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if len(data) < 4 {
-		return 0, errors.New("vm.loadavg too short")
+	if err := cmd.Start(); err != nil {
+		return err
 	}
-	// loadavg[0] — это fixpt_t (фиксированная точка 8.8, fscale = 256).
-	load := float64(binary.LittleEndian.Uint32(data[0:4])) / 256.0
-	nproc := float64(runtime.NumCPU())
-	if nproc == 0 {
-		return 0, nil
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 6 {
+			continue
+		}
+		idle, err := strconv.Atoi(fields[2])
+		if err == nil && idle >= 0 && idle <= 100 {
+			publish(float64(100 - idle))
+		}
 	}
-	util := load / nproc * 100
-	if util > 100 {
-		util = 100
+	if err := scanner.Err(); err != nil {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return err
 	}
-	return util, nil
+	return fmt.Errorf("iostat stopped: %v", cmd.Wait())
 }

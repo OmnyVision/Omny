@@ -7,7 +7,7 @@ import (
 )
 
 func TestFSDiscovery(t *testing.T) {
-	raw, err := fsDiscovery()
+	raw, err := fsDiscovery(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestFSDiscovery(t *testing.T) {
 
 func TestDiscoveryPluginExecute(t *testing.T) {
 	p := NewDiscoveryPlugin()
-	raw, err := p.Execute("vfs.fs.discovery", nil)
+	raw, err := p.Execute(t.Context(), "vfs.fs.discovery", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

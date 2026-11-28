@@ -12,13 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"omny.dev/agent/internal/outbox"
-
 	"github.com/rs/zerolog"
+	"omny.dev/pkg/protocol"
 
 	"omny.dev/agent/internal/config"
+	"omny.dev/agent/internal/outbox"
 	"omny.dev/agent/internal/plugin"
-	"omny.dev/pkg/protocol"
 )
 
 // Scheduler реализует активный режим: периодически запрашивает у сервера
@@ -48,8 +47,11 @@ type checkEntry struct {
 	lastSent time.Time
 }
 
-func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, store *outbox.Store) *Scheduler {
-	tlsCfg, tlsErr := clientTLSConfig(cfg)
+func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, store *outbox.Store) (*Scheduler, error) {
+	tlsCfg, err := clientTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
 	return &Scheduler{
 		serverActive: cfg.ServerActive,
 		hostname:     cfg.Hostname,
@@ -60,9 +62,9 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		refreshInterval: 120 * time.Second,
 		store:           store,
 		exchange: func(req, out any) error {
-			return roundTrip(cfg.ServerActive, 3*time.Second, tlsCfg, tlsErr, cfg.ActiveFormat, req, out)
+			return roundTrip(cfg.ServerActive, 3*time.Second, tlsCfg, cfg.ActiveFormat, req, out)
 		},
-	}
+	}, nil
 }
 
 // Run запускает активный цикл до отмены ctx.
@@ -117,7 +119,10 @@ func (s *Scheduler) snapshotKey() string { return "schedule/" + s.serverActive +
 func (s *Scheduler) refresh(ctx context.Context) {
 	var resp protocol.ActiveChecksResponse
 	err := s.exchange(protocol.ActiveChecksRequest{Request: "active checks", Host: s.hostname, HostMetadata: s.hostMetadata}, &resp)
-	if err == nil && resp.Response == "success" {
+	if err == nil && resp.Response != "success" {
+		err = errors.New("server declined active checks")
+	}
+	if err == nil {
 		err = s.applyChecks(ctx, resp, true)
 	}
 	if err != nil {
@@ -143,7 +148,10 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 			delay += "s"
 		}
 		interval, err := time.ParseDuration(delay)
-		if err != nil || interval <= 0 {
+		if err != nil {
+			return fmt.Errorf("invalid delay for %q: %w", item.Key, err)
+		}
+		if interval <= 0 {
 			return fmt.Errorf("invalid delay for %q", item.Key)
 		}
 		next[i].interval = interval
@@ -196,7 +204,7 @@ func (s *Scheduler) collect(ctx context.Context) {
 	// Выполняем плагины вне блокировки, чтобы медленная проверка не блокировала refresh.
 
 	for _, key := range dueKeys {
-		value, err := s.registry.Execute(key)
+		value, err := s.registry.Execute(ctx, key)
 		if err != nil {
 			s.store.MetricLost()
 			s.log.Debug().Err(err).Str("key", key).Msg("active check failed")
@@ -242,7 +250,7 @@ func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, va
 		if kind == "agent data" {
 			return store.Reject(ctx, kind, id, b, "record_too_large")
 		}
-		return errors.New("record_too_large")
+		return outbox.ErrRecordTooLarge
 	}
 	return store.Append(ctx, kind, id, b, pos, end)
 }
@@ -264,6 +272,8 @@ func (s *Scheduler) deliver(ctx context.Context, kind string) error {
 	}
 	return s.store.Apply(ctx, d.Batch, rows, ack)
 }
+
+// DeliveryState reports whether the scheduler can deliver acknowledged records.
 func (s *Scheduler) DeliveryState() string {
 	if !s.configured.Load() {
 		return "waiting_for_schedule"

@@ -81,6 +81,52 @@ func (s *Store) StartSource(ctx context.Context, p Position) error {
 	return err
 }
 
+// ErrRecordTooLarge marks a record that cannot fit even in an empty queue.
+var ErrRecordTooLarge = errors.New("record_too_large")
+
+var errQuota = errors.New("quota exceeded")
+
+// Bind pins all records, schedules and cursors in this database to one recipient.
+// The first write obtains SQLite's write lock before inspecting legacy state.
+func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	owner, err := json.Marshal([2]string{server, host})
+	if err != nil {
+		return err
+	}
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO state(key,value) VALUES('recipient',?)", owner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 1 && !adopt {
+		var legacy bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM cursor) OR EXISTS(SELECT 1 FROM rejected) OR EXISTS(SELECT 1 FROM state WHERE key!='recipient')").Scan(&legacy); err != nil {
+			return err
+		}
+		if legacy {
+			return errors.New("legacy queue has no recipient: verify its original ServerActive and Hostname before using -adopt-legacy-queue")
+		}
+	}
+	var stored string
+	if err := tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&stored); err != nil {
+		return err
+	}
+	if stored != string(owner) {
+		return errors.New("queue belongs to a different recipient: use its original configuration or a separate QueueDir")
+	}
+	return tx.Commit()
+}
+
 func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64) error {
 	r, err := tx.ExecContext(ctx, "UPDATE usage SET bytes=bytes+? WHERE bucket=? AND bytes<=?", size, bucket, limit-size)
 	if err != nil {
@@ -88,7 +134,7 @@ func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64) 
 	}
 	n, err := r.RowsAffected()
 	if err == nil && n != 1 {
-		return fmt.Errorf("%s quota exceeded", bucket)
+		return fmt.Errorf("%s: %w", bucket, errQuota)
 	}
 	return err
 }
@@ -99,6 +145,9 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	defer s.mu.Unlock()
 	if id == "" || !json.Valid(payload) {
 		return errors.New("invalid outbox entry")
+	}
+	if int64(len(payload)) > s.limit {
+		return ErrRecordTooLarge
 	}
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -222,10 +271,17 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 			return err
 		}
 		if r.Status == "rejected" {
-			if err := reserve(ctx, tx, "rejected", size+int64(len(r.Reason)), s.limit); err != nil {
-				return err
+			err := reserve(ctx, tx, "rejected", size+int64(len(r.Reason)), s.limit)
+			switch {
+			case err == nil:
+				_, err = tx.ExecContext(ctx, "INSERT INTO rejected SELECT id,kind,payload,? FROM queue WHERE id=?", r.Reason, r.SampleID)
+			case errors.Is(err, errQuota):
+				_, err = tx.ExecContext(ctx, "INSERT INTO state(key,value) VALUES('rejected_overflow',1) ON CONFLICT(key) DO UPDATE SET value=value+1")
+				if err == nil {
+					_, err = tx.ExecContext(ctx, "DELETE FROM log_ranges WHERE id=?", r.SampleID)
+				}
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO rejected SELECT id,kind,payload,? FROM queue WHERE id=?", r.Reason, r.SampleID); err != nil {
+			if err != nil {
 				return err
 			}
 		}
@@ -313,23 +369,24 @@ func (s *Store) MetricLost()  { s.lost.Add(1); s.firstLoss.CompareAndSwap(0, tim
 func (s *Store) SourceError() { s.sourceErrors.Add(1) }
 
 type Status struct {
-	Bytes         int64            `json:"pending_bytes"`
-	RejectedBytes int64            `json:"rejected_bytes"`
-	Oldest        int64            `json:"oldest_age_sec"`
-	Logs          int64            `json:"pending_logs"`
-	LastSuccess   int64            `json:"last_success"`
-	Lost          uint64           `json:"lost_measurements"`
-	FirstLoss     int64            `json:"first_loss"`
-	SourceErrors  uint64           `json:"source_errors"`
-	Skips         int64            `json:"skipped_ranges"`
-	Rejected      map[string]int64 `json:"rejected_by_reason"`
+	Bytes            int64            `json:"pending_bytes"`
+	RejectedOverflow int64            `json:"rejected_overflow"`
+	RejectedBytes    int64            `json:"rejected_bytes"`
+	Oldest           int64            `json:"oldest_age_sec"`
+	Logs             int64            `json:"pending_logs"`
+	LastSuccess      int64            `json:"last_success"`
+	Lost             uint64           `json:"lost_measurements"`
+	FirstLoss        int64            `json:"first_loss"`
+	SourceErrors     uint64           `json:"source_errors"`
+	Skips            int64            `json:"skipped_ranges"`
+	Rejected         map[string]int64 `json:"rejected_by_reason"`
 }
 
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Lost: s.lost.Load(), FirstLoss: s.firstLoss.Load(), SourceErrors: s.sourceErrors.Load(), Rejected: map[string]int64{}}
-	err := s.conn.QueryRowContext(ctx, `SELECT (SELECT bytes FROM usage WHERE bucket='queue'),(SELECT bytes FROM usage WHERE bucket='rejected'),COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock')) FROM queue ORDER BY seq LIMIT 1),0),(SELECT COUNT(*) FROM queue WHERE kind='log data'),COALESCE((SELECT value FROM state WHERE key='last_success'),0),(SELECT COUNT(*) FROM skips)`).Scan(&st.Bytes, &st.RejectedBytes, &st.Oldest, &st.Logs, &st.LastSuccess, &st.Skips)
+	err := s.conn.QueryRowContext(ctx, `SELECT (SELECT bytes FROM usage WHERE bucket='queue'),(SELECT bytes FROM usage WHERE bucket='rejected'),COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock')) FROM queue ORDER BY seq LIMIT 1),0),(SELECT COUNT(*) FROM queue WHERE kind='log data'),COALESCE((SELECT value FROM state WHERE key='last_success'),0),(SELECT COUNT(*) FROM skips),COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0)`).Scan(&st.Bytes, &st.RejectedBytes, &st.Oldest, &st.Logs, &st.LastSuccess, &st.Skips, &st.RejectedOverflow)
 	if err != nil {
 		return st, err
 	}

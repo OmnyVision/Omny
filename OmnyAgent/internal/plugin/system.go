@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"runtime"
 	"strconv"
 
@@ -21,7 +22,7 @@ func (p *AgentPlugin) Keys() []string {
 	return []string{"agent.ping", "agent.version", "agent.hostname"}
 }
 
-func (p *AgentPlugin) Execute(key string, _ []string) (string, error) {
+func (p *AgentPlugin) Execute(ctx context.Context, key string, _ []string) (string, error) {
 	switch key {
 	case "agent.ping":
 		return "1", nil
@@ -35,19 +36,20 @@ func (p *AgentPlugin) Execute(key string, _ []string) (string, error) {
 
 // SystemPlugin реализует ключи system.*.
 type SystemPlugin struct {
+	cpuUtil  func(context.Context) (float64, error)
 	hostname string
 }
 
-func NewSystemPlugin() *SystemPlugin {
+func NewSystemPlugin(ctx context.Context) *SystemPlugin {
 	hostname, _ := sysHostname()
-	return &SystemPlugin{hostname: hostname}
+	return &SystemPlugin{hostname: hostname, cpuUtil: newCPUUtil(ctx)}
 }
 
 func (p *SystemPlugin) Keys() []string {
 	return []string{"system.hostname", "system.uname", "system.uptime", "system.cpu.count", "system.cpu.util"}
 }
 
-func (p *SystemPlugin) Execute(key string, _ []string) (string, error) {
+func (p *SystemPlugin) Execute(ctx context.Context, key string, _ []string) (string, error) {
 	switch key {
 	case "system.hostname":
 		return p.hostname, nil
@@ -62,7 +64,7 @@ func (p *SystemPlugin) Execute(key string, _ []string) (string, error) {
 	case "system.cpu.count":
 		return itoa(int64(runtime.NumCPU())), nil
 	case "system.cpu.util":
-		util, err := sysCPUUtil()
+		util, err := p.cpuUtil(ctx)
 		if err != nil {
 			return "", err
 		}

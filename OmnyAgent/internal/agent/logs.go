@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -55,6 +56,12 @@ func (c *LogCollector) read(ctx context.Context, s *logtail.CursorReader) error 
 		now := time.Now()
 		id := sampleID()
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
-		return enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
+		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
+		if errors.Is(err, outbox.ErrRecordTooLarge) {
+			next := pos
+			next.Offset = end
+			return c.store.Advance(ctx, pos, next, "record_too_large")
+		}
+		return err
 	})
 }
