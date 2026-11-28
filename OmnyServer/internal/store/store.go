@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 
+	"omny.dev/pkg/api"
 	"omny.dev/server/internal/model"
 )
 
@@ -35,6 +36,8 @@ type Store interface {
 
 	// History
 	CommitSamples(ctx context.Context, samples []Sample) ([]Outcome, error)
+	ImportDestination(context.Context) (string, error)
+	HistorySummary(ctx context.Context, item uint64, from, till int64) (api.HistorySummary, error)
 	InsertHistory(ctx context.Context, values []model.HistoryValue) error
 	QueryHistory(ctx context.Context, itemIDs []uint64, from, till int64) ([]model.HistoryValue, error)
 	GetLatestValue(ctx context.Context, itemID uint64) (string, error)

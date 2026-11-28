@@ -86,7 +86,7 @@ func runTemplates(args []string) {
 func runConfig(args []string) {
 	fs := flag.NewFlagSet("config", flag.ExitOnError)
 	zabbixDSN := fs.String("zabbix-dsn", "", "Zabbix PostgreSQL DSN")
-	omnyURL := fs.String("omny-url", "http://localhost:8080", "Omny API base URL")
+	connect := clientFlags(fs)
 	mapping := fs.String("mapping", "mapping.json", "output file for itemid mapping")
 	dryRun := fs.Bool("dry-run", false, "не создавать объекты, только показать план")
 	_ = fs.Parse(args)
@@ -97,6 +97,7 @@ func runConfig(args []string) {
 	}
 
 	ctx := context.Background()
+	client := connect()
 
 	zdb, err := zabbix.NewDB(ctx, *zabbixDSN)
 	if err != nil {
@@ -104,8 +105,6 @@ func runConfig(args []string) {
 		os.Exit(1)
 	}
 	defer zdb.Close()
-
-	client := omny.New(*omnyURL)
 
 	// Загружаем существующие хосты для идемпотентного переноса.
 	existingHosts, err := client.ListHosts(ctx)
@@ -240,6 +239,9 @@ func runConfig(args []string) {
 	}
 	fmt.Fprintf(os.Stderr, "triggers: всего %d, создано %d, переиспользовано %d\n", len(ztriggers), createdTriggers, reusedTriggers)
 
+	if *dryRun {
+		return
+	}
 	mappingData, err := json.MarshalIndent(map[string]any{
 		"hosts": hostMap,
 		"items": itemMap,
@@ -248,155 +250,30 @@ func runConfig(args []string) {
 		fmt.Fprintf(os.Stderr, "marshal mapping: %v\n", err)
 		os.Exit(1)
 	}
-	if err := os.WriteFile(*mapping, mappingData, 0o644); err != nil {
+	if err := atomicFile(*mapping, func(f *os.File) error { _, err := f.Write(mappingData); return err }); err != nil {
 		fmt.Fprintf(os.Stderr, "write mapping: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Fprintf(os.Stderr, "mapping written to %s\n", *mapping)
 }
 
-func runHistory(args []string) {
-	fs := flag.NewFlagSet("history", flag.ExitOnError)
-	zabbixDSN := fs.String("zabbix-dsn", "", "Zabbix PostgreSQL DSN")
-	omnyURL := fs.String("omny-url", "http://localhost:8080", "Omny API base URL")
-	mapping := fs.String("mapping", "mapping.json", "itemid mapping file (from config)")
-	from := fs.Int64("from", 0, "start time (epoch seconds)")
-	till := fs.Int64("till", 0, "end time (epoch seconds, 0 = now)")
-	_ = fs.Parse(args)
-
-	if *zabbixDSN == "" {
-		fmt.Fprintln(os.Stderr, "usage: omny-migrate history -zabbix-dsn <dsn> -mapping <file> [-from <t>] [-till <t>]")
-		os.Exit(2)
-	}
-
-	ctx := context.Background()
-
-	zdb, err := zabbix.NewDB(ctx, *zabbixDSN)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "connect zabbix: %v\n", err)
-		os.Exit(1)
-	}
-	defer zdb.Close()
-
-	mappingData, err := os.ReadFile(*mapping)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "read mapping: %v\n", err)
-		os.Exit(1)
-	}
-	var m struct {
-		Items map[string]uint64 `json:"items"`
-	}
-	if err := json.Unmarshal(mappingData, &m); err != nil {
-		fmt.Fprintf(os.Stderr, "parse mapping: %v\n", err)
-		os.Exit(1)
-	}
-
-	if *till == 0 {
-		*till = int64(^uint64(0) >> 1)
-	}
-
-	values, err := zdb.QueryHistory(ctx, *from, *till)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "query history: %v\n", err)
-		os.Exit(1)
-	}
-
-	client := omny.New(*omnyURL)
-	const batchSize = 1000
-	imported := 0
-	for i := 0; i < len(values); i += batchSize {
-		end := i + batchSize
-		if end > len(values) {
-			end = len(values)
-		}
-		batch := make([]omny.HistoryValue, 0, end-i)
-		for _, v := range values[i:end] {
-			newID, ok := m.Items[fmt.Sprintf("%d", v.ItemID)]
-			if !ok {
-				continue
+func clientFlags(fs *flag.FlagSet) func() *omny.Client {
+	base := fs.String("omny-url", "http://localhost:8080", "Omny API base URL (use HTTPS in production)")
+	file := fs.String("token-file", "", "Bearer token file, e.g. /run/secrets/omny-token (otherwise OMNY_TOKEN)")
+	return func() *omny.Client {
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "token-file" && *file == "" {
+				fatal(fmt.Errorf("--token-file requires a path"))
 			}
-			batch = append(batch, omny.HistoryValue{
-				ItemID:    newID,
-				Clock:     v.Clock,
-				NS:        v.NS,
-				ValueType: v.ValueType,
-				Value:     v.Value,
-			})
-		}
-		if len(batch) == 0 {
-			continue
-		}
-		if err := client.ImportHistory(ctx, batch); err != nil {
-			fmt.Fprintf(os.Stderr, "import history: %v\n", err)
-			os.Exit(1)
-		}
-		imported += len(batch)
+		})
+		client, err := omny.New(*base, *file)
+		fatal(err)
+		return client
 	}
-	fmt.Fprintf(os.Stderr, "imported %d history values\n", imported)
 }
-
-func runValidate(args []string) {
-	fs := flag.NewFlagSet("validate", flag.ExitOnError)
-	zabbixDSN := fs.String("zabbix-dsn", "", "Zabbix PostgreSQL DSN")
-	omnyURL := fs.String("omny-url", "http://localhost:8080", "Omny API base URL")
-	_ = fs.Parse(args)
-
-	if *zabbixDSN == "" {
-		fmt.Fprintln(os.Stderr, "usage: omny-migrate validate -zabbix-dsn <dsn> [-omny-url <url>]")
-		os.Exit(2)
-	}
-
-	ctx := context.Background()
-
-	zdb, err := zabbix.NewDB(ctx, *zabbixDSN)
+func fatal(err error) {
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "connect zabbix: %v\n", err)
-		os.Exit(1)
-	}
-	defer zdb.Close()
-
-	zhosts, err := zdb.ListHosts(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "zabbix list hosts: %v\n", err)
-		os.Exit(1)
-	}
-	zitems, err := zdb.ListItems(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "zabbix list items: %v\n", err)
-		os.Exit(1)
-	}
-	ztriggers, err := zdb.ListTriggers(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "zabbix list triggers: %v\n", err)
-		os.Exit(1)
-	}
-
-	client := omny.New(*omnyURL)
-	ohosts, err := client.ListHosts(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "omny list hosts: %v\n", err)
-		os.Exit(1)
-	}
-	oitems, err := client.ListItems(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "omny list items: %v\n", err)
-		os.Exit(1)
-	}
-	otriggers, err := client.ListTriggers(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "omny list triggers: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("hosts:    zabbix=%d omny=%d\n", len(zhosts), len(ohosts))
-	fmt.Printf("items:    zabbix=%d omny=%d\n", len(zitems), len(oitems))
-	fmt.Printf("triggers: zabbix=%d omny=%d\n", len(ztriggers), len(otriggers))
-
-	ok := len(zhosts) == len(ohosts) && len(zitems) == len(oitems) && len(ztriggers) == len(otriggers)
-	if ok {
-		fmt.Println("VALIDATION OK")
-	} else {
-		fmt.Println("VALIDATION MISMATCH")
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

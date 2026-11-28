@@ -73,6 +73,8 @@ func (s *Server) Router() *chi.Mux {
 			r.Get("/hosts/{id}", s.getHost)
 			r.Get("/items", s.listItems)
 			r.Get("/items/{id}", s.getItem)
+			r.Get("/history/import-info", s.importInfo)
+			r.Get("/history/summary", s.historySummary)
 			r.Get("/history", s.queryHistory)
 			r.Get("/trends", s.queryTrends)
 			r.Get("/logs", s.queryLogs)

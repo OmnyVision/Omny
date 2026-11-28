@@ -18,9 +18,27 @@ GET /api/v1/history?itemids=7&time_from=1795840031&time_till=1795840033
 {"result": [{"itemid": 7, "clock": 1795840032, "ns": 1, "value_type": 0, "value": "42"}]}
 ```
 
+## GET /history/import-info
+
+Доступ с правами чтения. Возвращает версию контракта поштучных подтверждений и постоянный UUID установки БД. Клиент сохраняет оба значения для возобновления импорта. HTTP 404 у прежней версии сервера означает отсутствие этого контракта.
+
+```json
+{"result":{"version":1,"destination":"10684a12-3a52-4f3d-92b8-8f4ed67beede"}}
+```
+
+## GET /history/summary
+
+Доступ с правами чтения. Обязательные параметры `itemid`, `from` и `till` задают один элемент и интервал Unix-секунд `[from,till)`. Например, `GET /api/v1/history/summary?itemid=7&from=1704067200&till=1704153600`. Ошибка параметров даёт HTTP 400. Результат для пустой истории:
+
+```json
+{"result":{"count":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+```
+
+Сумма относится к числовым таблицам. Порядок строк задают тип, секунды, наносекунды и числовое значение. Каждая строка хешируется как компактный JSON-массив `[value_type,clock,ns,"value"]` с переводом строки. Float приводится к кратчайшей форме Go `FormatFloat(f,'g',-1,64)`. Дубликаты входят в сумму по отдельности.
+
 ## POST /history/import
 
-До 1000 записей и 1 МиБ. Для каждой точки нужны itemid, value_type, строковое value и положительный clock. Для идемпотентной доставки задайте batch_id и постоянный sample_id каждой точки. Успех HTTP требует проверки каждого results[].status: stored, retry или rejected. При отсутствии batch_id и sample_id ответ содержит только imported, повтор добавляет новые строки. Если передать sample_id без batch_id, сервер вернёт 400.
+До 1000 записей и 1 МиБ. Для каждой точки нужны itemid, value_type, строковое value и положительный clock. Для идемпотентной доставки задайте batch_id и постоянный sample_id каждой точки. Успех HTTP требует проверки каждого results[].status: stored, retry или rejected. Поле destination из import-info связывает запрос с конкретной БД. При несовпадении UUID или отсутствии batch_id для указанного destination сервер отвечает 409. imported учитывает подтверждённые ID, в том числе при повторе, rejected — количество окончательных отказов. При отсутствии batch_id и sample_id ответ содержит только imported, повтор добавляет новые строки. Если передать sample_id без batch_id, сервер вернёт 400.
 
 Доступ — config_admin или admin.
 
@@ -38,6 +56,7 @@ Content-Type: application/json
   "result": {
     "batch_id": "batch-d537",
     "imported": 1,
+    "rejected": 0,
     "results": [
       {
         "sample_id": "measurement-d537",

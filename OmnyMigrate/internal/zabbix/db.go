@@ -2,8 +2,12 @@ package zabbix
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"io"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -125,42 +129,69 @@ func (d *DB) ListTriggers(ctx context.Context) ([]ZTrigger, error) {
 	return out, rows.Err()
 }
 
-// QueryHistory возвращает историю Zabbix (float и unsigned) за указанный интервал времени.
-func (d *DB) QueryHistory(ctx context.Context, from, till int64) ([]ZHistory, error) {
-	rows, err := d.pool.Query(ctx, `
-		SELECT itemid, clock, ns, value::text, 0::int AS value_type
-		FROM history WHERE clock BETWEEN $1 AND $2
-		UNION ALL
-		SELECT itemid, clock, ns, value::text, 3::int AS value_type
-		FROM history_uint WHERE clock BETWEEN $1 AND $2
-		ORDER BY clock, ns`, from, till)
+// SourceID excludes credentials and identifies the database and schema used for the export.
+func (d *DB) SourceID(ctx context.Context) (string, error) {
+	var db, schema, version string
+	var oid uint32
+	err := d.pool.QueryRow(ctx, `SELECT current_database(),current_schema(),current_setting('server_version_num'),oid FROM pg_database WHERE datname=current_database()`).Scan(&db, &schema, &version, &oid)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer rows.Close()
-
-	var out []ZHistory
-	for rows.Next() {
-		var h ZHistory
-		if err := rows.Scan(&h.ItemID, &h.Clock, &h.NS, &h.Value, &h.ValueType); err != nil {
-			return nil, err
-		}
-		out = append(out, h)
-	}
-	return out, rows.Err()
+	c := d.pool.Config().ConnConfig
+	data, _ := json.Marshal([]any{c.Host, c.Port, db, oid, schema, version})
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
-// CountHistory возвращает количество строк истории за указанный интервал времени.
-func (d *DB) CountHistory(ctx context.Context, from, till int64) (int64, error) {
-	var n int64
-	err := d.pool.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM history WHERE clock BETWEEN $1 AND $2)
-		     + (SELECT count(*) FROM history_uint WHERE clock BETWEEN $1 AND $2)`,
-		from, till).Scan(&n)
+// Export writes an immutable numbered-by-line snapshot of both tables in one MVCC transaction.
+// Equal positions are ordered by value. Identical rows retain their full multiplicity.
+func (d *DB) Export(ctx context.Context, from, till int64, w io.Writer) error {
+	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return n, nil
+	defer tx.Rollback(ctx)
+	enc := json.NewEncoder(w)
+	for _, table := range []string{"history", "history_uint"} {
+		kind := 0
+		if table == "history_uint" {
+			kind = 3
+		}
+		// Names are constants and bounds are typed integers. DECLARE does not accept bind parameters.
+		query := fmt.Sprintf(`DECLARE export_rows NO SCROLL CURSOR FOR SELECT itemid,clock,ns,value::text AS numeric_text FROM %s WHERE clock >= %d AND clock < %d ORDER BY clock,ns,itemid,value,(value::text) COLLATE "C"`, table, from, till)
+		if _, err = tx.Exec(ctx, query); err != nil {
+			return err
+		}
+		for {
+			rows, err := tx.Query(ctx, "FETCH FORWARD 1000 FROM export_rows")
+			if err != nil {
+				return err
+			}
+			n := 0
+			for rows.Next() {
+				var v ZHistory
+				v.ValueType = kind
+				if err := rows.Scan(&v.ItemID, &v.Clock, &v.NS, &v.Value); err != nil {
+					rows.Close()
+					return err
+				}
+				if err := enc.Encode(v); err != nil {
+					rows.Close()
+					return err
+				}
+				n++
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if n < 1000 {
+				break
+			}
+		}
+		if _, err = tx.Exec(ctx, "CLOSE export_rows"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // EnsureSchema создаёт минимальную схему, похожую на Zabbix, для тестов.

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"omny.dev/pkg/api"
+	"omny.dev/pkg/protocol"
 	"omny.dev/server/internal/history"
 	"omny.dev/server/internal/model"
 	"omny.dev/server/internal/monitoring"
@@ -378,8 +379,9 @@ func (s *Server) importHistory(w http.ResponseWriter, r *http.Request) {
 		SampleID string `json:"sample_id"`
 	}
 	var body struct {
-		BatchID string                  `json:"batch_id"`
-		Values  history.Records[record] `json:"values"`
+		Destination string                  `json:"destination"`
+		BatchID     string                  `json:"batch_id"`
+		Values      history.Records[record] `json:"values"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, history.MaxBytes)
 	data, err := io.ReadAll(r.Body)
@@ -390,6 +392,17 @@ func (s *Server) importHistory(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(data, &body); err != nil || body.Values == nil {
 		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, "invalid import batch"))
 		return
+	}
+	if body.Destination != "" {
+		id, err := s.store.ImportDestination(r.Context())
+		if err != nil {
+			writeError(w, 500, api.NewError(api.CodeInternal, "cannot read destination identity"))
+			return
+		}
+		if id != body.Destination || body.BatchID == "" {
+			writeError(w, 409, api.NewError(api.CodeInvalidRequest, "import destination or batch mismatch"))
+			return
+		}
 	}
 	for _, v := range body.Values {
 		if v.Clock <= 0 {
@@ -429,7 +442,7 @@ func (s *Server) importHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"imported": report.Processed, "batch_id": body.BatchID, "results": report.Results}})
+	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"imported": report.Processed, "rejected": rejectedCount(report.Results), "batch_id": body.BatchID, "results": report.Results}})
 }
 
 func (s *Server) queryTrends(w http.ResponseWriter, r *http.Request) {
@@ -518,4 +531,44 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, err.Error()))
+}
+
+func rejectedCount(results []protocol.SampleResult) int {
+	n := 0
+	for _, r := range results {
+		if r.Status == "rejected" {
+			n++
+		}
+	}
+	return n
+}
+func (s *Server) importInfo(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	id, err := s.store.ImportDestination(r.Context())
+	if err != nil {
+		writeError(w, 500, api.NewError(api.CodeInternal, "cannot read destination identity"))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"result": map[string]any{"version": 1, "destination": id}})
+}
+func (s *Server) historySummary(w http.ResponseWriter, r *http.Request) {
+	if !s.requireStore(w) {
+		return
+	}
+	q := r.URL.Query()
+	id, e := strconv.ParseUint(q.Get("itemid"), 10, 64)
+	from, e2 := strconv.ParseInt(q.Get("from"), 10, 64)
+	till, e3 := strconv.ParseInt(q.Get("till"), 10, 64)
+	if e != nil || e2 != nil || e3 != nil || id == 0 || from < 0 || till <= from {
+		writeError(w, 400, api.NewError(api.CodeInvalidRequest, "invalid itemid or half-open interval"))
+		return
+	}
+	sum, err := s.store.HistorySummary(r.Context(), id, from, till)
+	if err != nil {
+		writeError(w, 500, api.NewError(api.CodeInternal, "cannot summarize history"))
+		return
+	}
+	writeJSON(w, 200, map[string]any{"result": sum})
 }

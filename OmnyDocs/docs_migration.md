@@ -25,17 +25,19 @@ CLI для миграции конфигурации и данных.
 | `templates` | Парсинг XML-шаблонов Zabbix 5.x–7.x (JSON-вывод) | реализовано |
 | `config` | Импорт хостов/элементов/триггеров из БД Zabbix (PostgreSQL) | реализовано |
 | `history` | Перенос истории с маппингом `itemid` | реализовано |
-| `validate` | Сверка количества объектов Omny vs Zabbix | реализовано |
+| `validate` | Сверка полей конфигурации и значений истории по checkpoint | реализовано |
 
 Пример:
 
 ```bash
 omny-migrate config -zabbix-dsn "postgres://..." -omny-url "http://localhost:8080" -mapping mapping.json
-omny-migrate history -zabbix-dsn "postgres://..." -mapping mapping.json
-omny-migrate validate -zabbix-dsn "postgres://..." -omny-url "http://localhost:8080"
+omny-migrate history -zabbix-dsn "postgres://..." -mapping mapping.json -checkpoint job.json
+omny-migrate validate -zabbix-dsn "postgres://..." -mapping mapping.json -checkpoint job.json
 ```
 
 ---
+
+Для защищённого REST API задайте `--token-file` или `OMNY_TOKEN`. Для перезапуска сохраните каталог задания со снимком, отчётом и checkpoint. [Контракт CLI и восстановление](../OmnyMigrate/README.md)
 
 ## 3. Маппинг объектов
 

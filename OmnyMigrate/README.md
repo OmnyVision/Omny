@@ -7,7 +7,7 @@ CLI миграции с Zabbix. Модуль: `omny.dev/migrate`.
 - `templates` — импорт XML-шаблонов Zabbix 5.x–7.x (парсер + маппинг типов, вывод JSON).
 - `config` — импорт конфигурации (хосты, элементы, триггеры) из БД Zabbix (PostgreSQL) в Omny через REST API + маппинг `itemid`.
 - `history` — перенос истории (`history*`/`history_uint`) с маппингом `itemid` в Omny.
-- `validate` — сверка количества хостов/элементов/триггеров Omny vs Zabbix.
+- `validate` — сверка хостов, элементов и триггеров по полям; с checkpoint также сверяется числовая история.
 
 ## Использование
 
@@ -17,15 +17,22 @@ go build -o omny-migrate ./cmd/omny-migrate
 # Импорт шаблонов (XML)
 ./omny-migrate templates -file template.xml
 
-# Импорт конфигурации из БД Zabbix
-./omny-migrate config -zabbix-dsn "postgres://user:pass@host/zabbix" -omny-url "http://localhost:8080" -mapping mapping.json
-
-# Перенос истории
-./omny-migrate history -zabbix-dsn "postgres://user:pass@host/zabbix" -mapping mapping.json
-
-# Сверка
-./omny-migrate validate -zabbix-dsn "postgres://user:pass@host/zabbix" -omny-url "http://localhost:8080"
+# Файл токена доступен только пользователю, запускающему CLI.
+# ZABBIX_DSN и OMNY_URL задаются для конкретной установки.
+./omny-migrate config --zabbix-dsn "$ZABBIX_DSN" --omny-url "$OMNY_URL" --token-file /run/secrets/omny-token --mapping mapping.json
+./omny-migrate history --zabbix-dsn "$ZABBIX_DSN" --omny-url "$OMNY_URL" --token-file /run/secrets/omny-token --mapping mapping.json --checkpoint job.json --from 1704067200 --till 1704153600
+./omny-migrate validate --zabbix-dsn "$ZABBIX_DSN" --omny-url "$OMNY_URL" --token-file /run/secrets/omny-token --mapping mapping.json --checkpoint job.json
 ```
+
+Три команды принимают токен из `--token-file` или `OMNY_TOKEN`. Файл имеет приоритет. Ошибка чтения и пустой файл останавливают команду. Без обоих параметров CLI обращается анонимно. Для рабочего контура используйте HTTPS. Редиректы отключены. При HTTP 401 обновите токен. Для записи при HTTP 403 проверьте роль `config_admin` или `admin`. Для `validate` достаточно прав чтения.
+
+### Перезапуск history
+
+1. Выберите постоянный каталог для mapping, checkpoint, файла снимка и отчёта. В Docker смонтируйте каталог как том. По умолчанию checkpoint находится в `<mapping>.checkpoint`. Один исполнитель удерживает файловую блокировку на время команды.
+2. CLI проверяет поддержку подтверждений, UUID базы назначения и доступ на запись. Затем в одной транзакции PostgreSQL `REPEATABLE READ` выгружает `history` и `history_uint` порциями в локальный JSONL. Время выбирается в границах `[from,till)`; пропущенный `till` фиксируется при первом запуске. Строки с одинаковыми координатами получают отдельные порядковые номера. Для снимка требуется место на диске по объёму выгрузки.
+3. Каждая запись получает ID из номера строки снимка и ID операции. После подтверждения непрерывной части партии CLI атомарно сохраняет позицию. При `retry`, пропавшем ACK, сетевой ошибке или отказе доступа повторите ту же команду с теми же файлами и диапазоном. Токен можно заменить. Новый checkpoint создаёт новую операцию со своими ID.
+4. В `<checkpoint>.report.jsonl` записываются номер строки, исходный itemid, тип, время и причина пропуска или отказа. `missing_mapping` считается пропуском, `rejected` даёт ненулевой код завершения. Счётчики `stored`, `skipped`, `rejected` относятся к исходным строкам. Старое ядро без контракта подтверждений останавливает команду до передачи данных. Если ранее оборвался импорт старым CLI, сначала сверьте затронутый диапазон.
+5. Запустите `validate` с теми же mapping и checkpoint. Для каждого сопоставленного элемента сверяются число точек и SHA-256 от типа, времени, наносекунд и числового значения в том же интервале. Лишняя точка у этого элемента тоже даёт расхождение. Сверка конфигурации использует актуальные исходные объекты, а сверка истории — зафиксированный снимок. Ненулевой код и отчёт указывают на несовпадения. Для обновившегося источника выбирайте новый неперекрывающийся интервал.
 
 ## Проверка
 

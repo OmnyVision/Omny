@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"omny.dev/pkg/api"
 	"omny.dev/server/internal/model"
 )
 
@@ -122,4 +123,33 @@ func (p *Postgres) QueryHistory(ctx context.Context, itemIDs []uint64, from, til
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+func (p *Postgres) ImportDestination(ctx context.Context) (string, error) {
+	var id string
+	err := p.pool.QueryRow(ctx, "SELECT id::text FROM import_destination WHERE singleton").Scan(&id)
+	return id, err
+}
+func (p *Postgres) HistorySummary(ctx context.Context, item uint64, from, till int64) (api.HistorySummary, error) {
+	rows, err := p.pool.Query(ctx, `SELECT kind,clock,ns,v FROM (
+ SELECT 0 AS kind,clock,ns,value::text AS v,value AS float_value,NULL::bigint AS uint_value FROM history WHERE itemid=$1 AND clock >= $2 AND clock < $3
+ UNION ALL SELECT 3,clock,ns,value::text,NULL,value FROM history_uint WHERE itemid=$1 AND clock >= $2 AND clock < $3
+ ) s ORDER BY kind,clock,ns,float_value,uint_value,v COLLATE "C"`, item, from, till)
+	if err != nil {
+		return api.HistorySummary{}, err
+	}
+	defer rows.Close()
+	d := api.NewHistoryDigest()
+	for rows.Next() {
+		var kind int
+		var clock, ns int64
+		var value string
+		if err := rows.Scan(&kind, &clock, &ns, &value); err != nil {
+			return api.HistorySummary{}, err
+		}
+		if err := d.Add(kind, clock, ns, value); err != nil {
+			return api.HistorySummary{}, err
+		}
+	}
+	return d.Summary(), rows.Err()
 }
