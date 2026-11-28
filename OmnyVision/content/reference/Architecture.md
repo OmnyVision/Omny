@@ -8,11 +8,11 @@
 
 ```mermaid
 flowchart TD
-    FE[omny-frontend<br/>SPA: objects / problems / graphs]
-    SVR[omny-server<br/>scheduler · poller · trapper<br/>preprocessor · triggers<br/>discovery · housekeeper · API]
-    PRX[omny-proxy<br/>remote net]
-    AG[zabbix_agent / omny-agent]
-    DB[(PostgreSQL + TimescaleDB<br/>config tables · hypertables)]
+    FE["omny-frontend<br/>SPA: objects / problems / graphs"]
+    SVR["omny-server<br/>scheduler · poller · trapper<br/>preprocessor · triggers<br/>discovery · housekeeper · API"]
+    PRX["omny-proxy<br/>remote net"]
+    AG["zabbix_agent / omny-agent"]
+    DB[("PostgreSQL + TimescaleDB<br/>config tables · hypertables")]
 
     FE -- "REST + WebSocket" --> SVR
     PRX -- "gRPC" --> SVR
@@ -26,11 +26,11 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A[Сбор: poller / trapper] --> B[Предобработка: multiplier, trim, regex]
-    B --> C[Запись в history*: TimescaleDB]
-    C --> D[Агрегация в trends*: по часам]
-    C --> E[Триггеры: события / проблемы]
-    E --> F[Публикация: WebSocket / NATS JetStream]
+    A["Сбор: poller / trapper"] --> B["Предобработка: multiplier, trim, regex"]
+    B --> C["Запись в history*: TimescaleDB"]
+    C --> D["Агрегация в trends*: по часам"]
+    C --> E["Триггеры: события / проблемы"]
+    E --> F["Публикация: WebSocket / NATS JetStream"]
 ```
 
 ---

@@ -126,12 +126,12 @@ global). Глобальный retention истории/трендов задаё
 
 ```mermaid
 flowchart TD
-    A[Сбор: poller / trapper] --> B[Предобработка: jsonpath/xml/delta/js/prometheus/throttling/validation/fallback]
-    B --> C[Запись в history*: TimescaleDB]
-    C --> D[Агрегация в trends*: по часам]
-    C --> E[Триггеры: события / проблемы]
-    E --> F[Публикация: WebSocket / NATS]
-    E --> G[Алертинг: action match -> alert -> delivery]
+    A["Сбор: poller / trapper"] --> B["Предобработка: jsonpath/xml/delta/js/prometheus/throttling/validation/fallback"]
+    B --> C["Запись в history*: TimescaleDB"]
+    C --> D["Агрегация в trends*: по часам"]
+    C --> E["Триггеры: события / проблемы"]
+    E --> F["Публикация: WebSocket / NATS"]
+    E --> G["Алертинг: action match -> alert -> delivery"]
 ```
 
 ---

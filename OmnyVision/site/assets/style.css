@@ -11,3 +11,7 @@
 @media(min-width:801px){.docs-sidebar>details>summary{display:none}.docs-sidebar>details:not([open])>div{display:block}}
 @media(max-width:500px){.features{grid-template-columns:1fr}.chart canvas{height:96px}.footer-inner{gap:.6rem;flex-wrap:wrap}.top nav{column-gap:.75rem}.console-body{padding:.7rem}.stats div{padding:.5rem}}
 [hidden]{display:none!important}.doc-search-count{font-size:.87rem;margin:.55rem .5rem}.docs-sidebar #doc-results small{display:block;color:var(--muted);font-size:.75rem}.docs-content :is(h2,h3,h4){scroll-margin-top:1rem}
+
+.doc-diagram { overflow-x: auto; margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; background: #1b2024; }
+.doc-diagram pre.mermaid { width: max-content; margin: 0 auto; padding: 0; border: 0; }
+.doc-diagram svg { display: block; }

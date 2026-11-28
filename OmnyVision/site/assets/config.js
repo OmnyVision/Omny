@@ -1,4 +1,4 @@
 window.omnyContactLinks = {
-  github: '',
+  github: 'https://github.com/OmnyVision/Omny',
   email: '',
 };

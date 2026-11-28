@@ -32,8 +32,12 @@ def render_article(markdown)
     "\n\n#{token}\n\n"
   end
   markdown = markdown.gsub(/^\x60{3,}([^\n]*)\n(.*?)^\x60{3,}[ \t]*$/m) do
-    code = Regexp.last_match(2)
-    allocate.call("<pre><code>#{escape(code.chomp)}</code></pre>")
+    language, code = Regexp.last_match.captures
+    if language.strip == 'mermaid'
+      allocate.call("<div class=\"doc-diagram\"><pre class=\"mermaid\">#{escape(code.chomp)}</pre></div>")
+    else
+      allocate.call("<pre><code>#{escape(code.chomp)}</code></pre>")
+    end
   end
   markdown = markdown.gsub(/^\|[^\n]*\|[ \t]*\n\|[ :|\-]+\|[ \t]*\n(?:\|[^\n]*\|[ \t]*(?:\n|$))*/) do |table|
     rows = table.lines
@@ -162,6 +166,7 @@ documents.each do |path, doc|
     <script defer src="../assets/main.js"></script>
     <script defer src="../assets/doc-index.js"></script>
     <script defer src="../assets/docs.js"></script>
+    #{body.include?('<pre class="mermaid">') ? '<script defer src="../assets/vendor/mermaid.min.js"></script><script defer src="../assets/diagrams.js"></script>' : ''}
     </head>
     <body>
     <a class="skip" href="#main">К содержимому</a>

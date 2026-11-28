@@ -54,7 +54,7 @@
 
 ```mermaid
 flowchart TD
-    OK[OK] -- "trigger fires" --> PROBLEM[PROBLEM]
+    OK["OK"] -- "trigger fires" --> PROBLEM["PROBLEM"]
     PROBLEM -- "recovery" --> OK
 ```
 
