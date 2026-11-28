@@ -2,7 +2,6 @@ package snmptrap
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"sync/atomic"
 
@@ -40,32 +39,24 @@ func (r *Receiver) Run(ctx context.Context) error {
 		errCh <- tl.Listen(r.addr)
 	}()
 
+	select {
+	case err := <-errCh:
+		return err
+	case <-tl.Listening():
+	}
 	r.running.Store(true)
 	defer r.running.Store(false)
 
 	select {
 	case <-ctx.Done():
 		tl.Close()
-		return nil
+		return <-errCh
 	case err := <-errCh:
 		return err
 	}
 }
 
 func (r *Receiver) onTrap(packet *gosnmp.SnmpPacket, addr *net.UDPAddr) {
-	r.log.Info().
-		Str("from", addr.String()).
-		Str("version", packet.Version.String()).
-		Int("variables", len(packet.Variables)).
-		Msg("trap received")
-
-	for _, v := range packet.Variables {
-		r.log.Info().
-			Str("oid", v.Name).
-			Str("value", fmt.Sprintf("%v", v.Value)).
-			Msg("trap variable")
-	}
-
 	if r.handler != nil {
 		r.handler(packet, addr)
 	}

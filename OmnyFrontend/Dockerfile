@@ -7,5 +7,6 @@ RUN npm run lint && npm test && npm run build
 
 FROM nginx:alpine
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 OMNY_SERVER_ADDRESS=omny-server:8080
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 EXPOSE 80

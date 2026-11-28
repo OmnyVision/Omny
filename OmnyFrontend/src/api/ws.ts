@@ -8,6 +8,7 @@ export type WSMessage = {
 }
 
 type Options = {
+  channel?: string
   onMessage: (msg: WSMessage) => void
   onStatus?: (status: 'connecting' | 'open' | 'closed') => void
   maxRetries?: number
@@ -36,6 +37,9 @@ export function openWebSocket(opts: Options): () => void {
       const token = getToken()
       if (token) {
         ws?.send(JSON.stringify({ type: 'auth', token }))
+      }
+      if (opts.channel) {
+        ws?.send(JSON.stringify({ type: 'subscribe', channel: opts.channel }))
       }
       onStatus?.('open')
     }

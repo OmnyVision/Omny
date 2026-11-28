@@ -16,6 +16,9 @@ spec:
       containers:
         - name: frontend
           image: {{ .Values.frontend.image | quote }}
+          env:
+            - name: OMNY_SERVER_ADDRESS
+              value: {{ printf "%s-server.%s.svc.%s:8080" (include "omny.fullname" .) .Release.Namespace .Values.frontend.clusterDomain | quote }}
           ports:
             - containerPort: 80
           readinessProbe:

@@ -1,36 +1,49 @@
 # OmnyGateway
 
-Шлюзы протоколов: JMX и SNMP traps. Модуль: `omny.dev/gateway`.
+Шлюз предоставляет gRPC `GatewayService` для опроса JMX и SNMP и принимает SNMP traps по UDP. Конфигурацию задают YAML-файлом через `-config`.
 
-## Реализовано
+## Доставка traps
 
-- **gRPC `GatewayService`** (`CollectJMX`) — JMX-чтение через Jolokia (JMX-over-HTTP).
-- **SNMP trap receiver** — приём трапов по UDP (gosnmp), парсинг переменных.
-- Конфигурация YAML (`grpc_listen`, `snmptrap_listen`), graceful shutdown.
-
-## Запуск
-
-```bash
-go build -o omny-gateway ./cmd/omny-gateway
-./omny-gateway -config /path/to/gateway.yaml
-```
-
-Пример конфигурации:
+На OmnyServer создайте хост и элемент типа trapper с подходящим типом данных. Укажите техническое имя хоста и ключ элемента в правиле. Пример для устройства с адресом 192.0.2.15 и беззнакового счётчика:
 
 ```yaml
 grpc_listen: ":9091"
-snmptrap_listen: ":162"   # порт 162 требует прав root
+snmptrap_listen: ":162"
+health_listen: ":9092"
+traps:
+  server: omny-server:10051
+  queue_path: /var/lib/omny-gateway/traps.db
+  queue_capacity: 4096
+  rules:
+    - source: 192.0.2.15
+      oid: "1.3.6.1.4.1.55555.1"
+      host: switch-15
+      key: trap.counter
+      type: uint
 ```
+
+`source` принимает IP или CIDR. Для каждого OID сначала выбирается точный IP, затем самый длинный подходящий префикс. Совпадающие правила одного приоритета останавливают запуск. Сопоставление использует IP отправителя, видимый в UDP-сокете шлюза. При NAT указывайте адрес после трансляции. Доступны типы `uint`, `float` и `string`. Для строки из OctetString нужна корректная UTF-8. Без правил шлюз только считает входящие датаграммы.
+
+Для включённых правил очередь на диске хранит адрес, исходный OID, время и неизменяемый `sample_id`. На каждый элемент отправляется `sender data`. Шлюз проверяет `batch_id`, `sample_id` и статус ответа. При `stored` запись подтверждается, при `rejected` фиксируется причина, при `retry` или потере ответа отправка повторяется. Compose сохраняет файл очереди в томе `gateway_queue`. Предел в записях действует и для недоступного сервера. При переполнении отбрасывается новое значение. Потеря UDP до приёмника возможна. Для защищённого trapper настройте `traps.tls` согласно режиму приёма OmnyServer.
+
+На порту `health_listen` доступны `/healthz`, `/readyz` и `/metrics`. Счётчики `omny_gateway_traps_*_total` показывают датаграммы, совпадения правил, неизвестные источник и OID, ошибки типа, переполнение, ошибки хранилища и транспорта, повторы, отказы и подтверждённые записи. Счётчики начинаются с нуля при запуске процесса.
+
+## Jolokia
+
+По умолчанию используется HTTP, лимит декодированного тела 1 МиБ и тайм-аут 5 секунд. Пример HTTPS с собственным CA:
+
+```yaml
+jolokia:
+  scheme: https
+  ca_file: /cert/jolokia-ca.pem
+  max_response_bytes: 1048576
+```
+
+Для HTTPS без `ca_file` используются системные доверенные CA. Проверяется имя сервера. Редирект возвращается как HTTP-ошибка. Форматы значений и причины отказов описаны в [контракте GatewayService](../OmnyDocs/api/services.md).
 
 ## Проверка
 
-```bash
-gofmt -l . && go vet ./... && go test ./...
+```sh
+go vet ./...
+go test -race ./...
 ```
-
-## Что дальше
-
-Маппинг SNMP-трапов на элементы, TLS/mTLS для gRPC, метрики, поддержка
-аутентификации SNMPv3 в trap receiver.
-
-Статус: ядро реализовано. Задача: `../OmnyDocs/task/9.task_OmnyGateway.md`

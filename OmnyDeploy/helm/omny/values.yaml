@@ -31,6 +31,7 @@ server:
   replicas: 1
 
 frontend:
+  clusterDomain: cluster.local
   enabled: true
   image: omny-frontend:0.1.0
 

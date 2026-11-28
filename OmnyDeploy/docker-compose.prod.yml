@@ -95,6 +95,7 @@ services:
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-gateway.yaml"]
     volumes:
+      - gateway_queue:/var/lib/omny-gateway
       - ./config/omny-gateway.yaml:/etc/omny/omny-gateway.yaml:ro
     ports:
       - "9091:9091"
@@ -160,3 +161,4 @@ volumes:
   postgres_data:
   nats_data:
   proxy_spool:
+  gateway_queue:

@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/gosnmp/gosnmp v1.47.0
 	github.com/rs/zerolog v1.35.1
+	go.etcd.io/bbolt v1.4.3
 	google.golang.org/grpc v1.85.0
 	omny.dev/pkg v0.0.0
 	omny.dev/proto v0.0.0

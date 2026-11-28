@@ -56,7 +56,16 @@ func main() {
 		grpcOpts = append(grpcOpts, grpc.Creds(credentials.NewTLS(tlsCfg)))
 	}
 	grpcServer := grpc.NewServer(grpcOpts...)
-	gatewayv1.RegisterGatewayServiceServer(grpcServer, grpcapi.New(jmx.NewJolokia(), snmp.New()))
+	jolokia, err := jmx.NewJolokia(cfg.Jolokia)
+	if err != nil {
+		log.Fatal().Err(err).Msg("jolokia config")
+	}
+	forward, err := snmptrap.Open(cfg.Traps, log)
+	if err != nil {
+		log.Fatal().Err(err).Msg("trap forwarding config")
+	}
+	defer forward.Close()
+	gatewayv1.RegisterGatewayServiceServer(grpcServer, grpcapi.New(jolokia, snmp.New()))
 	lis, err := net.Listen("tcp", cfg.GRPCListen)
 	if err != nil {
 		log.Fatal().Err(err).Msg("grpc listen")
@@ -69,8 +78,13 @@ func main() {
 	}()
 
 	// Приёмник SNMP-трапов (жизненный цикл связан с ctx).
-	receiver := snmptrap.New(cfg.SNMPTrapListen, log, nil)
+	senderCtx, cancelSender := context.WithCancel(context.Background())
+	senderDone := make(chan struct{})
+	go func() { defer close(senderDone); forward.Run(senderCtx) }()
+	receiverDone := make(chan struct{})
+	receiver := snmptrap.New(cfg.SNMPTrapListen, log, forward.Handle)
 	go func() {
+		defer close(receiverDone)
 		if err := receiver.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Error().Err(err).Msg("snmp trap receiver stopped")
 		}
@@ -95,13 +109,19 @@ func main() {
 	}))
 	go func() {
 		log.Info().Str("addr", cfg.HealthListen).Msg("health server started")
-		if err := http.ListenAndServe(cfg.HealthListen, healthReg.Handler()); err != nil && ctx.Err() == nil {
+		mux := http.NewServeMux()
+		mux.Handle("/", healthReg.Handler())
+		mux.HandleFunc("/metrics", forward.Metrics)
+		if err := http.ListenAndServe(cfg.HealthListen, mux); err != nil && ctx.Err() == nil {
 			log.Error().Err(err).Msg("health server failed")
 		}
 	}()
 
 	<-ctx.Done()
 	log.Info().Msg("shutting down")
+	<-receiverDone
+	cancelSender()
+	<-senderDone
 	grpcServer.GracefulStop()
 	log.Info().Msg("shutdown complete")
 }

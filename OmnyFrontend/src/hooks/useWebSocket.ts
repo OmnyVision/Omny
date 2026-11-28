@@ -9,6 +9,7 @@ export function useWebSocket(channel: string, onEvent: (event: unknown) => void)
 
   useEffect(() => {
     const close = openWebSocket({
+      channel,
       onMessage: (msg: WSMessage) => {
         if (msg.channel === channel) {
           onEventRef.current(msg.event)
