@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api/client'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
@@ -45,7 +46,7 @@ export default function Problems() {
   }, [])
 
   // Realtime: обновляем список при новых событиях (с переподключением).
-  useWebSocket('problems', () => {
+  const session = useWebSocket('problems', () => {
     load()
   })
 
@@ -72,6 +73,8 @@ export default function Problems() {
         <h1 className="text-xl font-semibold text-[#edf0ee]">{t('problems.title')}</h1>
         <div className="text-sm text-[#7e8984]">{t('problems.subtitle')}</div>
       </div>
+
+      {session === 'unauthorized' && <Link to="/login" className="text-red-300 underline">{t('realtime.unauthorized')}</Link>}
 
       {loading ? (
         <LoadingState label={t('problems.loading')} />

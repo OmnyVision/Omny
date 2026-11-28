@@ -81,9 +81,12 @@ export const en = {
     'availability.disabled': 'Disabled',
 
     // Realtime
-    'realtime.live': 'Live',
-    'realtime.reconnecting': 'Reconnecting',
-    'realtime.polling': 'Polling',
+    'realtime.connecting': 'Connecting',
+    'realtime.authenticating': 'Checking session',
+    'realtime.open': 'Live',
+    'realtime.retrying': 'Reconnecting',
+    'realtime.unauthorized': 'Sign in required',
+    'realtime.closed': 'Disconnected',
 
     // Relative time
     'relative.justNow': 'just now',
@@ -159,7 +162,7 @@ export const en = {
     'hostDetail.unmonitored': 'Unmonitored',
     'hostDetail.metrics': 'METRICS',
     'hostDetail.uptime': 'UPTIME',
-    'hostDetail.dataFreshness': 'DATA FRESHNESS',
+    'hostDetail.historyUpdated': 'HISTORY UPDATED',
     'hostDetail.live': 'Live',
     'hostDetail.status': 'STATUS',
     'hostDetail.timeRange': 'Time range',

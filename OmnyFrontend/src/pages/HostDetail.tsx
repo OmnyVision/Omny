@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api/client'
 import LineChart from '../components/LineChart'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
-import type { HistoryValue, Host, Item, LogEntry } from '../types'
+import type { HistoryValue } from '../types'
+import { useSectionRequest } from '../hooks/useSectionRequest'
 import { formatMetricValue, formatUptime } from '../utils/formatters'
 
 const RANGES = [
@@ -15,119 +16,59 @@ const RANGES = [
 ]
 
 export default function HostDetail() {
-  const { t } = useTranslation()
   const { id } = useParams()
-  const hostid = Number(id)
+  return <HostPage key={id} hostid={Number(id)} />
+}
 
-  const [host, setHost] = useState<Host | null>(null)
-  const [items, setItems] = useState<Item[]>([])
-  const [history, setHistory] = useState<Record<number, HistoryValue[]>>({})
-  const [visible, setVisible] = useState<Set<number>>(new Set())
+function HostPage({ hostid }: { hostid: number }) {
+  const { t } = useTranslation()
+  const [hidden, setHidden] = useState<Set<number>>(new Set())
   const [range, setRange] = useState(3600)
   const [autoRefresh, setAutoRefresh] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
   const [tab, setTab] = useState<'metrics' | 'logs'>('metrics')
-  const [logs, setLogs] = useState<LogEntry[]>([])
-  const [logsTotal, setLogsTotal] = useState(0)
   const [logsOffset, setLogsOffset] = useState(0)
   const [logsSource, setLogsSource] = useState('')
-  const [logsLoading, setLogsLoading] = useState(false)
-  const [logsError, setLogsError] = useState('')
 
-  const load = () => {
-    setError('')
-    api
-      .getHost(hostid)
-      .then(setHost)
-      .catch((e) => setError((e as Error).message))
-    api
-      .listItems(hostid)
-      .then((its) => {
-        setItems(its)
-        setVisible(new Set(its.map((i) => i.itemid)))
-      })
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false))
-  }
-
-  useEffect(() => {
-    load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hostid])
-
-  const loadHistory = () => {
-    if (items.length === 0) return
+  const header = useSectionRequest(useCallback((signal: AbortSignal) => api.getHost(hostid, signal), [hostid]))
+  const itemList = useSectionRequest(useCallback((signal: AbortSignal) => api.listItems(hostid, signal), [hostid]))
+  const host = header.data
+  const items = itemList.data
+  const numericItems = useMemo(() => (items ?? []).filter(i => i.value_type === 0 || i.value_type === 3), [items])
+  const fetchHistory = useCallback(async (signal: AbortSignal) => {
     const till = Math.floor(Date.now() / 1000)
-    const from = till - range
-    api
-      .history(items.map((i) => i.itemid), from, till)
-      .then((values) => {
-        const grouped: Record<number, HistoryValue[]> = {}
-        for (const v of values) {
-          ;(grouped[v.itemid] ??= []).push(v)
-        }
-        setHistory(grouped)
-      })
-      .catch(() => setHistory({}))
-  }
+    const values = await api.history(numericItems.map(i => i.itemid), till - range, till, signal)
+    const grouped: Record<number, HistoryValue[]> = {}
+    for (const v of values) {
+      const series = grouped[v.itemid] ??= []
+      series.push(v)
+    }
+    return grouped
+  }, [numericItems, range])
+  const historyResult = useSectionRequest(numericItems.length ? fetchHistory : null, autoRefresh ? 30000 : 0)
+  const history = historyResult.data
+  const fetchLogs = useCallback((signal: AbortSignal) => api.listLogs(hostid, {
+    source: logsSource || undefined, offset: logsOffset, limit: 20,
+  }, signal), [hostid, logsSource, logsOffset])
+  const logPage = useSectionRequest(tab === 'logs' ? fetchLogs : null)
+  const logs = logPage.data?.result ?? []
+  const logsTotal = logPage.data?.total ?? 0
 
-  useEffect(() => {
-    loadHistory()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, range])
-
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = setInterval(loadHistory, 30000)
-    return () => clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh, items, range])
-
-  const toggle = (itemid: number) => {
-    setVisible((prev) => {
-      const next = new Set(prev)
-      if (next.has(itemid)) next.delete(itemid)
-      else next.add(itemid)
-      return next
-    })
-  }
-
-  const loadLogs = () => {
-    setLogsLoading(true)
-    setLogsError('')
-    api
-      .listLogs(hostid, { source: logsSource || undefined, offset: logsOffset, limit: 20 })
-      .then((r) => {
-        setLogs(r.result)
-        setLogsTotal(r.total)
-      })
-      .catch((e) => setLogsError((e as Error).message))
-      .finally(() => setLogsLoading(false))
-  }
-
-  useEffect(() => {
-    if (tab === 'logs') loadLogs()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, logsOffset, logsSource, hostid])
-
-  // Только числовые метрики (float/uint). Discovery/текстовые элементы не графим.
-  const numericItems = useMemo(
-    () => items.filter((i) => i.value_type === 0 || i.value_type === 3),
-    [items],
-  )
+  const toggle = (id: number) => setHidden(previous => {
+    const next = new Set(previous)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
 
   const uptime = useMemo(() => {
-    const item = items.find((i) => i.key === 'system.uptime')
+    const item = items?.find((i) => i.key === 'system.uptime')
     if (!item) return null
-    const values = history[item.itemid] ?? []
+    const values = history?.[item.itemid] ?? []
     const latest = values[values.length - 1]
     return latest ? Number(latest.value) : null
   }, [items, history])
 
-  if (loading) return <LoadingState label={t('hostDetail.loading')} />
-  if (error) return <ErrorState message={error} onRetry={load} />
+
 
   return (
     <div>
@@ -146,6 +87,8 @@ export default function HostDetail() {
         )}
       </div>
 
+      {header.loading && <LoadingState label={t('hostDetail.loading')} />}
+      {header.error && <ErrorState message={header.error} onRetry={header.retry} />}
       <h1 className="text-2xl font-bold text-[#edf0ee]">{host?.visible_name || host?.name}</h1>
       <div className="mb-4 text-sm text-[#76827e]">
         {host?.description || host?.name}
@@ -156,7 +99,7 @@ export default function HostDetail() {
       <div className="mb-4 grid grid-cols-2 gap-3 rounded-lg border border-[#2b3335] bg-[#1b2024] p-4 md:grid-cols-4">
         <div>
           <div className="text-xs text-[#68736f]">{t('hostDetail.metrics')}</div>
-          <div className="text-xl font-bold text-[#edf0ee]">{numericItems.length}</div>
+          <div className="text-xl font-bold text-[#edf0ee]">{items ? numericItems.length : '—'}</div>
         </div>
         <div>
           <div className="text-xs text-[#68736f]">{t('hostDetail.uptime')}</div>
@@ -165,13 +108,13 @@ export default function HostDetail() {
           </div>
         </div>
         <div>
-          <div className="text-xs text-[#68736f]">{t('hostDetail.dataFreshness')}</div>
-          <div className="text-xl font-bold text-[#24bd6b]">{t('hostDetail.live')}</div>
+          <div className="text-xs text-[#68736f]">{t('hostDetail.historyUpdated')}</div>
+          <div className="text-xl font-bold text-[#24bd6b]">{historyResult.updated ? new Date(historyResult.updated).toLocaleTimeString() : '—'}</div>
         </div>
         <div>
           <div className="text-xs text-[#68736f]">{t('hostDetail.status')}</div>
           <div className="text-xl font-bold text-[#edf0ee]">
-            {host?.status === 0 ? t('hostDetail.monitored') : t('hostDetail.unmonitored')}
+            {!host ? '—' : host.status === 0 ? t('hostDetail.monitored') : t('hostDetail.unmonitored')}
           </div>
         </div>
       </div>
@@ -220,10 +163,10 @@ export default function HostDetail() {
             </select>
           </div>
 
-          {logsLoading ? (
+          {logPage.loading ? (
             <LoadingState label={t('logs.loading')} />
-          ) : logsError ? (
-            <ErrorState message={logsError} onRetry={loadLogs} />
+          ) : logPage.error ? (
+            <ErrorState message={logPage.error} onRetry={logPage.retry} />
           ) : logs.length === 0 ? (
             <EmptyState title={t('logs.noLogs')} description={t('logs.noLogsDescription')} />
           ) : (
@@ -270,7 +213,7 @@ export default function HostDetail() {
           {/* Pagination */}
           <div className="mt-3 flex items-center justify-between">
             <span className="text-xs text-[#a8b4af]">
-              {logsTotal > 0 ? `${logsOffset + 1}–${Math.min(logsOffset + 20, logsTotal)} / ${logsTotal}` : '0 / 0'}
+              {!logPage.data ? '—' : logsTotal > 0 ? `${logsOffset + 1}–${Math.min(logsOffset + 20, logsTotal)} / ${logsTotal}` : '0 / 0'}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -309,14 +252,13 @@ export default function HostDetail() {
           </button>
         ))}
         <span className="ml-auto flex items-center gap-2 text-xs text-[#7e8984]">
-          <span className="text-[#24bd6b]">● {t('hostDetail.live')}</span>
           <button
             onClick={() => setAutoRefresh((v) => !v)}
             className={`rounded px-2 py-1 ${autoRefresh ? 'bg-[#263d30] text-[#7ee0a5]' : 'text-[#a9b4af]'}`}
           >
             {t('hostDetail.autoRefresh')} {autoRefresh ? '30s' : t('hostDetail.off')}
           </button>
-          <button onClick={loadHistory} aria-label={t('common.refresh')} className="text-lg text-[#a9b4af] hover:text-[#24bd6b]">
+          <button onClick={historyResult.retry} disabled={!numericItems.length} aria-label={t('common.refresh')} className="text-lg text-[#a9b4af] hover:text-[#24bd6b]">
             ↻
           </button>
         </span>
@@ -333,11 +275,11 @@ export default function HostDetail() {
             >
               <input
                 type="checkbox"
-                checked={visible.has(it.itemid)}
+                checked={!hidden.has(it.itemid)}
                 onChange={() => toggle(it.itemid)}
                 className="accent-[#24bd6b]"
               />
-              <span className={visible.has(it.itemid) ? 'text-[#edf0ee]' : 'text-[#8b949e]'}>
+              <span className={!hidden.has(it.itemid) ? 'text-[#edf0ee]' : 'text-[#8b949e]'}>
                 {it.name}
               </span>
             </label>
@@ -346,14 +288,18 @@ export default function HostDetail() {
       </div>
 
       {/* Graphs */}
-      {numericItems.length === 0 ? (
+      {itemList.loading ? <LoadingState /> : itemList.error ? (
+        <ErrorState message={itemList.error} onRetry={itemList.retry} />
+      ) : historyResult.loading ? <LoadingState /> : historyResult.error ? (
+        <ErrorState message={historyResult.error} onRetry={historyResult.retry} />
+      ) : numericItems.length === 0 ? (
         <EmptyState title={t('hostDetail.noMetrics')} description={t('hostDetail.noMetricsDescription')} />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {numericItems
-            .filter((it) => visible.has(it.itemid))
+            .filter((it) => !hidden.has(it.itemid))
             .map((it) => {
-              const values = history[it.itemid] ?? []
+              const values = history?.[it.itemid] ?? []
               const latest = values[values.length - 1]
               const points = values
                 .filter((v) => !Number.isNaN(Number(v.value)))

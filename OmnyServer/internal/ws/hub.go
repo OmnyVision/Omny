@@ -28,30 +28,25 @@ func NewHub(log zerolog.Logger, validate TokenValidator) *Hub {
 
 // Broadcast отправляет данные всем клиентам, подписанным на канал.
 func (h *Hub) Broadcast(channel string, payload any) {
-	data, err := json.Marshal(map[string]any{"channel": channel, "event": payload})
-	if err != nil {
-		return
-	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for conn, chans := range h.clients {
-		if chans[channel] {
-			_ = conn.WriteMessage(websocket.TextMessage, data)
-		}
-	}
+	h.broadcast(channel, payload)
 }
 
 // BroadcastRaw отправляет сырой JSON-пейлоад всем клиентам, подписанным на канал.
 // Используется для cross-process fan-out (NATS → WebSocket) без потери типов.
 func (h *Hub) BroadcastRaw(channel string, raw json.RawMessage) {
-	data, err := json.Marshal(map[string]any{"channel": channel, "event": raw})
+	h.broadcast(channel, raw)
+}
+
+func (h *Hub) broadcast(channel string, event any) {
+	data, err := json.Marshal(map[string]any{"channel": channel, "event": event})
 	if err != nil {
 		return
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	for conn, chans := range h.clients {
 		if chans[channel] {
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_ = conn.WriteMessage(websocket.TextMessage, data)
 		}
 	}
@@ -72,7 +67,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.validate != nil {
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 		if !h.authenticate(conn) {
-			_ = conn.WriteJSON(map[string]string{"error": "unauthorized"})
+			_ = conn.WriteJSON(map[string]string{"type": "unauthorized", "error": "unauthorized"})
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "unauthorized"), time.Now().Add(time.Second))
 			return
 		}
 		_ = conn.SetReadDeadline(time.Time{})
@@ -87,6 +83,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(h.clients, conn)
 		h.mu.Unlock()
 	}()
+
+	if err := conn.WriteJSON(map[string]string{"type": "ready"}); err != nil {
+		return
+	}
 
 	for {
 		_, msg, err := conn.ReadMessage()

@@ -57,11 +57,13 @@ export function getToken(): string | null {
 }
 
 export function setToken(token: string | null) {
+  if (token === getToken()) return
   if (token) {
     localStorage.setItem(TOKEN_KEY, token)
   } else {
     localStorage.removeItem(TOKEN_KEY)
   }
+  window.dispatchEvent(new Event("omny-token-changed"))
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -75,6 +77,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   })
 
+  init?.signal?.throwIfAborted()
   if (res.status === 204) {
     return undefined as T
   }
@@ -126,31 +129,33 @@ export const api = {
     const data = await res.json()
     return { hosts: (data.result ?? []) as HostListItem[], total: (data.total ?? 0) as number }
   },
-  getHost: (id: number) => request<Host>(`/hosts/${id}`),
+  getHost: (id: number, signal?: AbortSignal) => request<Host>(`/hosts/${id}`, { signal }),
   createHost: (h: Partial<Host>) =>
     request<Host>('/hosts', { method: 'POST', body: JSON.stringify(h) }),
   deleteHost: (id: number) =>
     request<void>(`/hosts/${id}`, { method: 'DELETE' }),
 
-  listItems: (hostid?: number) =>
-    request<Item[]>(hostid ? `/items?hostid=${hostid}` : '/items'),
+  listItems: (hostid?: number, signal?: AbortSignal) =>
+    request<Item[]>(hostid ? `/items?hostid=${hostid}` : '/items', { signal }),
   createItem: (it: Partial<Item>) =>
     request<Item>('/items', { method: 'POST', body: JSON.stringify(it) }),
 
-  history: (itemids: number[], from: number, till: number) =>
+  history: (itemids: number[], from: number, till: number, signal?: AbortSignal) =>
     request<HistoryValue[]>(
-      `/history?itemids=${itemids.join(',')}&time_from=${from}&time_till=${till}`,
+      `/history?itemids=${itemids.join(',')}&time_from=${from}&time_till=${till}`, { signal },
     ),
 
-  listLogs: async (hostid: number, opts: { source?: string; offset?: number; limit?: number }) => {
+  listLogs: async (hostid: number, opts: { source?: string; offset?: number; limit?: number }, signal?: AbortSignal) => {
     const token = getToken()
     const params = new URLSearchParams({ hostid: String(hostid) })
     if (opts.source) params.set('source', opts.source)
     params.set('offset', String(opts.offset ?? 0))
     params.set('limit', String(opts.limit ?? 20))
     const res = await fetch(`${BASE}/logs?${params.toString()}`, {
+      signal,
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
+    signal?.throwIfAborted()
     if (res.status === 401) {
       setToken(null)
       onUnauthorized?.()

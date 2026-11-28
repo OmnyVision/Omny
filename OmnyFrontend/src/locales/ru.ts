@@ -81,9 +81,12 @@ export const ru = {
     'availability.disabled': 'Отключён',
 
     // Realtime
-    'realtime.live': 'Live',
-    'realtime.reconnecting': 'Переподключение',
-    'realtime.polling': 'Опрос',
+    'realtime.connecting': 'Подключение',
+    'realtime.authenticating': 'Проверка сессии',
+    'realtime.open': 'Live',
+    'realtime.retrying': 'Переподключение',
+    'realtime.unauthorized': 'Требуется вход',
+    'realtime.closed': 'Соединение закрыто',
 
     // Относительное время
     'relative.justNow': 'только что',
@@ -159,7 +162,7 @@ export const ru = {
     'hostDetail.unmonitored': 'Не под наблюдением',
     'hostDetail.metrics': 'МЕТРИКИ',
     'hostDetail.uptime': 'АПТАЙМ',
-    'hostDetail.dataFreshness': 'СВЕЖЕСТЬ ДАННЫХ',
+    'hostDetail.historyUpdated': 'ИСТОРИЯ ОБНОВЛЕНА',
     'hostDetail.live': 'Live',
     'hostDetail.status': 'СТАТУС',
     'hostDetail.timeRange': 'Диапазон времени',
