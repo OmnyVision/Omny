@@ -1,6 +1,6 @@
 # OmnyLogs — приём и чтение файловых журналов
 
-Этап 1 обслуживает GET /api/v1/logs из отдельной PostgreSQL. Эндпоинт принимает Bearer-токен OmnyServer. Нужен положительный hostid. Допустимы source, включительные границы from/till (Unix seconds), limit до 20 и offset. Ответ содержит result и total. Сортировка — clock DESC, logid DESC. Для локального каталога учитываются только строки активного hostid. Режим приёма ниже дополнительно подключает авторитетный каталог OmnyServer. Переключение выпущенных отправителей выполняется отдельно.
+OmnyLogs обслуживает GET /api/v1/logs из отдельной PostgreSQL. Эндпоинт принимает Bearer-токен OmnyServer. Нужен положительный hostid. Допустимы source, включительные границы from/till (Unix seconds), limit до 20 и offset. Ответ содержит result и total. Сортировка — clock DESC, logid DESC. Для локального каталога учитываются только строки активного hostid. Режим приёма ниже дополнительно подключает авторитетный каталог OmnyServer. Агенты направляют файловые журналы на TCP-порт 10051, прокси — на gRPC-порт 9090. Настройки адресов и сертификатов приведены в [инструкции развёртывания](../OmnyDocs/settings/11_OmnyLogs.md).
 
 ## Запуск локального стенда
 
@@ -89,7 +89,9 @@ python3 OmnyDeploy/verify/logs_stage2.py
 docker compose -p omny-logs-local -f docker-compose.yml -f docker-compose.logs.yml -f docker-compose.logs-ingest.yml up -d --build omny-server omny-logs omny-frontend
 ```
 
-## Этап 3. Совместимость со старыми адресами
+## Архивная процедура для промежуточного OmnyServer (до схемы 00035)
+
+Команды и режимы в этом разделе относятся к образам этапов 3–4. Для репетиции переноса с адаптером используйте исходники этапа 4 на ревизии `343ae48`.
 
 Все реплики OmnyServer читают строку `logs_route` из основной БД. Миграция 00033 создаёт её в режиме `local`. Клиенты продолжают использовать прежний адрес. Для стенда добавьте [overlay адаптера](../OmnyDeploy/docker-compose.logs-adapter.yml) после трёх файлов Compose этапа 2. Он задаёт внутренние адреса `LOGS_FORWARD_RPC=omny-logs:9090` и `LOGS_FORWARD_HTTP=omny-logs:8080`. Для RPC сервер предъявляет свой клиентский сертификат из секции `tls` и проверяет DNS-имя OmnyLogs. Прямым агентам с сертификатами настройте `agent_tls.accept` на OmnyServer. Для проверки исходного удостоверения используются прежние `ingest_sources` и `proxy_bindings`.
 
@@ -129,4 +131,9 @@ python3 OmnyDeploy/verify/logs_stage3.py
 
 Рабочие службы используют собственные подключения. Переменные LOGS_TRANSFER_SOURCE и LOGS_TRANSFER_DESTINATION предназначены для отдельного процесса переноса. Порядок выдачи доступа, команды, режимы записи и очистки, сборка образов, комплектация Helm Secret и восстановление пары резервных копий описаны в [инструкции этапа 4](../OmnyDeploy/backup/logs-cutover.md).
 
-Для автономной проверки из корня рабочего дерева соберите образы `omny-server:logs-stage4` и `omny-logs:stage4` с Dockerfile соответствующего сервиса. Стенд также использует образ frontend этапа 1, Go, локальный Chrome и OpenSSL. Запустите `make -C OmnyDeploy verify-logs-transfer`. Сценарий создаёт временные базы, каталог и архивы, сверяет счётчики и API, повторяет доставку и восстанавливает обе БД в новый проект.
+Для автономной проверки из корня рабочего дерева соберите образы `omny-server:logs-stage4` и `omny-logs:stage4` с Dockerfile соответствующего сервиса из ревизии `343ae48`. Стенд также использует образ frontend этапа 1, Go, локальный Chrome и OpenSSL. Запустите `make -C OmnyDeploy verify-logs-transfer`. Сценарий создаёт временные базы, каталог и архивы, сверяет счётчики и API, повторяет доставку и восстанавливает обе БД в новый проект.
+
+
+## Проверка прямой доставки
+
+Соберите текущий OmnyServer с тегом `omny-server:logs-stage5` и OmnyLogs с тегом `omny-logs:stage4` либо передайте свои образы в `STAND_SERVER_IMAGE` и `STAND_LOGS_IMAGE`. Для проверки страниц нужен образ OmnyFrontend с тегом `omny-frontend:logs-stage1` либо переменная `STAND_FRONTEND_IMAGE`. Для `make -C OmnyDeploy verify-logs-direct` нужны Docker Compose, Go с CGO, OpenSSL, Python 3 и утилита `snmptrap` из Net-SNMP. Проверка поднимает две отдельные БД, воспроизводит повторную доставку агента и прокси после потери подтверждения и проверяет работу остальных сервисов при остановленном OmnyLogs.

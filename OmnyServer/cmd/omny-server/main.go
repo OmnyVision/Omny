@@ -5,11 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"net"
 	"net/http"
 	"omny.dev/pkg/protocol"
-	"os"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -149,39 +147,11 @@ func run(configPath string) error {
 
 	// Запись истории (используется совместно poller/trapper/gRPC).
 	var ingestion sync.WaitGroup
-	var route *history.LogRoute
 	var writer *history.Writer
 	if st != nil {
 		writer = history.NewWriter(st, log)
 		writer.SetMetrics(m)
-		pool, err := pgxpool.New(ctx, cfg.DB.DSN)
-		if err != nil {
-			return err
-		}
-		defer pool.Close()
-		route = &history.LogRoute{Pool: pool}
-		if addr := os.Getenv("LOGS_FORWARD_RPC"); addr != "" {
-			transport := cfg.TLS
-			if cfg.LogsTLS != nil {
-				transport = *cfg.LogsTLS
-			}
-			forwardTLS, err := transport.ClientTLSConfig()
-			if err != nil {
-				return fmt.Errorf("logs forward tls: %w", err)
-			}
-			if forwardTLS == nil || transport.Mode != "cert" || forwardTLS.InsecureSkipVerify || forwardTLS.RootCAs == nil {
-				return fmt.Errorf("LOGS_FORWARD_RPC requires verified mutual TLS")
-			}
 
-			forwardTLS.ServerName = "" // gRPC verifies the OmnyLogs authority.
-			conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewTLS(forwardTLS)))
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			route.Client = logsv1.NewLogsServiceClient(conn)
-		}
-		writer.SetLogRoute(route)
 	}
 
 	// Конвейер обработки данных (только при наличии хранилища и роли worker/all).
@@ -235,7 +205,6 @@ func run(configPath string) error {
 
 		hk := housekeeper.New(st, log)
 		hk.SetMetrics(m)
-		hk.SetLogRetention(cfg.Logs.RetentionDays)
 		go hk.Run(ctx)
 
 		disc := discovery.NewDiscoverer(st, log)
@@ -243,6 +212,7 @@ func run(configPath string) error {
 
 		tr := trapper.New(c, writer, log)
 		tr.SetStore(st)
+		tr.LogsAddresses = cfg.AgentLogsAddresses
 		tr.SetSources(cfg.IngestSources)
 		tr.SetTLSConfig(agentAcceptTLS)
 		tr.SetAutoRegister(disc.AutoRegister)
@@ -295,7 +265,6 @@ func run(configPath string) error {
 
 		// HTTP-сервер (REST + WebSocket + метрики).
 		apiServer := api.New(st, c, log)
-		apiServer.SetLogRoute(route, os.Getenv("LOGS_FORWARD_HTTP"))
 		apiServer.SetWriter(writer)
 		if authManager != nil {
 			apiServer.SetAuth(authManager)
@@ -337,7 +306,9 @@ func run(configPath string) error {
 		}
 		grpcServer = grpc.NewServer(grpcOpts...)
 		proxyReceiver := grpcapi.NewProxyServer(c, writer)
+		proxyReceiver.SetSources(cfg.IngestSources)
 		if pg != nil {
+			proxyReceiver.SetBindings(cfg.ProxyBindings, pg)
 			if cfg.LogsControlFingerprint != "" {
 				control := grpcServer
 				if cfg.LogsTLS != nil {
@@ -351,6 +322,9 @@ func run(configPath string) error {
 					}
 					control = grpc.NewServer(grpc.Creds(credentials.NewTLS(transport)), grpc.MaxRecvMsgSize(history.MaxBytes))
 					defer control.Stop()
+					if len(cfg.ProxyBindings) > 0 {
+						proxyv1.RegisterProxyServiceServer(control, proxyReceiver)
+					}
 					logsv1.RegisterLogsControlServer(control, &grpcapi.LogsControl{DB: pg, Config: &cfg})
 					go func() {
 						if err := control.Serve(listener); err != nil {
@@ -362,11 +336,7 @@ func run(configPath string) error {
 					logsv1.RegisterLogsControlServer(control, &grpcapi.LogsControl{DB: pg, Config: &cfg})
 				}
 			}
-			proxyReceiver.SetBindings(cfg.ProxyBindings, pg)
-		} else {
-			proxyReceiver.SetBindings(cfg.ProxyBindings, nil)
 		}
-		proxyReceiver.SetSources(cfg.IngestSources)
 		proxyv1.RegisterProxyServiceServer(grpcServer, proxyReceiver)
 		grpcLis, err := net.Listen("tcp", cfg.GRPCListen)
 		if err != nil {

@@ -66,6 +66,7 @@ type ActiveCheckItem struct {
 
 // ActiveChecksResponse — ответ сервера на запрос "active checks".
 type ActiveChecksResponse struct {
+	LogsAddress           string            `json:"logs_address,omitempty"`
 	SupportsLogResults    bool              `json:"supports_log_results,omitempty"`
 	SupportsSampleResults bool              `json:"supports_sample_results,omitempty"`
 	Response              string            `json:"response"` // "success"

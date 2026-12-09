@@ -120,13 +120,11 @@ def smoke(project, password):
     host_id, item = project.host_item(host, key, 7)
     clock = int(time.time())
     port = project.port(10051)
-    for kind, fields in [("agent data", {"key": key, "value": "1729"}),
-                         ("log data", {"source": "verify", "message": "sequence-1729"})]:
-        row = dict(fields, host=host, clock=clock, ns=1729)
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
-            conn.sendall(json.dumps({"request": kind, "host": host, "data": [row]}).encode() + b"\n")
-            response = json.loads(conn.makefile("rb").readline(8192))
-            require(response.get("response") == "success" and "failed: 0;" in response["info"], kind)
+    row = dict(host=host, key=key, value="1729", clock=clock, ns=1729)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(json.dumps({"request": "agent data", "host": host, "data": [row]}).encode() + b"\n")
+        response = json.loads(conn.makefile("rb").readline(8192))
+        require(response.get("response") == "success" and "failed: 0;" in response["info"], "agent data")
     control = (host_id, item, clock)
     verify_control(project, control)
     return control
@@ -138,9 +136,6 @@ def verify_control(project, control):
     require(project.request(f"/items/{item}")["key"] == "verify.sequence", "Item mismatch")
     points = until(lambda: project.history(item))
     require([(p["clock"], p["ns"], p["value"]) for p in points] == [(clock, 1729, "1729")], "Metric mismatch")
-    logs = until(lambda: project.request(f"/logs?hostid={host}&source=verify"))
-    require([(p["clock"], p["ns"], p["message"]) for p in logs] ==
-            [(clock, 1729, "sequence-1729")], "Log mismatch")
 
 
 def migration_state(project):

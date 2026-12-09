@@ -26,7 +26,6 @@ const RequestTimeout = 15 * time.Second
 
 // Приём ограниченного числа партий до завершения записи в PostgreSQL.
 type Writer struct {
-	route        *LogRoute
 	st           store.Store
 	log          zerolog.Logger
 	metrics      *metrics.Registry
@@ -43,8 +42,6 @@ type Writer struct {
 func NewWriter(st store.Store, log zerolog.Logger) *Writer {
 	return &Writer{st: st, log: log, slots: make(chan struct{}, 16), pendingSlots: make(chan struct{}, 16)}
 }
-
-func (w *Writer) SetLogRoute(r *LogRoute) { w.route = r }
 
 func (w *Writer) SetMetrics(m *metrics.Registry) { w.metrics = m }
 
@@ -243,28 +240,6 @@ func Metric(c *cache.Config, d protocol.AgentData, hostID, itemID uint64) store.
 	return s
 }
 
-// Подготовка отдельной записи журнала ВМ.
-func VMLog(c *cache.Config, host string, d protocol.LogEntry) store.Sample {
-	s := store.Sample{ID: d.SampleID, Requested: store.Address{Host: host}, Address: store.Address{Host: host}}
-	if d.Host != "" && d.Host != host {
-		s.Reason = "source_mismatch"
-	}
-	d.Host = host
-	d.SampleID = ""
-	s.Hash = protocol.LogFingerprint(host, d)
-	h, ok := c.HostByName(host)
-	if !ok && s.Reason == "" {
-		s.Reason = "configuration_unavailable"
-	}
-	s.Address.HostID = h.HostID
-	s.Log = &model.LogEntry{HostID: h.HostID, Source: d.Source, Message: d.Message, Severity: d.Severity, Clock: d.Clock, NS: d.NS}
-	if s.Log.Clock == 0 {
-		s.Log.Clock = time.Now().Unix()
-	}
-	return s
-}
-
-// Подготовка адресованной по itemid записи импорта или локального опроса.
 func LocalSample(kind, id string, v model.HistoryValue) store.Sample {
 	return store.Sample{ID: id, Hash: fingerprint(kind, v), Value: v, Requested: store.Address{ItemID: v.ItemID}, Address: store.Address{ItemID: v.ItemID}}
 }

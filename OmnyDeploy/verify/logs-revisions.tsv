@@ -3,3 +3,5 @@ OmnyProto OmnyProto OMNY_PROTO_REVISION
 OmnyServer OmnyServer OMNY_SERVER_REVISION
 OmnyLogs OmnyLogs OMNY_LOGS_REVISION
 OmnyFrontend OmnyFrontend OMNY_FRONTEND_REVISION
+OmnyAgent OmnyAgent OMNY_AGENT_REVISION
+OmnyProxy OmnyProxy OMNY_PROXY_REVISION

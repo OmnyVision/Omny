@@ -7,10 +7,11 @@
 | Кто принимает | Интерфейс | Что передаёт клиент |
 |---|---|---|
 | OmnyServer, 8080/TCP | REST, WebSocket, диагностика | HTTP с JSON, upgrade WebSocket или GET без тела |
-| OmnyServer, 10051/TCP | Trapper | Расписание, значения активного агента, данные sender или логи |
+| OmnyServer, 10051/TCP | Trapper | Расписание, значения активного агента, данные sender |
 | OmnyServer, 9090/TCP | gRPC ProxyService | Идентификация прокси, снимок конфигурации, поток измерений |
 | OmnyLogs, 8080/TCP | HTTP | Запросы журнала с JWT через фронтенд |
-| OmnyLogs, 9090/TCP | gRPC LogsService | Передача записей от OmnyServer по mTLS |
+| OmnyLogs, 9090/TCP | gRPC LogsService.WriteProxy | Партии файловых журналов от OmnyProxy по mTLS |
+| OmnyLogs, 10051/TCP | TCP line или ZBXD | Файловые журналы прямых агентов по mTLS |
 | OmnyAgent, 10050/TCP | Пассивный опрос | Ключ метрики или JSON-запрос |
 | OmnyProxy, 10052/TCP в Compose | Trapper для подчинённых агентов | Те же четыре вида запросов с проверкой назначения прокси |
 | OmnyGateway, 9091/TCP и 162/UDP | gRPC GatewayService и SNMP trap | Запрос на опрос устройства или стандартная SNMP-датаграмма |
@@ -101,7 +102,7 @@ PDF сохраняет кириллицу, переносит длинные и�
 | Расписание, Server / Proxy | `{"request":"active checks","host":"node-1","host_metadata":"linux"}` | response, возможности supports_sample_results и supports_log_results, массив data с key и delay. В ZBXD также itemid. При пустом расписании data может отсутствовать |
 | Активная точка | `{"request":"agent data","host":"node-1","batch_id":"b1","data":[{"key":"agent.ping","value":"1","clock":1795840000,"ns":0,"sample_id":"s1"}]}` | Итог партии и результаты по ID. В ZBXD допустима адресация по itemid из расписания для этого хоста |
 | Sender | `{"request":"sender data","data":[{"host":"node-1","key":"test.sender","value":"42"}]}` | response и info с числом обработанных записей и отказов. Для маршрута через Proxy ключ должен входить в его назначение |
-| Журнал ВМ | `{"request":"log data","host":"node-1","batch_id":"b2","data":[{"source":"syslog","severity":"INFO","message":"started","clock":1795840000,"ns":0,"sample_id":"s2"}]}` | По ID возвращаются исходы приёма. Через прокси хост должен разрешать логи в снимке. Для этого маршрута нужны batch_id и уникальные sample_id; максимум 256 строк в партии логов прокси |
+| Журнал ВМ | `{"request":"log data","host":"node-1","batch_id":"b2","data":[{"source":"syslog","severity":"INFO","message":"started","clock":1795840000,"ns":0,"sample_id":"s2"}]}` | Адрес для прямой отправки — OmnyLogs. По ID возвращаются исходы приёма. Через прокси хост должен разрешать логи в снимке. Для этого маршрута нужны batch_id и уникальные sample_id; максимум 256 строк в партии логов прокси |
 
 Строка `stored` на прокси подтверждает запись в его локальную очередь. При проверке сквозной доставки найдите соответствующее значение в истории сервера. Для партии с ID сопоставляйте batch_id и результаты каждого sample_id; `retry` оставляет точку для повтора, `rejected` фиксирует окончательную причину. Используйте те же идентификаторы при повторе после потери ответа. До отправки проверяйте возможности, объявленные в расписании. Пример результата:
 
@@ -121,9 +122,9 @@ PDF сохраняет кириллицу, переносит длинные и�
 {"name":"west","hostname":"collector-west","version":"0.1.0","supports_logs":true}
 ```
 
-Успешный ответ содержит `config_id`, `supports_sample_results` и список `hosts`. У хоста — `hostid`, `name`, `accepts_logs`, `items`. Элемент содержит `itemid`, `key`, тип сбора (0 или 7), `value_type`, `delay`, шаги `preprocessing` и параметры. `params` и `headers` в protobuf — **строки** с сериализованным JSON. Для пассивного элемента `params.agent_endpoint` внутри этой строки задаёт адрес агента. Сохраните config_id вместе с принятыми данными.
+Успешный ответ содержит `config_id`, `supports_sample_results`, настроенный для этого прокси `logs_address` и список `hosts`. У хоста — `hostid`, `name`, `accepts_logs`, `items`. Элемент содержит `itemid`, `key`, тип сбора (0 или 7), `value_type`, `delay`, шаги `preprocessing` и параметры. `params` и `headers` в protobuf — **строки** с сериализованным JSON. Для пассивного элемента `params.agent_endpoint` внутри этой строки задаёт адрес агента. Сохраните config_id вместе с принятыми данными.
 
-**SendData** — поток от клиента с одним финальным ответом сервера. После последнего фрагмента закройте сторону отправки (`CloseAndRecv` в Go). Во всех фрагментах одной партии передавайте одинаковый batch_id, фактический config_id, host и hostid. В `values` передаются itemid, key, value, clock, ns и sample_id; для log-элементов доступны source, severity, timestamp, logeventid, lastlogsize и mtime. Отдельное поле `logs` принимает журналы ВМ с source, severity, message, clock, ns и sample_id.
+**SendData** — поток от клиента с одним финальным ответом сервера. После последнего фрагмента закройте сторону отправки (`CloseAndRecv` в Go). Во всех фрагментах одной партии передавайте одинаковый batch_id, фактический config_id, host и hostid. В `values` передаются itemid, key, value, clock, ns и sample_id; для log-элементов доступны source, severity, timestamp, logeventid, lastlogsize и mtime. Прокси отправляет файловые журналы отдельной партией в `LogsService.WriteProxy` на `logs_address`, с исходными hostid, config_id и sample_id. Для каждой части очереди он проверяет подтверждение соответствующего приёмника.
 
 ```json
 {"hostid":12,"host":"node-1","config_id":"<снимок>","batch_id":"b1","values":[{"itemid":51,"key":"agent.ping","value":"1","clock":1795840000,"ns":0,"sample_id":"s1"}]}

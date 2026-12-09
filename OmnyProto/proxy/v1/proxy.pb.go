@@ -148,6 +148,7 @@ type ProxyConfig struct {
 	ConfigId              string                 `protobuf:"bytes,1,opt,name=config_id,json=configId,proto3" json:"config_id,omitempty"` // snapshot id reported back by the proxy
 	Hosts                 []*ProxyHost           `protobuf:"bytes,2,rep,name=hosts,proto3" json:"hosts,omitempty"`                       // hosts (and their items) to monitor
 	SupportsSampleResults bool                   `protobuf:"varint,3,opt,name=supports_sample_results,json=supportsSampleResults,proto3" json:"supports_sample_results,omitempty"`
+	LogsAddress           string                 `protobuf:"bytes,4,opt,name=logs_address,json=logsAddress,proto3" json:"logs_address,omitempty"` // Optional mTLS WriteProxy endpoint for this proxy.
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -201,6 +202,13 @@ func (x *ProxyConfig) GetSupportsSampleResults() bool {
 		return x.SupportsSampleResults
 	}
 	return false
+}
+
+func (x *ProxyConfig) GetLogsAddress() string {
+	if x != nil {
+		return x.LogsAddress
+	}
+	return ""
 }
 
 // ProxyHost describes a monitored host and its items.
@@ -933,11 +941,12 @@ const file_proxy_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x1a\n" +
 	"\bhostname\x18\x03 \x01(\tR\bhostname\x12#\n" +
-	"\rsupports_logs\x18\x04 \x01(\bR\fsupportsLogs\"\x92\x01\n" +
+	"\rsupports_logs\x18\x04 \x01(\bR\fsupportsLogs\"\xb5\x01\n" +
 	"\vProxyConfig\x12\x1b\n" +
 	"\tconfig_id\x18\x01 \x01(\tR\bconfigId\x12.\n" +
 	"\x05hosts\x18\x02 \x03(\v2\x18.omny.proxy.v1.ProxyHostR\x05hosts\x126\n" +
-	"\x17supports_sample_results\x18\x03 \x01(\bR\x15supportsSampleResults\"\x8a\x01\n" +
+	"\x17supports_sample_results\x18\x03 \x01(\bR\x15supportsSampleResults\x12!\n" +
+	"\flogs_address\x18\x04 \x01(\tR\vlogsAddress\"\x8a\x01\n" +
 	"\tProxyHost\x12\x16\n" +
 	"\x06hostid\x18\x01 \x01(\x04R\x06hostid\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12.\n" +

@@ -67,7 +67,7 @@ def stop_before_ack(p, child):
     child.send_signal(signal.SIGSTOP)
 
 
-def agent_replay(p, folder):
+def agent_replay(p, folder, direct_address=None):
     fixture = folder / 'source.log'
     fixture.touch()
     cert = folder / 'agent'
@@ -77,6 +77,10 @@ def agent_replay(p, folder):
                   ActiveFormat='zbxd', TLSConnect='cert', TLSServerName='omny-server',
                   TLSCertFile=str(cert/'tls.crt'), TLSKeyFile=str(cert/'tls.key'), TLSCAFile=str(cert/'ca.crt'),
                   Logs=dict(Enabled=True, Sources=[dict(Name='agent', Path=str(fixture))]))
+
+    if direct_address:
+        config['Logs'].update(Address=direct_address, TLS=dict(mode='cert', cert_file=str(cert/'tls.crt'),
+            key_file=str(cert/'tls.key'), ca_file=str(cert/'ca.crt'), server_name='omny-logs'))
 
     def rows(table):
         if not (queue/'agent.db').exists():
@@ -89,9 +93,9 @@ def agent_replay(p, folder):
     log_count = lambda: new_sql(p, "SELECT count(*) FROM vm_logs WHERE message='agent-replay'")
     with process(folder, 'agent', config) as child:
         until(lambda: rows('cursor'))
-        fixture.write_text('agent-replay\n')
-        until(lambda: any(r[2]=='log data' for r in rows('queue')))
         with block_log_commit(p):
+            fixture.write_text('agent-replay\n')
+            until(lambda: any(r[2]=='log data' for r in rows('queue')))
             p.sql("UPDATE logs_route SET mode='forward'")
             stop_before_ack(p, child)
         until(lambda: log_count() == '1')
@@ -100,6 +104,18 @@ def agent_replay(p, folder):
     started=time.monotonic()
     with process(folder, 'agent', config):
         until(lambda: not any(r[2]=='log data' for r in rows('queue')))
+        if direct_address:
+            fixture.rename(fixture.with_suffix('.log.1'))
+            fixture.write_text('after-direct-rotation\n')
+            until(lambda: new_sql(p,"SELECT count(*) FROM vm_logs WHERE message='after-direct-rotation'") == '1')
+            before=int(p.sql('SELECT count(*) FROM history_uint'))
+            with block_log_commit(p):
+                with fixture.open('a') as log:
+                    log.write('waiting-for-log-ack\n')
+                until(lambda: any(r[2]=='log data' for r in rows('queue')))
+                until(lambda: int(p.sql('SELECT count(*) FROM history_uint')) > before)
+            until(lambda: new_sql(p,"SELECT count(*) FROM vm_logs WHERE message='waiting-for-log-ack'") == '1')
+
     require(log_count() == '1' and not rows('rejected'), 'agent replay duplicated or rejected')
     print('Agent outbox replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)
 

@@ -1,4 +1,4 @@
-# Apply to docker-compose.prod.yml with the stage-4 release images.
+# Apply to docker-compose.prod.yml with compatible release images.
 services:
   postgres-logs:
     networks: [logs-storage]
@@ -20,9 +20,6 @@ services:
       logs-migrate: {condition: service_completed_successfully}
   omny-server:
     image: ${OMNY_SERVER_IMAGE:?set compatible OmnyServer image}
-    environment:
-      LOGS_FORWARD_RPC: omny-logs:9090
-      LOGS_FORWARD_HTTP: omny-logs:8080
     volumes:
       - ${LOGS_SERVER_CONFIG:?set server config}:/etc/omny/omny-server.yaml:ro
       - ${LOGS_SERVER_TLS_DIR:?set server certificate directory}:/etc/omny/tls:ro
@@ -40,7 +37,7 @@ services:
       LOGS_TLS_KEY: /etc/omny/tls/tls.key
       LOGS_WRITER_DSN: "host=postgres-logs dbname=omny_logs user=logs_writer sslmode=disable"
       LOGS_WRITER_PASSWORD: ${LOGS_WRITER_PASSWORD:?set writer password}
-      LOGS_ADAPTER_FINGERPRINT: ${LOGS_ADAPTER_FINGERPRINT:?set server fingerprint}
+      LOGS_ADAPTER_FINGERPRINT: ${LOGS_ADAPTER_FINGERPRINT:-}
       LOGS_RETENTION_DAYS: ${LOGS_RETENTION_DAYS:-3}
     volumes:
       - ${LOGS_TLS_DIR:?set OmnyLogs certificate directory}:/etc/omny/tls:ro
@@ -52,10 +49,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+  omny-agent:
+    image: ${OMNY_AGENT_IMAGE:-omny-agent:0.1.0}
+  omny-proxy:
+    image: ${OMNY_PROXY_IMAGE:-omny-proxy:0.1.0}
   omny-frontend:
     image: ${OMNY_FRONTEND_IMAGE:?set compatible frontend image}
     environment:
-      OMNY_LOGS_ADDRESS: ${OMNY_LOGS_ADDRESS:-omny-server:8080}
+      OMNY_LOGS_ADDRESS: ${OMNY_LOGS_ADDRESS:-omny-logs:8080}
   logs-transfer:
     profiles: [transfer]
     image: ${OMNY_LOGS_IMAGE}

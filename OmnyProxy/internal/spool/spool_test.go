@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"omny.dev/pkg/protocol"
 	pb "omny.dev/proto/proxy/v1"
 	"omny.dev/proxy/internal/model"
 )
@@ -273,4 +274,40 @@ func TestRecoverAfterSegmentUnlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	add(t, s, entry("B"))
+}
+
+func TestRouteAcknowledgementsStayWithHistoricalAssignment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool")
+	s := openTest(t, path)
+	for _, id := range []string{"old", "metric", "new"} {
+		e := entry(id)
+		if id != "metric" {
+			e.ConfigID = id
+			e.Log = &protocol.LogEntry{Host: e.Host, SampleID: id, Source: "test", Message: id, Clock: 100}
+		}
+		add(t, s, e)
+	}
+	parts := next(t, s).Routes()
+	if len(parts) != 3 || parts[0].Entries[0].Log != nil || parts[1].Entries[0].ConfigID != "old" {
+		t.Fatal("incorrect route partition")
+	}
+	ack := func(b *Batch, id string) error {
+		return s.Apply(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: id, Status: pb.SampleResult_stored}}})
+	}
+	if ack(parts[0], "old") == nil {
+		t.Fatal("accepted a log acknowledgement for a metric")
+	}
+	if err := ack(parts[0], "metric"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ack(parts[2], "new"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s = openTest(t, path)
+	defer s.Close()
+	pending := next(t, s).Routes()
+	if len(pending) != 1 || pending[0].ID != parts[1].ID || pending[0].Entries[0].ConfigID != "old" {
+		t.Fatal("unconfirmed assignment lost after restart")
+	}
 }

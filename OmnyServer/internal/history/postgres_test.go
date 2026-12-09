@@ -131,17 +131,6 @@ func TestPostgresReceipts(t *testing.T) {
 	if h, r, j := count(good.ID); h != 2 || r != 1 || j != 2 {
 		t.Fatalf("concurrent insert: %d %d %d", h, r, j)
 	}
-	log := VMLog(c, prefix, protocol.LogEntry{SampleID: prefix + "-log", Source: "system", Clock: 110, Message: "hello"})
-	for _, w := range replicas {
-		if r := write(w, log); r.Processed != 1 {
-			t.Fatal(r)
-		}
-	}
-	var logs int
-	if err := db.QueryRow(ctx, "select count(*) from vm_logs where hostid=$1", host).Scan(&logs); err != nil || logs != 1 {
-		t.Fatalf("logs %d: %v", logs, err)
-	}
-
 	if _, err := db.Exec(ctx, "DELETE FROM items WHERE itemid=$1", item); err != nil {
 		t.Fatal(err)
 	}

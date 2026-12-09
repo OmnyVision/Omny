@@ -19,8 +19,6 @@ import (
 
 // Server хранит зависимости REST API.
 type Server struct {
-	logsRoute      *history.LogRoute
-	logsHTTP       string
 	writer         *history.Writer
 	store          store.Store
 	cache          *cache.Config
@@ -34,12 +32,6 @@ type Server struct {
 
 func New(st store.Store, c *cache.Config, log zerolog.Logger) *Server {
 	return &Server{store: st, cache: c, log: log}
-}
-
-// Подключение общего приёмника возобновляемого импорта.
-func (s *Server) SetLogRoute(route *history.LogRoute, addr string) {
-	s.logsRoute = route
-	s.logsHTTP = addr
 }
 
 func (s *Server) SetWriter(w *history.Writer) { s.writer = w }
@@ -84,7 +76,6 @@ func (s *Server) Router() *chi.Mux {
 			r.Get("/history/summary", s.historySummary)
 			r.Get("/history", s.queryHistory)
 			r.Get("/trends", s.queryTrends)
-			r.Get("/logs", s.queryLogs)
 			r.Get("/triggers", s.listTriggers)
 			r.Get("/triggers/{id}", s.getTrigger)
 			r.Get("/problems", s.listProblems)

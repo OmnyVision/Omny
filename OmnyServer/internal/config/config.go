@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/hex"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 
 	shared "omny.dev/pkg/config"
@@ -11,6 +13,8 @@ import (
 // Config — псевдоним общей конфигурации сервера.
 type Config struct {
 	shared.Server          `yaml:",inline"`
+	AgentLogCertificates   map[string][]string     `yaml:"agent_log_certificates"`
+	AgentLogsAddresses     map[string]string       `yaml:"agent_logs_addresses"`
 	LogsControlListen      string                  `yaml:"logs_control_listen"`
 	LogsTLS                *shared.TLS             `yaml:"logs_tls"`
 	LogsControlFingerprint string                  `yaml:"logs_control_fingerprint"`
@@ -18,8 +22,9 @@ type Config struct {
 }
 
 type ProxyBinding struct {
-	ID   uint64 `yaml:"id"`
-	Name string `yaml:"name"`
+	LogsAddress string `yaml:"logs_address"`
+	ID          uint64 `yaml:"id"`
+	Name        string `yaml:"name"`
 }
 
 // Default возвращает значения по умолчанию для production.
@@ -68,6 +73,27 @@ func (c Config) Validate() error {
 		raw, err := hex.DecodeString(f)
 		if err != nil || len(raw) != 32 || strings.ToLower(f) != f || transport.Mode != "cert" || transport.CAFile == "" || transport.InsecureSkipVerify {
 			return fmt.Errorf("logs_control_fingerprint requires a lowercase SHA-256 fingerprint and mutual TLS")
+		}
+	}
+	trusted := c.AgentLogCertificates
+	if trusted == nil {
+		trusted = c.IngestSources
+	}
+	for host, address := range c.AgentLogsAddresses {
+		h, port, err := net.SplitHostPort(address)
+		if host == "" || h == "" || port == "" || err != nil {
+			return fmt.Errorf("invalid agent log address for %q", host)
+		}
+		matched := false
+		for fp, names := range trusted {
+			raw, err := hex.DecodeString(fp)
+			if err == nil && len(raw) == 32 && fp == strings.ToLower(fp) && slices.Contains(names, host) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("agent log address for %q requires a trusted certificate fingerprint", host)
 		}
 	}
 	ids := make(map[uint64]string)

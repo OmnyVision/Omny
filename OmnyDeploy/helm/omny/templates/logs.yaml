@@ -112,7 +112,7 @@ spec:
             - {name: LOGS_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_reader sslmode=disable"}
             - {name: LOGS_WRITER_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_writer sslmode=disable"}
             - {name: LOGS_CONTROL_ADDR, value: "{{ include "omny.fullname" . }}-server:9090"}
-            - {name: LOGS_ADAPTER_FINGERPRINT, value: {{ required "set logs.adapterFingerprint" .Values.logs.adapterFingerprint | quote }}}
+            - {name: LOGS_ADAPTER_FINGERPRINT, value: {{ .Values.logs.adapterFingerprint | quote }}}
             - {name: LOGS_RETENTION_DAYS, value: {{ .Values.logs.retentionDays | quote }}}
             - {name: LOGS_TLS_CA, value: /tls/ca.crt}
             - {name: LOGS_TLS_CERT, value: /tls/tls.crt}

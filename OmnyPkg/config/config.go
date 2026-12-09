@@ -169,7 +169,8 @@ type RateLimit struct {
 	BodyLimitBytes    int64 `json:"body_limit_bytes" yaml:"body_limit_bytes" toml:"body_limit_bytes"`
 }
 
-// LogsConfig — настройки хранения логов ВМ.
+// LogsConfig позволяет читать конфигурации OmnyServer до схемы 00035.
+// Срок хранения журналов задаёт LOGS_RETENTION_DAYS в OmnyLogs.
 type LogsConfig struct {
 	RetentionDays int `json:"retention_days" yaml:"retention_days" toml:"retention_days"`
 }
@@ -297,6 +298,8 @@ type LogSource struct {
 
 // Logs — настройки сбора логов ВМ.
 type Logs struct {
+	Address string      `json:"Address,omitempty" yaml:"Address" toml:"Address"`
+	TLS     TLS         `json:"TLS,omitempty" yaml:"TLS" toml:"TLS"`
 	Enabled bool        `json:"Enabled" yaml:"Enabled" toml:"Enabled"`
 	Sources []LogSource `json:"Sources" yaml:"Sources" toml:"Sources"`
 }

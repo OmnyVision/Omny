@@ -89,17 +89,6 @@ type HistoryValue struct {
 	Source     string `json:"source,omitempty"`
 }
 
-// LogEntry — запись лога ВМ.
-type LogEntry struct {
-	LogID    uint64 `json:"logid,omitempty"`
-	HostID   uint64 `json:"hostid"`
-	Source   string `json:"source"`
-	Clock    int64  `json:"clock"`
-	NS       int64  `json:"ns,omitempty"`
-	Severity string `json:"severity"`
-	Message  string `json:"message"`
-}
-
 type Trigger struct {
 	TriggerID   uint64            `json:"triggerid"`
 	Description string            `json:"description"`

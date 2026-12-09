@@ -23,6 +23,7 @@ import (
 // Обмен снимками и подтверждениями с сервером.
 type serverClient interface {
 	GetConfig(context.Context, *pb.ProxyConfigRequest) (*pb.ProxyConfig, error)
+	SendLogs(context.Context, string, string, []model.Entry) (*pb.SendDataResponse, error)
 	SendEntries(context.Context, string, []model.Entry) (*pb.SendDataResponse, error)
 	Close()
 }
@@ -169,20 +170,38 @@ func (p *Proxy) flush(ctx context.Context) error {
 			break
 		}
 		seen[batch.Segment] = true
-		ack, err := p.sender.SendEntries(ctx, batch.ID, batch.Entries)
-		if err != nil {
-			return err
+		addr := p.schedule.LogsAddress()
+		parts := []*spool.Batch{batch}
+		if addr != "" {
+			parts = batch.Routes()
 		}
-		if err = p.spool.Apply(batch, ack); err != nil {
-			return err
-		}
-		for _, r := range ack.Results {
-			if r.Status == pb.SampleResult_stored {
-				p.mu.Lock()
-				p.lastSuccess = time.Now().Unix()
-				p.mu.Unlock()
-				break
+		var deliveryErr error
+		for _, part := range parts {
+			send := p.sender.SendEntries
+			if addr != "" && part.Entries[0].Log != nil {
+				send = func(ctx context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+					return p.sender.SendLogs(ctx, addr, id, entries)
+				}
 			}
+			ack, sendErr := send(ctx, part.ID, part.Entries)
+			if sendErr != nil {
+				deliveryErr = errors.Join(deliveryErr, sendErr)
+				continue
+			}
+			if err = p.spool.Apply(part, ack); err != nil {
+				return err
+			}
+			for _, r := range ack.Results {
+				if r.Status == pb.SampleResult_stored {
+					p.mu.Lock()
+					p.lastSuccess = time.Now().Unix()
+					p.mu.Unlock()
+					break
+				}
+			}
+		}
+		if deliveryErr != nil {
+			return deliveryErr
 		}
 	}
 	return nil

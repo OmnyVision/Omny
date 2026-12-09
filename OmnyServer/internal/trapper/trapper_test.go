@@ -38,7 +38,10 @@ func TestTrapperAcknowledgements(t *testing.T) {
 		}
 		return ack
 	}
-	for _, kind := range []string{"agent data", "sender data", "log data"} {
+	if ack := send(`{"request":"log data","host":"vm","batch_id":"b","data":[]}`); ack.Response != "failed" || len(ack.Results) != 0 {
+		t.Fatal(ack)
+	}
+	for _, kind := range []string{"agent data", "sender data"} {
 		request := `{"request":"` + kind + `","host":"vm","batch_id":"b","data":[{"sample_id":"a","host":"vm","key":"k","value":"1"}]}`
 		ack := send(request)
 		if ack.BatchID != "b" || len(ack.Results) != 1 || ack.Results[0].SampleID != "a" || ack.Results[0].Status != "retry" {

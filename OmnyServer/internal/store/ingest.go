@@ -41,7 +41,6 @@ type Sample struct {
 	ID           string
 	Hash         [32]byte
 	Value        model.HistoryValue
-	Log          *model.LogEntry
 	Reason       string
 }
 
@@ -64,13 +63,6 @@ func (s Sample) invalidReason() string {
 	}
 	if s.Reason != "" {
 		return s.Reason
-	}
-	if s.Log != nil {
-		l := s.Log
-		if l.NS < 0 || l.NS >= 1e9 || strings.ContainsRune(l.Source+l.Severity+l.Message, 0) {
-			return "invalid_log"
-		}
-		return ""
 	}
 	v := s.Value
 	if v.NS < 0 || v.NS >= 1e9 || strings.ContainsRune(v.Value, 0) || strings.ContainsRune(v.Source, 0) || v.LogEventID < math.MinInt32 || v.LogEventID > math.MaxInt32 || v.Severity < math.MinInt32 || v.Severity > math.MaxInt32 {
@@ -161,9 +153,6 @@ func reserve(ctx context.Context, tx pgx.Tx, samples []Sample) (map[string]recei
 			continue
 		}
 		typ := int32(s.Value.ValueType)
-		if s.Log != nil {
-			typ = -1
-		}
 		b, err := json.Marshal(s.Address)
 		if err != nil {
 			return nil, err
@@ -207,12 +196,6 @@ func reserve(ctx context.Context, tx pgx.Tx, samples []Sample) (map[string]recei
 }
 
 func (s Sample) queue(b *pgx.Batch) error {
-	if s.Log != nil {
-		l := s.Log
-		b.Queue(`INSERT INTO vm_logs(hostid,source,clock,ns,severity,message,sample_id)
- VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''))`, l.HostID, l.Source, l.Clock, l.NS, l.Severity, l.Message, s.ID)
-		return nil
-	}
 	if err := queueHistory(b, s.Value, s.ID); err != nil {
 		return err
 	}
@@ -232,14 +215,6 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = on"); err != nil {
 		return nil, err
 	}
-	// A buffered batch can reach PostgreSQL after the receiver observed local.
-	// Hold admission through commit and still commit independent metric rows.
-	localLogs := true
-	if slices.ContainsFunc(samples, func(s Sample) bool { return s.Log != nil }) {
-		if err := tx.QueryRow(ctx, "SELECT mode='local' FROM logs_route WHERE singleton FOR SHARE").Scan(&localLogs); err != nil {
-			return nil, err
-		}
-	}
 	var ids []string
 	for _, s := range samples {
 		if s.ID != "" && s.Reason != "source_mismatch" && s.Reason != "sample_id_conflict" {
@@ -254,10 +229,6 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	var fresh []Sample
 	var positions []int
 	for i, s := range samples {
-		if s.Log != nil && !localLogs {
-			out[i].SampleResult = protocol.SampleResult{SampleID: s.ID, Status: "retry", Reason: "logs_route_changed"}
-			continue
-		}
 		if r, ok := known[s.ID]; ok {
 			out[i] = r.compare(s)
 			continue
@@ -289,9 +260,7 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 		r := protocol.SampleResult{SampleID: s.ID, Status: "stored", Reason: s.Reason}
 		switch s.Reason {
 		case "":
-			if s.Log == nil {
-				inserted = append(inserted, s.Value)
-			}
+			inserted = append(inserted, s.Value)
 			if err := s.queue(batch); err != nil {
 				return nil, err
 			}
@@ -316,16 +285,12 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 
 // Проверка адресов в БД и защита от удаления источника до фиксации партии.
 func lockSources(ctx context.Context, tx pgx.Tx, samples []Sample) error {
-	var items, hosts []int64
+	var items []int64
 	for _, s := range samples {
 		if s.Reason != "" {
 			continue
 		}
-		if s.Log != nil {
-			hosts = append(hosts, int64(s.Log.HostID))
-		} else {
-			items = append(items, int64(s.Value.ItemID))
-		}
+		items = append(items, int64(s.Value.ItemID))
 	}
 	type itemSource struct {
 		hostID    uint64
@@ -350,32 +315,8 @@ func lockSources(ctx context.Context, tx pgx.Tx, samples []Sample) error {
 			return err
 		}
 	}
-	present := make(map[uint64]bool)
-	if len(hosts) > 0 {
-		rows, err := tx.Query(ctx, `SELECT hostid FROM hosts WHERE hostid=ANY($1) ORDER BY hostid FOR KEY SHARE`, hosts)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id uint64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			present[id] = true
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-	}
 	for i, s := range samples {
 		if s.Reason != "" {
-			continue
-		}
-		if s.Log != nil {
-			if !present[s.Log.HostID] {
-				samples[i].Reason = "unknown_host"
-			}
 			continue
 		}
 		source, ok := sources[s.Value.ItemID]
@@ -397,12 +338,11 @@ func classifyMissing(ctx context.Context, tx pgx.Tx, samples []Sample) error {
 		ItemID uint64 `json:"item_id"`
 		Host   string `json:"host"`
 		Key    string `json:"item_key"`
-		Log    bool   `json:"is_log"`
 	}
 	var checks []missing
 	for i, s := range samples {
 		if s.Reason == "configuration_unavailable" && !s.AwaitConfig {
-			checks = append(checks, missing{i, s.Requested.ItemID, s.Requested.Host, s.Requested.Key, s.Log != nil})
+			checks = append(checks, missing{i, s.Requested.ItemID, s.Requested.Host, s.Requested.Key})
 		}
 	}
 	if len(checks) == 0 {
@@ -413,9 +353,8 @@ func classifyMissing(ctx context.Context, tx pgx.Tx, samples []Sample) error {
 		return err
 	}
 	rows, err := tx.Query(ctx, `SELECT q.pos FROM jsonb_to_recordset($1::jsonb)
- AS q(pos integer,item_id numeric,host text,item_key text,is_log boolean)
- WHERE CASE WHEN q.is_log THEN NOT EXISTS(SELECT FROM hosts WHERE name=q.host)
- WHEN q.item_id<>0 THEN NOT EXISTS(SELECT FROM items WHERE itemid=q.item_id)
+ AS q(pos integer,item_id numeric,host text,item_key text)
+ WHERE CASE WHEN q.item_id<>0 THEN NOT EXISTS(SELECT FROM items WHERE itemid=q.item_id)
  ELSE NOT EXISTS(SELECT FROM items i JOIN hosts h ON h.hostid=i.hostid WHERE h.name=q.host AND i.key_=q.item_key) END`, string(b))
 	if err != nil {
 		return err
@@ -427,9 +366,6 @@ func classifyMissing(ctx context.Context, tx pgx.Tx, samples []Sample) error {
 			return err
 		}
 		samples[i].Reason = "unknown_item"
-		if samples[i].Log != nil {
-			samples[i].Reason = "unknown_host"
-		}
 	}
 	return rows.Err()
 }

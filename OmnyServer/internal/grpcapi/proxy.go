@@ -23,7 +23,6 @@ import (
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/config"
 	"omny.dev/server/internal/history"
-	"omny.dev/server/internal/model"
 	"omny.dev/server/internal/store"
 )
 
@@ -157,6 +156,7 @@ func (s *ProxyServer) GetConfig(ctx context.Context, req *proxyv1.ProxyConfigReq
 			return nil, err
 		}
 	}
+	cfg.LogsAddress = binding.LogsAddress
 	return cfg, nil
 }
 
@@ -235,15 +235,9 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 			}
 		}
 	}()
-	wire := make(map[*model.LogEntry]history.WireLog)
-	var fingerprint string
-	if tlsState != nil {
-		fingerprint = protocol.VerifiedFingerprint(*tlsState)
-	}
 	var samples []store.Sample
 	var loadedVersion string
 	var historic map[uint64]historicItem
-	var logHosts map[uint64]string
 	var batch string
 	var size, frames int
 	for {
@@ -252,7 +246,7 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 			return status.FromContextError(ctx.Err()).Err()
 		case part := <-fragments:
 			if part.err == io.EOF {
-				report, err := s.writer.WriteRouted(ctx, batch, samples, wire, fingerprint, true)
+				report, err := s.writer.Write(ctx, batch, samples)
 				if err != nil {
 					return status.Error(codes.InvalidArgument, err.Error())
 				}
@@ -280,42 +274,13 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 				loadedVersion = d.ConfigId
 				snapshot, err := s.snapshots.ProxySnapshot(ctx, binding.ID, d.ConfigId)
 				historic = nil
-				logHosts = nil
 				if err == nil && snapshot.GetConfigId() == d.ConfigId {
 					historic = historicalItems(snapshot)
-					logHosts = make(map[uint64]string)
-					for _, h := range snapshot.Hosts {
-						if h.GetAcceptsLogs() {
-							logHosts[h.Hostid] = h.Name
-						}
-					}
+
 				}
 			}
 			if len(d.Logs) > 0 {
-				if !registered || s.snapshots == nil || d.ConfigId == "" {
-					return status.Error(codes.PermissionDenied, "assigned proxy required for logs")
-				}
-				name, assigned := logHosts[d.Hostid]
-				for _, l := range d.Logs {
-					if l == nil {
-						return status.Error(codes.InvalidArgument, "missing log")
-					}
-					sample := history.VMLog(s.cache, d.Host, protocol.LogEntry{Host: d.Host, Source: l.Source, Message: l.Message, Clock: l.Clock, NS: l.Ns, Severity: l.Severity, SampleID: l.SampleId})
-					switch {
-					case logHosts == nil:
-						sample.Reason = "assignment_unavailable"
-					case !assigned || name != d.Host || l.SampleId == "" || l.Clock <= 0:
-						sample.Reason = "source_mismatch"
-					default:
-						sample.Reason = ""
-						sample.Log.HostID = d.Hostid
-						sample.Address.HostID = d.Hostid
-						sample.Requested.HostID = d.Hostid
-					}
-					wire[sample.Log] = history.WireLog{Source: history.LogSource{Host: d.Host, HostID: d.Hostid, Config: d.ConfigId}, Entry: l}
-					history.Authorize(&sample, allowed)
-					samples = append(samples, sample)
-				}
+				return status.Error(codes.FailedPrecondition, "send VM logs to OmnyLogs")
 			}
 			for _, v := range d.Values {
 				if v == nil {

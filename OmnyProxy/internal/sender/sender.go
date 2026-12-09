@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 
+	logs "omny.dev/proto/logs/v1"
 	proxyv1 "omny.dev/proto/proxy/v1"
 	"omny.dev/proxy/internal/model"
 )
@@ -113,4 +114,24 @@ func (s *Sender) connect() error {
 func assigned(header metadata.MD) bool {
 	v := header.Get("omny-proxy-assignment")
 	return len(v) == 1 && v[0] == "1"
+}
+
+func (s *Sender) SendLogs(ctx context.Context, address, batch string, entries []model.Entry) (*proxyv1.SendDataResponse, error) {
+	if s.tlsConfig == nil || s.tlsConfig.InsecureSkipVerify || len(s.tlsConfig.Certificates) == 0 || s.tlsConfig.RootCAs == nil {
+		return nil, errors.New("direct logs require verified mutual TLS")
+	}
+	tlsConfig := s.tlsConfig.Clone()
+	tlsConfig.ServerName = ""
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	data := entries[0].Fragment(batch)
+	for _, e := range entries[1:] {
+		data.Logs = append(data.Logs, e.Fragment(batch).Logs...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	return logs.NewLogsServiceClient(conn).WriteProxy(ctx, data)
 }

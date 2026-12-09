@@ -9,7 +9,7 @@ tag=${OMNY_RELEASE_TAG:?set the image release tag}
 if [[ $(git -C "$deploy" rev-parse --show-toplevel) == "$source_root" ]]; then
   rev=${OMNY_RELEASE_REVISION:?set the full monorepo commit ID}
   [[ $rev =~ ^[0-9a-f]{40}$ ]]
-  git -C "$source_root" archive "$rev" OmnyLogs OmnyServer OmnyFrontend OmnyPkg OmnyProto | tar -xf - -C "$stage"
+  git -C "$source_root" archive "$rev" OmnyLogs OmnyServer OmnyFrontend OmnyPkg OmnyProto OmnyAgent OmnyProxy | tar -xf - -C "$stage"
   echo "Omny release $rev"
 else
   while read -r dir repo variable; do
@@ -23,3 +23,5 @@ fi
 docker build -t "omny-server:$tag" -f "$stage/OmnyServer/Dockerfile" "$stage"
 docker build -t "omny-logs:$tag" -f "$stage/OmnyLogs/Dockerfile" "$stage"
 docker build -t "omny-frontend:$tag" "$stage/OmnyFrontend"
+docker build -t "omny-agent:$tag" -f "$stage/OmnyAgent/Dockerfile" "$stage"
+docker build -t "omny-proxy:$tag" -f "$stage/OmnyProxy/Dockerfile" "$stage"

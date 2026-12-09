@@ -53,6 +53,9 @@ func (s *LogsControl) Resolve(ctx context.Context, r *pb.Source) (*pb.Host, erro
 		return nil, denied
 	}
 	if !r.Proxied {
+		if allowed := s.Config.AgentLogCertificates; allowed != nil && r.Fingerprint != "" && !slices.Contains(allowed[r.Fingerprint], r.Name) {
+			return nil, denied
+		}
 		if _, proxyIdentity := s.Config.ProxyBindings[r.Fingerprint]; proxyIdentity || r.ConfigId != "" || r.Hostid != 0 {
 			return nil, denied
 		}

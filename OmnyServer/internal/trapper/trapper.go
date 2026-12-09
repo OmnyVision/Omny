@@ -12,7 +12,6 @@ import (
 	"github.com/rs/zerolog"
 
 	"omny.dev/pkg/protocol"
-	proxy "omny.dev/proto/proxy/v1"
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/history"
 	"omny.dev/server/internal/model"
@@ -24,13 +23,14 @@ type AutoRegisterFunc func(ctx context.Context, hostname, metadata string) (mode
 
 // Trapper принимает активные проверки, данные агентов и данные отправителей.
 type Trapper struct {
-	sources   map[string][]string
-	cache     *cache.Config
-	writer    *history.Writer
-	store     store.Store
-	log       zerolog.Logger
-	autoReg   AutoRegisterFunc
-	tlsConfig *tls.Config
+	LogsAddresses map[string]string
+	sources       map[string][]string
+	cache         *cache.Config
+	writer        *history.Writer
+	store         store.Store
+	log           zerolog.Logger
+	autoReg       AutoRegisterFunc
+	tlsConfig     *tls.Config
 }
 
 func New(c *cache.Config, w *history.Writer, log zerolog.Logger) *Trapper {
@@ -136,7 +136,7 @@ func (t *Trapper) handle(conn net.Conn) {
 	switch protocol.ParseRequestType(raw.Request) {
 	case protocol.RequestActiveChecks:
 		t.handleActiveChecks(reply, line)
-	case protocol.RequestAgentData, protocol.RequestSenderData, protocol.RequestLogData:
+	case protocol.RequestAgentData, protocol.RequestSenderData:
 		t.handleData(conn, reply, line, raw.Request)
 	default:
 		reply.JSON(protocol.InfoResponse{Response: "failed", Info: "unknown request"})
@@ -161,7 +161,7 @@ func (t *Trapper) handleActiveChecks(reply protocol.Reply, line []byte) {
 		ok = created
 	}
 	if !ok {
-		reply.JSON(protocol.ActiveChecksResponse{SupportsLogResults: true, SupportsSampleResults: true, Response: "success", Data: []protocol.ActiveCheckItem{}})
+		reply.JSON(protocol.ActiveChecksResponse{SupportsSampleResults: true, Response: "success", Data: []protocol.ActiveCheckItem{}})
 		return
 	}
 
@@ -175,7 +175,7 @@ func (t *Trapper) handleActiveChecks(reply protocol.Reply, line []byte) {
 			data = append(data, entry)
 		}
 	}
-	reply.JSON(protocol.ActiveChecksResponse{SupportsLogResults: true, SupportsSampleResults: true, Response: "success", Data: data})
+	reply.JSON(protocol.ActiveChecksResponse{SupportsLogResults: t.LogsAddresses[host.Name] != "", SupportsSampleResults: true, Response: "success", LogsAddress: t.LogsAddresses[host.Name], Data: data})
 }
 
 // Приём данных агента, sender и журналов ВМ до фиксации всей партии.
@@ -200,56 +200,40 @@ func (t *Trapper) handleData(conn net.Conn, reply protocol.Reply, line []byte, k
 		return
 	}
 	samples := make([]store.Sample, 0, len(req.Data))
-	wire := make(map[*model.LogEntry]history.WireLog)
 	for _, raw := range req.Data {
 		if len(raw) == 0 || raw[0] != '{' {
 			reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid record"})
 			return
 		}
-		if kind == string(protocol.RequestLogData) {
-			var d protocol.LogEntry
-			if err := json.Unmarshal(raw, &d); err != nil {
-				reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid log"})
-				return
-			}
-			s := history.VMLog(t.cache, req.Host, d)
-			wire[s.Log] = history.WireLog{Source: history.LogSource{Host: req.Host}, Entry: &proxy.ProxyLog{SampleId: d.SampleID, Clock: d.Clock, Ns: d.NS, Source: d.Source, Severity: d.Severity, Message: d.Message}}
-			samples = append(samples, s)
-		} else {
-			var d protocol.AgentData
-			if err := json.Unmarshal(raw, &d); err != nil {
-				reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid metric"})
-				return
-			}
-			if d.Host == "" {
-				d.Host = req.Host
-			}
-			var itemID uint64
-			if d.ItemID != 0 && reply.Format == protocol.ZBXD && kind == string(protocol.RequestAgentData) {
-				item, exists := t.cache.Item(d.ItemID)
-				host, known := t.cache.HostByName(req.Host)
-				if !exists || !known || host.Status != 0 || host.HostID != item.HostID || item.Type != model.ItemTypeAgentActive || item.Status != 0 || (d.Key != "" && d.Key != item.Key) {
-					reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid active item for host"})
-					return
-				}
-				itemID = d.ItemID
-			}
-			d.ItemID = 0 // Address is verified separately from the immutable payload.
-			s := history.Metric(t.cache, d, 0, itemID)
-			if req.Host != "" && d.Host != req.Host {
-				s.Reason = "source_mismatch"
-			}
-			samples = append(samples, s)
+		var d protocol.AgentData
+		if err := json.Unmarshal(raw, &d); err != nil {
+			reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid metric"})
+			return
 		}
+		if d.Host == "" {
+			d.Host = req.Host
+		}
+		var itemID uint64
+		if d.ItemID != 0 && reply.Format == protocol.ZBXD && kind == string(protocol.RequestAgentData) {
+			item, exists := t.cache.Item(d.ItemID)
+			host, known := t.cache.HostByName(req.Host)
+			if !exists || !known || host.Status != 0 || host.HostID != item.HostID || item.Type != model.ItemTypeAgentActive || item.Status != 0 || (d.Key != "" && d.Key != item.Key) {
+				reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid active item for host"})
+				return
+			}
+			itemID = d.ItemID
+		}
+		d.ItemID = 0 // Address is verified separately from the immutable payload.
+		s := history.Metric(t.cache, d, 0, itemID)
+		if req.Host != "" && d.Host != req.Host {
+			s.Reason = "source_mismatch"
+		}
+		samples = append(samples, s)
 	}
 	for i := range samples {
 		history.Authorize(&samples[i], allowed)
 	}
-	var fingerprint string
-	if tlsState != nil {
-		fingerprint = protocol.VerifiedFingerprint(*tlsState)
-	}
-	ack, err := t.writer.WriteRouted(context.Background(), req.BatchID, samples, wire, fingerprint, false)
+	ack, err := t.writer.Write(context.Background(), req.BatchID, samples)
 	if err != nil {
 		reply.JSON(protocol.InfoResponse{Response: "failed", Info: err.Error()})
 		return

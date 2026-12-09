@@ -43,9 +43,6 @@ type Store interface {
 	GetLatestValue(ctx context.Context, itemID uint64) (string, error)
 
 	// VM logs
-	InsertLogs(ctx context.Context, entries []model.LogEntry) error
-	QueryLogs(ctx context.Context, hostID uint64, source string, from, till int64, limit, offset int) ([]model.LogEntry, int64, error)
-	DeleteLogsOlderThan(ctx context.Context, before int64) error
 
 	// Triggers
 	ListTriggers(ctx context.Context) ([]model.Trigger, error)

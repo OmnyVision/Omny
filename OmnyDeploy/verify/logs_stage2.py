@@ -32,7 +32,7 @@ def identities(directory):
         openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN='+name,
                 '-keyout',name+'/tls.key','-out',name+'.csr')
         (directory/'extensions').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
-            +'authorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:'+name+'\nextendedKeyUsage=serverAuth,clientAuth\n')
+            +'authorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:'+name+(',IP:127.0.0.1' if name=='omny-logs' else '')+'\nextendedKeyUsage=serverAuth,clientAuth\n')
         openssl('x509','-req','-in',name+'.csr','-CA','ca.crt','-CAkey','ca.key','-CAcreateserial',
                 '-days','1','-extfile','extensions','-out',name+'/tls.crt')
         # The enclosing TemporaryDirectory is user-only. Mount only each leaf's directory.

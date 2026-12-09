@@ -17,7 +17,8 @@ flowchart TD
     LOG[OmnyLogs]
     LDB[(PostgreSQL omny_logs)]
     FE -- "GET /api/v1/logs" --> LOG
-    SVR -- "Forward: журналы по mTLS" --> LOG
+    AG -- "log data по mTLS" --> LOG
+    PRX -- "WriteProxy по mTLS" --> LOG
     LOG -- "LogsControl: хосты и идентификаторы" --> SVR
     LOG --> LDB
     FE -- "REST + WebSocket" --> SVR

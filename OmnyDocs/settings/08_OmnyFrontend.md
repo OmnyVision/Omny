@@ -21,15 +21,15 @@ cd Omny/OmnyFrontend
 npm run build   # -> dist/
 ```
 
-Docker:
+Для запуска контейнера задайте в `OMNY_NETWORK` имя сети, в которой доступны оба API.
 
 ```bash
 docker build -t omny-frontend .
-docker run -d -p 80:80 omny-frontend
+docker run -d --network "$OMNY_NETWORK" -e OMNY_LOGS_ADDRESS=omny-logs:8080 -p 80:80 omny-frontend
 ```
 
 `nginx.conf` проксирует:
-- `/api/v1/logs` → `OMNY_LOGS_ADDRESS` (после переключения `omny-logs:8080`). При пустом значении используется основной API.
+- `/api/v1/logs` → `OMNY_LOGS_ADDRESS` (в production Compose по умолчанию `omny-logs:8080`). При самостоятельном запуске укажите адрес явно.
 - Остальные пути `/api/` → `omny-server:8080`
 - `/ws` → `omny-server:8080` (WebSocket)
 

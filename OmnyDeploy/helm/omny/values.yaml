@@ -50,7 +50,7 @@ logs:
   postgresImage: postgres:16-alpine
   storage: 10Gi
   replicas: 1
-  directReads: false
+  directReads: true
   retentionDays: 3
   credentialsSecret: ""
   tlsSecret: ""

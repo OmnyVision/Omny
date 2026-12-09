@@ -184,7 +184,7 @@ def main():
                  'config','--format','json',cwd=ROOT/'OmnyDeploy',env=env,capture_output=True,text=True)
         rendered=json.loads(prod.stdout)['services']
         require(set(rendered['postgres-logs']['networks'])=={'logs-storage'} and
-                rendered['omny-frontend']['environment']['OMNY_LOGS_ADDRESS']=='omny-server:8080','production wiring')
+                rendered['omny-frontend']['environment']['OMNY_LOGS_ADDRESS']=='omny-logs:8080','production wiring')
         services=config['services']
         services['omny-server']['image']=os.getenv('STAND_SERVER_IMAGE','omny-server:logs-stage4')
         services['omny-frontend']['image']=os.getenv('STAND_FRONTEND_IMAGE','omny-frontend:logs-stage1')

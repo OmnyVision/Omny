@@ -24,3 +24,7 @@ build-logs-release:
 	bash verify/logs-release.sh
 verify-logs-transfer:
 	python3 verify/logs_stage4.py
+
+.PHONY: verify-logs-direct
+verify-logs-direct:
+	python3 verify/logs_stage5.py

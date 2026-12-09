@@ -53,6 +53,7 @@ type Schedule struct {
 	active              map[string]map[string]Check
 	missed              uint64
 	logHosts            map[string]uint64
+	logsAddress         string
 	capable             bool
 }
 
@@ -91,7 +92,7 @@ func (s *Schedule) apply(cfg *pb.ProxyConfig, now time.Time, save bool) error {
 		return errors.New("invalid configuration digest")
 	}
 	s.mu.Lock()
-	same := s.version == cfg.ConfigId && s.capable == cfg.SupportsSampleResults
+	same := s.version == cfg.ConfigId && s.capable == cfg.SupportsSampleResults && s.logsAddress == cfg.LogsAddress
 	s.mu.Unlock()
 	if same {
 		return nil
@@ -172,6 +173,7 @@ func (s *Schedule) apply(cfg *pb.ProxyConfig, now time.Time, save bool) error {
 			passive[id] = c
 		}
 	}
+	s.logsAddress = cfg.LogsAddress
 	s.version = cfg.ConfigId
 	s.capable = cfg.SupportsSampleResults
 	s.logHosts = logHosts
@@ -247,4 +249,10 @@ func (s *Schedule) LogHost(name string) (uint64, string, bool) {
 	defer s.mu.Unlock()
 	id, ok := s.logHosts[name]
 	return id, s.version, ok && s.capable
+}
+
+func (s *Schedule) LogsAddress() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logsAddress
 }

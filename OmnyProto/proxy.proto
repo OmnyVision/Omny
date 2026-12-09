@@ -36,6 +36,7 @@ message ProxyConfig {
   string config_id = 1;          // snapshot id reported back by the proxy
   repeated ProxyHost hosts = 2;  // hosts (and their items) to monitor
   bool supports_sample_results = 3;
+  string logs_address = 4; // Optional mTLS WriteProxy endpoint for this proxy.
 }
 
 // ProxyHost describes a monitored host and its items.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,10 @@ type Scheduler struct {
 	mu     sync.Mutex
 	checks []checkEntry
 
-	exchange func(any, any) error
+	directAddress string
+	directEnabled atomic.Bool
+	exchangeLogs  func(any, any) error
+	exchange      func(any, any) error
 }
 
 type checkEntry struct {
@@ -52,7 +56,26 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 	if err != nil {
 		return nil, err
 	}
-	return &Scheduler{
+	var direct func(any, any) error
+	if addr := cfg.Logs.Address; addr != "" {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil || host == "" || port == "" {
+			return nil, fmt.Errorf("invalid Logs.Address %q", addr)
+		}
+		t := cfg.Logs.TLS
+		if t.Mode != "cert" || t.CAFile == "" || t.InsecureSkipVerify {
+			return nil, errors.New("Logs.TLS requires verified mutual TLS")
+		}
+		transport, err := t.ClientTLSConfig()
+		if err != nil {
+			return nil, err
+		}
+		if transport.ServerName == "" {
+			transport.ServerName = host
+		}
+		direct = func(req, out any) error { return roundTrip(addr, 3*time.Second, transport, cfg.ActiveFormat, req, out) }
+	}
+	return &Scheduler{directAddress: cfg.Logs.Address, exchangeLogs: direct,
 		serverActive: cfg.ServerActive,
 		hostname:     cfg.Hostname,
 		hostMetadata: cfg.HostMetadata,
@@ -89,18 +112,16 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
 	loop(time.Second, func() { s.collect(ctx) })
-	loop(time.Second, func() {
-		if s.capable.Load() {
-			for _, kind := range []string{"agent data", "log data"} {
-				if kind == "log data" && !s.logCapable.Load() {
-					continue
-				}
-				if err := s.deliver(ctx, kind); err != nil {
-					s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
-				}
+	for _, kind := range []string{"agent data", "log data"} {
+		loop(time.Second, func() {
+			if !s.capable.Load() || (kind == "log data" && !s.logCapable.Load()) {
+				return
 			}
-		}
-	})
+			if err := s.deliver(ctx, kind); err != nil {
+				s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
+			}
+		})
+	}
 	workers.Wait()
 }
 
@@ -167,6 +188,7 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 			return err
 		}
 	}
+	s.directEnabled.Store(s.directAddress != "" && s.directAddress == resp.LogsAddress)
 	s.logCapable.Store(resp.SupportsLogResults)
 	s.capable.Store(resp.SupportsSampleResults)
 	s.mu.Lock()
@@ -267,7 +289,11 @@ func (s *Scheduler) deliver(ctx context.Context, kind string) error {
 		d.Data = append(d.Data, r.Payload)
 	}
 	var ack protocol.InfoResponse
-	if err = s.exchange(d, &ack); err != nil {
+	exchange := s.exchange
+	if kind == "log data" && s.directEnabled.Load() {
+		exchange = s.exchangeLogs
+	}
+	if err = exchange(d, &ack); err != nil {
 		return err
 	}
 	return s.store.Apply(ctx, d.Batch, rows, ack)

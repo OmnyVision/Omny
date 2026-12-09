@@ -40,19 +40,15 @@ func claimSampleKinds(ctx context.Context, tx pgx.Tx, samples []Sample) error {
 		if s.ID == "" || s.Reason != "" {
 			continue
 		}
-		kind := "metric"
-		if s.Log != nil {
-			kind = "vm_log"
-		}
 		ids = append(ids, s.ID)
-		kinds = append(kinds, kind)
+		kinds = append(kinds, "metric")
 	}
 	owners, err := claimOwners(ctx, tx, ids, kinds)
 	if err != nil {
 		return err
 	}
 	for i, s := range samples {
-		if s.ID != "" && s.Reason == "" && ((s.Log != nil) != (owners[s.ID] == "vm_log")) {
+		if s.ID != "" && s.Reason == "" && owners[s.ID] != "metric" {
 			samples[i].Reason = "sample_id_conflict"
 		}
 	}

@@ -23,7 +23,6 @@ type Housekeeper struct {
 	eventsRetention  time.Duration
 	auditRetention   time.Duration
 	problemRetention time.Duration
-	logRetention     time.Duration
 }
 
 // New создаёт housekeeper с периодами хранения по умолчанию.
@@ -35,19 +34,11 @@ func New(st store.Store, log zerolog.Logger) *Housekeeper {
 		eventsRetention:  90 * 24 * time.Hour,
 		auditRetention:   365 * 24 * time.Hour,
 		problemRetention: 30 * 24 * time.Hour,
-		logRetention:     3 * 24 * time.Hour,
 	}
 }
 
 // SetMetrics подключает реестр метрик (необязательно).
 func (h *Housekeeper) SetMetrics(m *metrics.Registry) { h.metrics = m }
-
-// SetLogRetention задаёт период хранения логов ВМ (в днях).
-func (h *Housekeeper) SetLogRetention(days int) {
-	if days > 0 {
-		h.logRetention = time.Duration(days) * 24 * time.Hour
-	}
-}
 
 // Run периодически выполняет очистку, пока не будет отменён ctx.
 func (h *Housekeeper) Run(ctx context.Context) {
@@ -89,9 +80,6 @@ func (h *Housekeeper) cleanup(ctx context.Context) {
 	}
 	if err := h.store.CleanupClosedProblems(ctx, now-int64(h.problemRetention.Seconds())); err != nil {
 		h.log.Error().Err(err).Msg("cleanup closed problems")
-	}
-	if err := h.store.DeleteLogsOlderThan(ctx, now-int64(h.logRetention.Seconds())); err != nil {
-		h.log.Error().Err(err).Msg("cleanup vm logs")
 	}
 	h.applyRetention(ctx)
 }

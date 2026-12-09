@@ -588,3 +588,44 @@ func (s *Spool) saveAck(id uint64, ack map[int64]string) error {
 		return json.NewEncoder(w).Encode(checkpoint{fmt.Sprintf("%x", sha256.Sum256(raw)), raw})
 	})
 }
+
+// Routes splits a sealed segment by destination and historical log assignment.
+// Each subset keeps its exact disk offsets for independent acknowledgement.
+func (b *Batch) Routes() []*Batch {
+	type group struct {
+		host   string
+		id     uint64
+		config string
+		log    bool
+	}
+	groups := make(map[group]*Batch)
+	var parts []*Batch
+	for _, r := range b.records {
+		e := r.Entry
+		k := group{}
+		if e.Log != nil {
+			k = group{e.Host, e.HostID, e.ConfigID, true}
+		}
+		part := groups[k]
+		if part == nil {
+			part = &Batch{Segment: b.Segment}
+			groups[k] = part
+			if k.log {
+				parts = append(parts, part)
+			} else {
+				parts = append([]*Batch{part}, parts...)
+			}
+		}
+		part.records = append(part.records, r)
+		part.Entries = append(part.Entries, e)
+	}
+	for _, part := range parts {
+		h := sha256.New()
+		fmt.Fprintf(h, "%d/", b.Segment)
+		for _, r := range part.records {
+			fmt.Fprintf(h, "%d/", r.Offset)
+		}
+		part.ID = fmt.Sprintf("%x", h.Sum(nil))
+	}
+	return parts
+}

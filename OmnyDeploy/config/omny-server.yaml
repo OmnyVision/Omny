@@ -20,7 +20,3 @@ workers:
 logging:
   level: "info"
   format: "json"
-
-# Логи ВМ
-logs:
-  retention_days: 3

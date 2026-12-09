@@ -52,6 +52,13 @@ def backup(compose, folder):
             'postgres-logs': """SELECT json_build_object('catalogue_revision',(SELECT revision FROM logs_sync),
                 'installed_run',(SELECT installed_run FROM logs_transfer_gate),'schema',(SELECT max(version) FROM logs_schema_version),'sequence',last_value,'is_called',is_called,
                 'log_receipts',(SELECT count(*) FROM log_receipts)) FROM vm_logs_logid_seq"""}
+        has_legacy = execute(compose,'exec','-T','postgres','sh','-ec',
+            'exec psql -XqAt -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"',
+            input="SELECT to_regclass('public.vm_logs') IS NOT NULL;",text=True,capture_output=True)
+        if has_legacy.stdout.strip() == 'f':
+            states['postgres'] = """SELECT json_build_object('catalogue_revision',(SELECT revision FROM logs_catalog_version),
+                'installation',installation_id,'schema',(SELECT max(version) FROM schema_migrations),
+                'legacy_logs_retired',true) FROM logs_route WHERE singleton"""
         for service in DATABASES:
             result=execute(compose,'exec','-T',service,'sh','-ec',
                 'exec psql -XqAt -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"',
