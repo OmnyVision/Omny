@@ -1,0 +1,38 @@
+syntax = "proto3";
+package omny.logs.v1;
+option go_package = "omny.dev/proto/logs/v1;logsv1";
+import "proxy.proto";
+
+// Each unary request is one complete batch (1 MiB, at most 1000 entries).
+// A malformed envelope fails the RPC before persistence. For identified rows
+// results have the same commit, rejection and retry semantics as ProxyService.
+service LogsService {
+  rpc WriteProxy(omny.proxy.v1.ProxyData) returns (omny.proxy.v1.SendDataResponse);
+  // Only the pinned adapter may delegate a previously verified client identity.
+  rpc Forward(ForwardRequest) returns (omny.proxy.v1.SendDataResponse);
+}
+message ForwardRequest {
+  omny.proxy.v1.ProxyData batch = 1;
+  string fingerprint = 2;
+  bool proxied = 3;
+}
+service LogsControl {
+  rpc Resolve(Source) returns (Host);
+  rpc Lookup(HostKey) returns (Host);
+  rpc ClaimLogIDs(IDs) returns (IDs); // response contains conflicting IDs only
+  rpc Changes(Cursor) returns (ChangesPage);
+}
+message Source {
+  string fingerprint = 1;
+  string name = 2;
+  int64 hostid = 3;
+  string config_id = 4;
+  bool proxied = 5;
+}
+message HostKey { int64 hostid = 1; }
+message Host { int64 hostid = 1; string name = 2; bool deleted = 3; int64 revision = 4; }
+message IDs { repeated string ids = 1; }
+message Cursor { int64 after = 1; }
+// Replay from revision zero materializes the initial catalogue; never advance
+// past events in this page. high_water is the committed catalogue revision.
+message ChangesPage { repeated Host events = 1; int64 high_water = 2; }

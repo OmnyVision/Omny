@@ -95,6 +95,6 @@ func (p *Postgres) QueryLogs(ctx context.Context, hostID uint64, source string, 
 func (p *Postgres) DeleteLogsOlderThan(ctx context.Context, before int64) error {
 	start := time.Now()
 	defer p.observeQuery(start)
-	_, err := p.pool.Exec(ctx, `DELETE FROM vm_logs WHERE clock < $1`, before)
+	_, err := p.pool.Exec(ctx, `DELETE FROM vm_logs WHERE clock < $1 AND (SELECT mode = 'local' AND retention_enabled FROM logs_route WHERE singleton FOR SHARE)`, before)
 	return err
 }

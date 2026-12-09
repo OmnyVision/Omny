@@ -26,6 +26,7 @@ const RequestTimeout = 15 * time.Second
 
 // Приём ограниченного числа партий до завершения записи в PostgreSQL.
 type Writer struct {
+	route        *LogRoute
 	st           store.Store
 	log          zerolog.Logger
 	metrics      *metrics.Registry
@@ -42,6 +43,8 @@ type Writer struct {
 func NewWriter(st store.Store, log zerolog.Logger) *Writer {
 	return &Writer{st: st, log: log, slots: make(chan struct{}, 16), pendingSlots: make(chan struct{}, 16)}
 }
+
+func (w *Writer) SetLogRoute(r *LogRoute) { w.route = r }
 
 func (w *Writer) SetMetrics(m *metrics.Registry) { w.metrics = m }
 
@@ -109,7 +112,7 @@ func prepare(batch string, samples []store.Sample) ([]store.Sample, error) {
 			if i, ok := seen[s.ID]; ok {
 				if s.Hash != unique[i].Hash || !s.Address.Matches(unique[i].Address) || !unique[i].Address.Matches(s.Address) {
 					unique[i].Reason = "sample_id_conflict"
-				} else if s.Reason == "source_mismatch" || (s.Reason == "assignment_unavailable" && unique[i].Reason == "") {
+				} else if unique[i].Reason != "sample_id_conflict" && (s.Reason == "source_mismatch" || (s.Reason == "assignment_unavailable" && unique[i].Reason == "")) {
 					unique[i].Reason = s.Reason
 				}
 				continue
@@ -248,7 +251,7 @@ func VMLog(c *cache.Config, host string, d protocol.LogEntry) store.Sample {
 	}
 	d.Host = host
 	d.SampleID = ""
-	s.Hash = fingerprint("vm_log", d)
+	s.Hash = protocol.LogFingerprint(host, d)
 	h, ok := c.HostByName(host)
 	if !ok && s.Reason == "" {
 		s.Reason = "configuration_unavailable"

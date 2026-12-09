@@ -1,0 +1,71 @@
+# Apply to docker-compose.prod.yml with the stage-4 release images.
+services:
+  postgres-logs:
+    networks: [logs-storage]
+    extends: {file: docker-compose.logs.yml, service: postgres-logs}
+    restart: unless-stopped
+  logs-migrate:
+    networks: [logs-storage]
+    image: ${OMNY_LOGS_IMAGE:?set the released OmnyLogs image}
+    command: ["migrate"]
+    environment:
+      LOGS_DSN: "host=postgres-logs dbname=omny_logs user=logs_migrator sslmode=disable"
+      PGPASSWORD: ${LOGS_MIGRATOR_PASSWORD:?set migration credential}
+    depends_on:
+      postgres-logs: {condition: service_healthy}
+  logs-writer-role:
+    networks: [logs-storage]
+    extends: {file: docker-compose.logs-ingest.yml, service: logs-writer-role}
+    depends_on:
+      logs-migrate: {condition: service_completed_successfully}
+  omny-server:
+    image: ${OMNY_SERVER_IMAGE:?set compatible OmnyServer image}
+    environment:
+      LOGS_FORWARD_RPC: omny-logs:9090
+      LOGS_FORWARD_HTTP: omny-logs:8080
+    volumes:
+      - ${LOGS_SERVER_CONFIG:?set server config}:/etc/omny/omny-server.yaml:ro
+      - ${LOGS_SERVER_TLS_DIR:?set server certificate directory}:/etc/omny/tls:ro
+  omny-logs:
+    networks: [default, logs-storage]
+    image: ${OMNY_LOGS_IMAGE}
+    restart: unless-stopped
+    environment:
+      LOGS_DSN: "host=postgres-logs dbname=omny_logs user=logs_reader sslmode=disable"
+      PGPASSWORD: ${LOGS_READER_PASSWORD:?set reader password}
+      JWT_SECRET: ${JWT_SECRET}
+      LOGS_CONTROL_ADDR: ${LOGS_CONTROL_ADDR:-omny-server:9090}
+      LOGS_TLS_CA: /etc/omny/tls/ca.crt
+      LOGS_TLS_CERT: /etc/omny/tls/tls.crt
+      LOGS_TLS_KEY: /etc/omny/tls/tls.key
+      LOGS_WRITER_DSN: "host=postgres-logs dbname=omny_logs user=logs_writer sslmode=disable"
+      LOGS_WRITER_PASSWORD: ${LOGS_WRITER_PASSWORD:?set writer password}
+      LOGS_ADAPTER_FINGERPRINT: ${LOGS_ADAPTER_FINGERPRINT:?set server fingerprint}
+      LOGS_RETENTION_DAYS: ${LOGS_RETENTION_DAYS:-3}
+    volumes:
+      - ${LOGS_TLS_DIR:?set OmnyLogs certificate directory}:/etc/omny/tls:ro
+    depends_on:
+      logs-writer-role: {condition: service_completed_successfully}
+      omny-server: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  omny-frontend:
+    image: ${OMNY_FRONTEND_IMAGE:?set compatible frontend image}
+    environment:
+      OMNY_LOGS_ADDRESS: ${OMNY_LOGS_ADDRESS:-omny-server:8080}
+  logs-transfer:
+    profiles: [transfer]
+    image: ${OMNY_LOGS_IMAGE}
+    entrypoint: ["/omny-logs-transfer"]
+    networks: [default, logs-storage]
+    environment:
+      - LOGS_TRANSFER_SOURCE
+      - LOGS_TRANSFER_DESTINATION
+networks:
+  logs-storage:
+    internal: true
+volumes:
+  logs_pgdata:

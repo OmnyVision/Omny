@@ -19,6 +19,10 @@ spec:
           env:
             - name: OMNY_SERVER_ADDRESS
               value: {{ printf "%s-server.%s.svc.%s:8080" (include "omny.fullname" .) .Release.Namespace .Values.frontend.clusterDomain | quote }}
+            {{- if and .Values.logs.enabled .Values.logs.directReads }}
+            - name: OMNY_LOGS_ADDRESS
+              value: "{{ include "omny.fullname" . }}-logs:8080"
+            {{- end }}
           ports:
             - containerPort: 80
           readinessProbe:

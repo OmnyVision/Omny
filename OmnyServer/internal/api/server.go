@@ -19,6 +19,8 @@ import (
 
 // Server хранит зависимости REST API.
 type Server struct {
+	logsRoute      *history.LogRoute
+	logsHTTP       string
 	writer         *history.Writer
 	store          store.Store
 	cache          *cache.Config
@@ -35,6 +37,11 @@ func New(st store.Store, c *cache.Config, log zerolog.Logger) *Server {
 }
 
 // Подключение общего приёмника возобновляемого импорта.
+func (s *Server) SetLogRoute(route *history.LogRoute, addr string) {
+	s.logsRoute = route
+	s.logsHTTP = addr
+}
+
 func (s *Server) SetWriter(w *history.Writer) { s.writer = w }
 
 // SetOnConfigChange подключает колбэк, вызываемый после изменения конфигурации

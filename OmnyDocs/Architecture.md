@@ -14,6 +14,12 @@ flowchart TD
     AG[zabbix_agent / omny-agent]
     DB[(PostgreSQL + TimescaleDB<br/>config tables · hypertables)]
 
+    LOG[OmnyLogs]
+    LDB[(PostgreSQL omny_logs)]
+    FE -- "GET /api/v1/logs" --> LOG
+    SVR -- "Forward: журналы по mTLS" --> LOG
+    LOG -- "LogsControl: хосты и идентификаторы" --> SVR
+    LOG --> LDB
     FE -- "REST + WebSocket" --> SVR
     PRX -- "gRPC" --> SVR
     PRX -- "agent proto" --> AG
@@ -41,6 +47,7 @@ flowchart TD
 |--------|-----------|
 | **omny-server** | Ядро: сбор, хранение, триггеры, обнаружение, API, RBAC |
 | **omny-agent** | Нативный агент (совместим с `zabbix_agent2`) |
+| **omny-logs** | Приём, хранение, очистка и выдача журналов ВМ |
 | **omny-proxy** | Распределённый сбор, буферизация |
 | **omny-gateway** | JMX (Jolokia) + SNMP traps |
 | **omny-webservice** | PDF-отчёты, webhook-интеграции |
@@ -67,7 +74,7 @@ flowchart TD
 | Внутренний API | gRPC (server ↔ proxy ↔ gateway) |
 | Шина событий | NATS JetStream (at-least-once) |
 | Реальное время | WebSocket |
-| БД | SQL (единый источник истины) |
+| БД | SQL (основная БД OmnyServer и отдельная БД журналов OmnyLogs) |
 
 ---
 

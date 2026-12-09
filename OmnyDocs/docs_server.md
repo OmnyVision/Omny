@@ -41,15 +41,13 @@ REST/gRPC API, RBAC и аудит.
 - `active checks` — запрос списка активных проверок (с авторегистрацией);
 - `agent data` — данные от активных агентов;
 - `sender data` — данные от `zabbix_sender` / trapper-элементов;
-- `log data` — записи логов ВМ (пишутся в `vm_logs`).
+- `log data` — записи журналов ВМ, обрабатываемые согласно режиму `logs_route`.
 
 ### 2.3a Логи ВМ
 
-- Таблица `vm_logs` (миграция `00027`): `hostid`, `source` (вид лога), `clock`,
-  `severity`, `message`.
-- Приём через trapper (`"log data"`), хост резолвится по имени.
-- Retention: housekeeper удаляет логи старше `logs.retention_days` (по умолчанию 3).
-- API: `GET /api/v1/logs?hostid=&source=&from=&till=&limit=20&offset=` (пагинация max 20).
+В режиме `forward` OmnyServer принимает журналы от действующих агентов и прокси и передаёт их OmnyLogs по mTLS. OmnyServer ведёт каталог хостов и реестр владельцев идентификаторов. В режиме `local` журналы ещё записываются в исходную таблицу; режим `paused` используется во время переноса.
+
+После переключения OmnyLogs обслуживает чтение журнала из своей БД. Для прежних клиентов OmnyServer проксирует запросы `GET /api/v1/logs` с исходным токеном и параметрами. [Порядок переключения](settings/11_OmnyLogs.md)
 
 ### 2.4 Preprocessor (предобработка)
 

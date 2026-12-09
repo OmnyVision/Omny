@@ -7,7 +7,7 @@ PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 GOBIN ?= $(shell go env GOPATH)/bin
 export PATH := $(GOBIN):$(PATH)
 export PROTOC
-SCHEMAS := gateway.proto proxy.proto
+SCHEMAS := gateway.proto proxy.proto logs.proto
 OUT ?= .
 
 install-tools:
@@ -29,7 +29,7 @@ gen: versions
 check:
 	@set -eu; out=$$(mktemp -d); trap 'rm -rf "$$out"' EXIT; \
 	$(MAKE) gen OUT="$$out"; \
-	for pkg in gateway proxy; do diff -ru "$$pkg" "$$out/$$pkg"; done
+	for pkg in gateway proxy logs; do diff -ru "$$pkg" "$$out/$$pkg"; done
 
 compatibility:
 	bash verify/compatibility.sh

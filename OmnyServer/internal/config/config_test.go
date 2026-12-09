@@ -111,3 +111,21 @@ func TestValidateRoleAndProfile(t *testing.T) {
 		t.Fatal("ожидалась ошибка для worker_id >= worker_count")
 	}
 }
+
+func TestIndependentLogsTLS(t *testing.T) {
+	cfg := Default()
+	cfg.JWTSecret = "test"
+	cfg.LogsControlListen = ":19092"
+	cfg.LogsControlFingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("standalone listener accepted without logs_tls")
+	}
+	cfg.LogsTLS = &shared.TLS{Mode: "cert", CAFile: "ca.crt", CertFile: "tls.crt", KeyFile: "tls.key"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("standalone logs TLS with legacy gRPC: %v", err)
+	}
+	cfg.LogsTLS.InsecureSkipVerify = true
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("standalone logs TLS accepted unverified peers")
+	}
+}

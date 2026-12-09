@@ -31,5 +31,5 @@ while read -r directory repository revision; do
     exit 1
   fi
   echo "$directory $revision"
-done < "$deploy/verify/revisions.tsv"
+done < "${OMNY_REVISION_FILE:-$deploy/verify/revisions.tsv}"
 git -C "$deploy" rev-parse HEAD

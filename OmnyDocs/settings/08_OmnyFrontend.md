@@ -10,11 +10,11 @@ npm install
 npm run dev   # dev-сервер на :5173, прокси /api -> localhost:8080
 ```
 
-Открыть `http://localhost:5173`.
+Открыть `http://localhost:5173`. Для раздельных сервисов задайте Vite переменные `OMNY_SERVER_ORIGIN` и `OMNY_LOGS_ORIGIN` с полными HTTP-адресами.
 
 ## На сервере (production)
 
-Сборка статики и раздача через nginx (проксирование `/api` и `/ws` на `omny-server`):
+Сборка статики и раздача через nginx:
 
 ```bash
 cd Omny/OmnyFrontend
@@ -29,10 +29,11 @@ docker run -d -p 80:80 omny-frontend
 ```
 
 `nginx.conf` проксирует:
-- `/api/` → `omny-server:8080`
+- `/api/v1/logs` → `OMNY_LOGS_ADDRESS` (после переключения `omny-logs:8080`). При пустом значении используется основной API.
+- Остальные пути `/api/` → `omny-server:8080`
 - `/ws` → `omny-server:8080` (WebSocket)
 
-За CDN/nginx — раздача `dist/`, проксирование на `omny-server`.
+При раздаче через внешний nginx настройте такое же разделение маршрутов.
 
 ## Локализация
 

@@ -10,8 +10,11 @@ import (
 
 // Config — псевдоним общей конфигурации сервера.
 type Config struct {
-	shared.Server `yaml:",inline"`
-	ProxyBindings map[string]ProxyBinding `yaml:"proxy_bindings"`
+	shared.Server          `yaml:",inline"`
+	LogsControlListen      string                  `yaml:"logs_control_listen"`
+	LogsTLS                *shared.TLS             `yaml:"logs_tls"`
+	LogsControlFingerprint string                  `yaml:"logs_control_fingerprint"`
+	ProxyBindings          map[string]ProxyBinding `yaml:"proxy_bindings"`
 }
 
 type ProxyBinding struct {
@@ -53,6 +56,19 @@ func Load(path string) (Config, error) {
 func (c Config) Validate() error {
 	if err := c.Server.Validate(); err != nil {
 		return err
+	}
+	if (c.LogsControlListen != "") != (c.LogsTLS != nil) || (c.LogsTLS != nil && c.LogsControlFingerprint == "") {
+		return fmt.Errorf("logs_control_listen, logs_tls and logs_control_fingerprint are required for a separate logs listener")
+	}
+	transport := c.TLS
+	if c.LogsTLS != nil {
+		transport = *c.LogsTLS
+	}
+	if f := c.LogsControlFingerprint; f != "" {
+		raw, err := hex.DecodeString(f)
+		if err != nil || len(raw) != 32 || strings.ToLower(f) != f || transport.Mode != "cert" || transport.CAFile == "" || transport.InsecureSkipVerify {
+			return fmt.Errorf("logs_control_fingerprint requires a lowercase SHA-256 fingerprint and mutual TLS")
+		}
 	}
 	ids := make(map[uint64]string)
 	names := make(map[string]uint64)

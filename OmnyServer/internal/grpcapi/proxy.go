@@ -23,6 +23,7 @@ import (
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/config"
 	"omny.dev/server/internal/history"
+	"omny.dev/server/internal/model"
 	"omny.dev/server/internal/store"
 )
 
@@ -234,6 +235,11 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 			}
 		}
 	}()
+	wire := make(map[*model.LogEntry]history.WireLog)
+	var fingerprint string
+	if tlsState != nil {
+		fingerprint = protocol.VerifiedFingerprint(*tlsState)
+	}
 	var samples []store.Sample
 	var loadedVersion string
 	var historic map[uint64]historicItem
@@ -246,7 +252,7 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 			return status.FromContextError(ctx.Err()).Err()
 		case part := <-fragments:
 			if part.err == io.EOF {
-				report, err := s.writer.Write(ctx, batch, samples)
+				report, err := s.writer.WriteRouted(ctx, batch, samples, wire, fingerprint, true)
 				if err != nil {
 					return status.Error(codes.InvalidArgument, err.Error())
 				}
@@ -306,6 +312,7 @@ func (s *ProxyServer) SendData(stream proxyv1.ProxyService_SendDataServer) error
 						sample.Address.HostID = d.Hostid
 						sample.Requested.HostID = d.Hostid
 					}
+					wire[sample.Log] = history.WireLog{Source: history.LogSource{Host: d.Host, HostID: d.Hostid, Config: d.ConfigId}, Entry: l}
 					history.Authorize(&sample, allowed)
 					samples = append(samples, sample)
 				}

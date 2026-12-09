@@ -89,5 +89,5 @@ WebSocket-индикатор показывает Live после подтвер
 npm run build   # → dist/
 ```
 
-Раздача через nginx, проксирование `/api` и `/ws` на `omny-server`.
+Nginx передаёт `/api/v1/logs` в OmnyLogs, остальные запросы API и `/ws` — в OmnyServer. Браузер использует тот же адрес и токен. [Настройка адресов](settings/08_OmnyFrontend.md)
 Docker-образ собирается multi-stage (node → nginx).

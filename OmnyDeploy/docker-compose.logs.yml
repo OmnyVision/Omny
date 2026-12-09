@@ -1,0 +1,61 @@
+# Local read-only Journal stand, applied on top of docker-compose.yml.
+services:
+  # The legacy migration 00023 creates unique indexes on compressed hypertables.
+  postgres:
+    image: timescale/timescaledb@sha256:2f87efeaec6fbdd3ba4a6993b921c05d069cd8e980792cb23c7c5f32a6fe68a7
+
+  postgres-logs:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: omny_logs
+      POSTGRES_PASSWORD: ${LOGS_ADMIN_PASSWORD:?LOGS_ADMIN_PASSWORD is required}
+      LOGS_MIGRATOR_PASSWORD: ${LOGS_MIGRATOR_PASSWORD:?LOGS_MIGRATOR_PASSWORD is required}
+      LOGS_READER_PASSWORD: ${LOGS_READER_PASSWORD:?LOGS_READER_PASSWORD is required}
+    volumes:
+      - logs_pgdata:/var/lib/postgresql/data
+      - ./init-logs:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "omny_logs"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  logs-migrate:
+    image: omny-logs:stage1
+    build:
+      context: ..
+      dockerfile: OmnyLogs/Dockerfile
+    command: ["migrate"]
+    environment:
+      LOGS_DSN: "host=postgres-logs dbname=omny_logs user=logs_migrator sslmode=disable"
+      PGPASSWORD: ${LOGS_MIGRATOR_PASSWORD}
+    depends_on:
+      postgres-logs:
+        condition: service_healthy
+
+  omny-logs:
+    image: omny-logs:stage1
+    build:
+      context: ..
+      dockerfile: OmnyLogs/Dockerfile
+    environment:
+      LOGS_DSN: "host=postgres-logs dbname=omny_logs user=logs_reader sslmode=disable"
+      PGPASSWORD: ${LOGS_READER_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+    ports:
+      - "127.0.0.1:${LOGS_PORT:-8083}:8080"
+    depends_on:
+      logs-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  omny-frontend:
+    environment:
+      OMNY_LOGS_ADDRESS: omny-logs:8080
+
+volumes:
+  logs_pgdata:

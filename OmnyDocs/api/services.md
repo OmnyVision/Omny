@@ -9,13 +9,15 @@
 | OmnyServer, 8080/TCP | REST, WebSocket, диагностика | HTTP с JSON, upgrade WebSocket или GET без тела |
 | OmnyServer, 10051/TCP | Trapper | Расписание, значения активного агента, данные sender или логи |
 | OmnyServer, 9090/TCP | gRPC ProxyService | Идентификация прокси, снимок конфигурации, поток измерений |
+| OmnyLogs, 8080/TCP | HTTP | Запросы журнала с JWT через фронтенд |
+| OmnyLogs, 9090/TCP | gRPC LogsService | Передача записей от OmnyServer по mTLS |
 | OmnyAgent, 10050/TCP | Пассивный опрос | Ключ метрики или JSON-запрос |
 | OmnyProxy, 10052/TCP в Compose | Trapper для подчинённых агентов | Те же четыре вида запросов с проверкой назначения прокси |
 | OmnyGateway, 9091/TCP и 162/UDP | gRPC GatewayService и SNMP trap | Запрос на опрос устройства или стандартная SNMP-датаграмма |
 | OmnyWebservice, 8081/TCP | Отчёты | HTTP GET с токеном пользователя |
 | OmnyFrontend, 80/TCP | UI и reverse proxy | HTML/JS по `/`, REST по `/api/`, WebSocket по `/ws` |
 
-OmnyPkg и OmnyProto поставляют библиотеки и определения сообщений. OmnyMigrate и OmnyLoad запускаются как CLI. OmnyDeploy описывает запуск процессов. Для этих компонентов клиент использует API целевого сервиса. PostgreSQL и NATS используют собственные клиентские протоколы.
+OmnyPkg и OmnyProto поставляют библиотеки и определения сообщений. OmnyMigrate запускается как CLI. OmnyDeploy описывает запуск процессов. Для этих компонентов клиент использует API целевого сервиса. PostgreSQL и NATS используют собственные клиентские протоколы.
 
 ## Служебный HTTP
 
@@ -24,6 +26,7 @@ OmnyPkg и OmnyProto поставляют библиотеки и определ
 | Сервис | Порт | Пути |
 |---|---:|---|
 | Server | 8080 | `/healthz`, `/readyz`, `/metrics` |
+| Logs | 8080 | `/healthz`, `/readyz`, `/metrics` |
 | Agent | 10055 | `/healthz`, `/readyz`, `/status` (при заданном ServerActive) |
 | Proxy | 10053 | `/healthz`, `/readyz`, `/status` |
 | Gateway | 9092 | `/healthz`, `/readyz` |

@@ -1,0 +1,8 @@
+services:
+  omny-server:
+    image: omny-server:logs-stage3
+    environment:
+      LOGS_FORWARD_RPC: omny-logs:9090
+      LOGS_FORWARD_HTTP: omny-logs:8080
+  omny-logs:
+    image: omny-logs:stage3

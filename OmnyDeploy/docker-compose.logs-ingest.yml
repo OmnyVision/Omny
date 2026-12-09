@@ -1,0 +1,45 @@
+# Apply after docker-compose.logs.yml for the stage-2 mTLS receivers.
+services:
+  omny-server:
+    image: omny-server:logs-stage2
+    volumes:
+      - ${LOGS_SERVER_CONFIG:?provide server YAML with TLS, bindings and logs_control_fingerprint}:/etc/omny/omny-server.yaml:ro
+      - ${LOGS_SERVER_TLS_DIR:?provide server certificate directory}:/etc/omny/tls:ro
+  logs-writer-role:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres-logs
+      PGUSER: postgres
+      PGDATABASE: omny_logs
+      PGPASSWORD: ${LOGS_ADMIN_PASSWORD}
+      LOGS_WRITER_PASSWORD: ${LOGS_WRITER_PASSWORD:?provide writer password}
+    volumes:
+      - ./logs-writer-role.sql:/etc/omny/writer.sql:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/etc/omny/writer.sql"]
+    depends_on:
+      logs-migrate:
+        condition: service_completed_successfully
+  logs-migrate:
+    image: omny-logs:stage2
+  omny-logs:
+    image: omny-logs:stage2
+    restart: unless-stopped
+    environment:
+      LOGS_CONTROL_ADDR: omny-server:9090
+      LOGS_TLS_CA: /etc/omny/tls/ca.crt
+      LOGS_TLS_CERT: /etc/omny/tls/tls.crt
+      LOGS_TLS_KEY: /etc/omny/tls/tls.key
+      LOGS_WRITER_DSN: "host=postgres-logs dbname=omny_logs user=logs_writer sslmode=disable"
+      LOGS_WRITER_PASSWORD: ${LOGS_WRITER_PASSWORD}
+      LOGS_ADAPTER_FINGERPRINT: ${LOGS_ADAPTER_FINGERPRINT:-}
+      LOGS_RETENTION_DAYS: ${LOGS_RETENTION_DAYS:-3}
+    volumes:
+      - ${LOGS_TLS_DIR:?provide OmnyLogs certificate directory}:/etc/omny/tls:ro
+    ports:
+      - "127.0.0.1:${LOGS_TRAPPER_PORT:-11051}:10051"
+      - "127.0.0.1:${LOGS_RPC_PORT:-19090}:9090"
+    depends_on:
+      logs-writer-role:
+        condition: service_completed_successfully
+      omny-server:
+        condition: service_healthy

@@ -3,8 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
+
 	"encoding/json"
 	"errors"
 	"math"
@@ -48,11 +47,7 @@ type Sample struct {
 
 // Отпечаток с типом значения, выбранным при первой записи.
 func (s Sample) receiptHash(valueType int32) []byte {
-	var key [36]byte
-	copy(key[:], s.Hash[:])
-	binary.BigEndian.PutUint32(key[32:], uint32(valueType))
-	digest := sha256.Sum256(key[:])
-	return digest[:]
+	return protocol.ReceiptHash(s.Hash, valueType)
 }
 
 // Исход после фиксации партии.
@@ -237,6 +232,14 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit = on"); err != nil {
 		return nil, err
 	}
+	// A buffered batch can reach PostgreSQL after the receiver observed local.
+	// Hold admission through commit and still commit independent metric rows.
+	localLogs := true
+	if slices.ContainsFunc(samples, func(s Sample) bool { return s.Log != nil }) {
+		if err := tx.QueryRow(ctx, "SELECT mode='local' FROM logs_route WHERE singleton FOR SHARE").Scan(&localLogs); err != nil {
+			return nil, err
+		}
+	}
 	var ids []string
 	for _, s := range samples {
 		if s.ID != "" && s.Reason != "source_mismatch" && s.Reason != "sample_id_conflict" {
@@ -251,6 +254,10 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	var fresh []Sample
 	var positions []int
 	for i, s := range samples {
+		if s.Log != nil && !localLogs {
+			out[i].SampleResult = protocol.SampleResult{SampleID: s.ID, Status: "retry", Reason: "logs_route_changed"}
+			continue
+		}
 		if r, ok := known[s.ID]; ok {
 			out[i] = r.compare(s)
 			continue
@@ -262,6 +269,9 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 		return nil, err
 	}
 	if err := lockSources(ctx, tx, fresh); err != nil {
+		return nil, err
+	}
+	if err := claimSampleKinds(ctx, tx, fresh); err != nil {
 		return nil, err
 	}
 	raced, err := reserve(ctx, tx, fresh)

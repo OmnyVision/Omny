@@ -18,3 +18,9 @@ clean:
 .PHONY: verify-smoke verify-recovery
 verify-smoke verify-recovery:
 	bash verify/run.sh $(patsubst verify-%,%,$@)
+
+.PHONY: build-logs-release verify-logs-transfer
+build-logs-release:
+	bash verify/logs-release.sh
+verify-logs-transfer:
+	python3 verify/logs_stage4.py

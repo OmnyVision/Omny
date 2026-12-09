@@ -43,3 +43,17 @@ gateway:
   enabled: false
 webservice:
   enabled: false
+
+logs:
+  enabled: false
+  image: ""
+  postgresImage: postgres:16-alpine
+  storage: 10Gi
+  replicas: 1
+  directReads: false
+  retentionDays: 3
+  credentialsSecret: ""
+  tlsSecret: ""
+  serverTLSSecret: ""
+  serverConfigSecret: ""
+  adapterFingerprint: ""

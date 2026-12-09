@@ -1,0 +1,153 @@
+{{- if .Values.logs.enabled }}
+{{- $name := printf "%s-logs" (include "omny.fullname" .) }}
+{{- $db := printf "%s-db" $name }}
+{{- $secret := required "set logs.credentialsSecret" .Values.logs.credentialsSecret }}
+{{- $image := required "set logs.image" .Values.logs.image }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ $db }}-init}
+data:
+  01_roles.sh: |
+{{ .Files.Get "files/01_roles.sh" | indent 4 }}
+  writer.sql: |
+{{ .Files.Get "files/logs-writer-role.sql" | indent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $db }}
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: {{ .Values.logs.storage | quote }}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $db }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: {{ $db }}}}
+  template:
+    metadata: {labels: {app: {{ $db }}}}
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.logs.postgresImage | quote }}
+          env:
+            - {name: POSTGRES_DB, value: omny_logs}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            {{- range $env, $key := dict "POSTGRES_PASSWORD" "admin" "LOGS_READER_PASSWORD" "reader" "LOGS_MIGRATOR_PASSWORD" "migrator" }}
+            - name: {{ $env }}
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: {{ $key }}}}
+            {{- end }}
+          readinessProbe:
+            exec: {command: [pg_isready, "-h", "127.0.0.1", "-U", postgres, "-d", omny_logs]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: roles, mountPath: /docker-entrypoint-initdb.d}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $db }}}
+        - name: roles
+          configMap:
+            name: {{ $db }}-init
+            items: [{key: 01_roles.sh, path: 01_roles.sh}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $db }}}
+spec:
+  selector: {app: {{ $db }}}
+  ports: [{name: postgres, port: 5432}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: {{ $name }}-schema-{{ .Release.Revision }}}
+spec:
+  backoffLimit: 8
+  template:
+    metadata: {labels: {app: {{ $name }}-schema}}
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: migrate
+          image: {{ $image | quote }}
+          args: [migrate]
+          env:
+            - {name: LOGS_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_migrator sslmode=disable"}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: migrator}}
+      containers:
+        - name: grants
+          image: {{ .Values.logs.postgresImage | quote }}
+          command: [psql, "-X", "-v", "ON_ERROR_STOP=1", "-f", /sql/writer.sql]
+          env:
+            - {name: PGHOST, value: {{ $db }}}
+            - {name: PGUSER, value: postgres}
+            - {name: PGDATABASE, value: omny_logs}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: admin}}
+            - name: LOGS_WRITER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: writer}}
+          volumeMounts: [{name: sql, mountPath: /sql}]
+      volumes:
+        - name: sql
+          configMap: {name: {{ $db }}-init}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $name }}}
+spec:
+  replicas: {{ .Values.logs.replicas }}
+  selector: {matchLabels: {app: {{ $name }}}}
+  template:
+    metadata: {labels: {app: {{ $name }}}}
+    spec:
+      containers:
+        - name: logs
+          image: {{ $image | quote }}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080}}
+          env:
+            - {name: LOGS_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_reader sslmode=disable"}
+            - {name: LOGS_WRITER_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_writer sslmode=disable"}
+            - {name: LOGS_CONTROL_ADDR, value: "{{ include "omny.fullname" . }}-server:9090"}
+            - {name: LOGS_ADAPTER_FINGERPRINT, value: {{ required "set logs.adapterFingerprint" .Values.logs.adapterFingerprint | quote }}}
+            - {name: LOGS_RETENTION_DAYS, value: {{ .Values.logs.retentionDays | quote }}}
+            - {name: LOGS_TLS_CA, value: /tls/ca.crt}
+            - {name: LOGS_TLS_CERT, value: /tls/tls.crt}
+            - {name: LOGS_TLS_KEY, value: /tls/tls.key}
+            - name: JWT_SECRET
+              valueFrom: {secretKeyRef: {name: {{ include "omny.fullname" . }}-secret, key: jwt-secret}}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: reader}}
+            - name: LOGS_WRITER_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $secret }}, key: writer}}
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+      volumes:
+        - name: tls
+          secret: {secretName: {{ required "set logs.tlsSecret" .Values.logs.tlsSecret | quote }}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $name }}}
+spec:
+  selector: {app: {{ $name }}}
+  ports:
+    - {name: http, port: 8080}
+    - {name: grpc, port: 9090}
+    - {name: trapper, port: 10051}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $db }}}
+spec:
+  podSelector: {matchLabels: {app: {{ $db }}}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: {{ $name }}}}
+        - podSelector: {matchLabels: {app: {{ $name }}-schema}}
+        - podSelector: {matchLabels: {app: {{ $name }}-transfer}}
+      ports: [{protocol: TCP, port: 5432}]
+{{- end }}

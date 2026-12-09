@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"omny.dev/pkg/protocol"
+	proxy "omny.dev/proto/proxy/v1"
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/history"
 	"omny.dev/server/internal/model"
@@ -199,6 +200,7 @@ func (t *Trapper) handleData(conn net.Conn, reply protocol.Reply, line []byte, k
 		return
 	}
 	samples := make([]store.Sample, 0, len(req.Data))
+	wire := make(map[*model.LogEntry]history.WireLog)
 	for _, raw := range req.Data {
 		if len(raw) == 0 || raw[0] != '{' {
 			reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid record"})
@@ -210,7 +212,9 @@ func (t *Trapper) handleData(conn net.Conn, reply protocol.Reply, line []byte, k
 				reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid log"})
 				return
 			}
-			samples = append(samples, history.VMLog(t.cache, req.Host, d))
+			s := history.VMLog(t.cache, req.Host, d)
+			wire[s.Log] = history.WireLog{Source: history.LogSource{Host: req.Host}, Entry: &proxy.ProxyLog{SampleId: d.SampleID, Clock: d.Clock, Ns: d.NS, Source: d.Source, Severity: d.Severity, Message: d.Message}}
+			samples = append(samples, s)
 		} else {
 			var d protocol.AgentData
 			if err := json.Unmarshal(raw, &d); err != nil {
@@ -241,7 +245,11 @@ func (t *Trapper) handleData(conn net.Conn, reply protocol.Reply, line []byte, k
 	for i := range samples {
 		history.Authorize(&samples[i], allowed)
 	}
-	ack, err := t.writer.Write(context.Background(), req.BatchID, samples)
+	var fingerprint string
+	if tlsState != nil {
+		fingerprint = protocol.VerifiedFingerprint(*tlsState)
+	}
+	ack, err := t.writer.WriteRouted(context.Background(), req.BatchID, samples, wire, fingerprint, false)
 	if err != nil {
 		reply.JSON(protocol.InfoResponse{Response: "failed", Info: err.Error()})
 		return
