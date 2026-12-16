@@ -17,6 +17,15 @@ import (
 // Use an isolated schema in a test database with TimescaleDB already installed.
 func trendTestStore(t *testing.T) *Postgres {
 	t.Helper()
+	p := emptyTrendTestStore(t)
+	if err := p.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func emptyTrendTestStore(t *testing.T) *Postgres {
+	t.Helper()
 	dsn := os.Getenv("OMNY_TREND_TEST_DSN")
 	if dsn == "" {
 		t.Skip("set OMNY_TREND_TEST_DSN to a test TimescaleDB")
@@ -51,9 +60,6 @@ func trendTestStore(t *testing.T) *Postgres {
 	}
 	p := &Postgres{pool: pool}
 	t.Cleanup(p.Close)
-	if err = p.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	return p
 }
 
