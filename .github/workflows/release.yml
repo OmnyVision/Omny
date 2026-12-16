@@ -1,0 +1,225 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
+          if [[ ! "$tag" =~ $pattern ]]; then
+            echo "::error::Use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-beta.N (alpha/rc also supported)."
+            exit 1
+          fi
+          # Refuse tags pointing to commits outside main's history.
+          git merge-base --is-ancestor HEAD origin/main
+          version="${tag#v}"
+          prerelease=false
+          [[ "$version" != *-* ]] || prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: Release checks
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: Package ${{ matrix.image }}
+    needs: [validate, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: OmnyAgent
+            image: omny-agent
+            context: .
+          - module: OmnyGateway
+            image: omny-gateway
+            context: .
+          - module: OmnyLogs
+            image: omny-logs
+            context: .
+          - module: OmnyMigrate
+            image: omny-migrate
+            context: .
+          - module: OmnyProxy
+            image: omny-proxy
+            context: .
+          - module: OmnyServer
+            image: omny-server
+            context: .
+          - module: OmnyWebservice
+            image: omny-webservice
+            context: .
+          - module: OmnyFrontend
+            image: omny-frontend
+            context: OmnyFrontend
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      MODULE: ${{ matrix.module }}
+      IMAGE: ${{ matrix.image }}
+      CONTEXT: ${{ matrix.context }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Embed the tag version in the agent
+        if: matrix.module == 'OmnyAgent'
+        run: |
+          # Modify only the checkout on this runner, not the repository.
+          grep -F -- '-linkmode external' OmnyAgent/Dockerfile
+          sed -i "s|-linkmode external|-X omny.dev/agent/internal/version.Version=$VERSION -linkmode external|" OmnyAgent/Dockerfile
+      - name: Build Linux amd64 image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f "$MODULE/Dockerfile" -t "$IMAGE:$VERSION" "$CONTEXT"
+      - name: Export image
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          docker save "$IMAGE:$VERSION" | gzip -n > "dist/$IMAGE-$VERSION-linux-amd64.tar.gz"
+      - name: Export native agent
+        if: matrix.module == 'OmnyAgent'
+        run: |
+          id=$(docker create "$IMAGE:$VERSION")
+          trap 'docker rm "$id" >/dev/null' EXIT
+          docker cp "$id:/omny-agent" "dist/omny-agent-$VERSION-linux-amd64"
+          chmod +x "dist/omny-agent-$VERSION-linux-amd64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.image }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Package Compose and Helm
+    needs: [validate, ci]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Stage deployment files with matching image tags
+        run: |
+          mkdir -p stage dist
+          git archive HEAD OmnyDeploy/.env.example \
+            OmnyDeploy/docker-compose.prod.yml \
+            OmnyDeploy/docker-compose.prod-logs.yml \
+            OmnyDeploy/docker-compose.logs.yml \
+            OmnyDeploy/docker-compose.logs-ingest.yml \
+            OmnyDeploy/logs-writer-role.sql \
+            OmnyDeploy/config OmnyDeploy/init OmnyDeploy/init-logs \
+            OmnyDeploy/helm/omny | tar -xf - -C stage
+
+          files=(stage/OmnyDeploy/docker-compose.prod.yml
+                 stage/OmnyDeploy/docker-compose.prod-logs.yml
+                 stage/OmnyDeploy/helm/omny/values.yaml)
+          sed -Ei "s/(omny-(server|frontend|webservice|gateway|proxy|agent|logs|migrate)):[0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)?/\1:$VERSION/g" "${files[@]}"
+
+          sed -Ei "s/^version: .*/version: $VERSION/; s/^appVersion: .*/appVersion: \"$VERSION\"/" \
+            stage/OmnyDeploy/helm/omny/Chart.yaml
+
+          # Required variables for the optional logs overlay.
+          cat >> stage/OmnyDeploy/.env.example <<VARS
+
+          # Optional OmnyLogs overlay (TLS and credentials must be configured separately)
+          OMNY_LOGS_IMAGE=omny-logs:$VERSION
+          OMNY_SERVER_IMAGE=omny-server:$VERSION
+          OMNY_FRONTEND_IMAGE=omny-frontend:$VERSION
+          OMNY_AGENT_IMAGE=omny-agent:$VERSION
+          OMNY_PROXY_IMAGE=omny-proxy:$VERSION
+          VARS
+
+          docker compose --env-file stage/OmnyDeploy/.env.example \
+            -f stage/OmnyDeploy/docker-compose.prod.yml config -q
+          helm lint stage/OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
+          helm package stage/OmnyDeploy/helm/omny \
+            --version "$VERSION" --app-version "$VERSION" --destination dist
+          tar -czf "dist/omny-deploy-$VERSION.tar.gz" -C stage OmnyDeploy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-deployment
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [validate, images, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Verify assets and generate checksums
+        working-directory: dist
+        run: |
+          # 8 image archives + agent binary + Compose archive + Helm chart.
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 11
+          sha256sum -- * > SHA256SUMS.txt
+      - name: Publish all files together
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          if draft=$(gh release view "$TAG" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$draft" != true ]]; then
+              echo "::error::A published release already exists. Use a new version."
+              exit 1
+            fi
+          else
+            flags=()
+            if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" --repo "$repo" --verify-tag --draft \
+              --title "Omny $TAG" --generate-notes "${flags[@]}"
+          fi
+          gh release upload "$TAG" dist/* --repo "$repo" --clobber
+          gh release edit "$TAG" --repo "$repo" --draft=false --verify-tag

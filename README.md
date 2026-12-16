@@ -1,4 +1,26 @@
-# Omny
+<p align="center">
+  <img src=".github/assets/omny.webp" width="128" height="128" alt="Логотип Omny">
+</p>
+
+<h1 align="center">Omny</h1>
+
+<p align="center">
+  <a href="https://github.com/OmnyVision/Omny/actions/workflows/ci.yml"><img src="https://github.com/OmnyVision/Omny/actions/workflows/ci.yml/badge.svg?branch=main" alt="Статус CI в main"></a>
+</p>
+
+<p align="center">
+  <a href="https://go.dev/"><img alt="Go" src="https://img.shields.io/badge/Go-007D9C?style=plastic&amp;logo=go&amp;logoColor=00ADD8&amp;labelColor=white"></a>
+  <a href="https://react.dev/"><img alt="React" src="https://img.shields.io/badge/React-087EA4?style=plastic&amp;logo=react&amp;logoColor=087EA4&amp;labelColor=white"></a>
+  <a href="https://www.typescriptlang.org/"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=plastic&amp;logo=typescript&amp;logoColor=3178C6&amp;labelColor=white"></a>
+  <a href="https://vite.dev/"><img alt="Vite" src="https://img.shields.io/badge/Vite-6741C7?style=plastic&amp;logo=vite&amp;logoColor=646CFF&amp;labelColor=white"></a>
+  <a href="https://tailwindcss.com/"><img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind%20CSS-0E7490?style=plastic&amp;logo=tailwindcss&amp;logoColor=06B6D4&amp;labelColor=white"></a>
+  <br>
+  <a href="https://www.postgresql.org/"><img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-336791?style=plastic&amp;logo=postgresql&amp;logoColor=336791&amp;labelColor=white"></a>
+  <a href="https://github.com/timescale/timescaledb"><img alt="TimescaleDB" src="https://img.shields.io/badge/TimescaleDB-24283B?style=plastic&amp;logo=timescale&amp;logoColor=E68B00&amp;labelColor=white"></a>
+  <a href="https://www.docker.com/"><img alt="Docker" src="https://img.shields.io/badge/Docker-1565C0?style=plastic&amp;logo=docker&amp;logoColor=2496ED&amp;labelColor=white"></a>
+  <a href="https://kubernetes.io/"><img alt="Kubernetes" src="https://img.shields.io/badge/Kubernetes-326CE5?style=plastic&amp;logo=kubernetes&amp;logoColor=326CE5&amp;labelColor=white"></a>
+  <a href="https://helm.sh/"><img alt="Helm" src="https://img.shields.io/badge/Helm-0F1689?style=plastic&amp;logo=helm&amp;logoColor=0F1689&amp;labelColor=white"></a>
+</p>
 
 Omny — платформа мониторинга инфраструктуры. Она собирает метрики и журналы с хостов, хранит историю измерений и показывает в веб-интерфейсе, где и когда возникла проблема. Правила мониторинга можно задавать в шаблонах и применять к группам однотипных хостов.
 
@@ -32,6 +54,7 @@ docker compose ps
 | --- | --- |
 | [OmnyServer](OmnyServer/README.md) | Планирование проверок, хранение метрик, триггеры, события и REST API |
 | [OmnyAgent](OmnyAgent/README.md) | Сбор метрик и журналов на хостах, активные и пассивные проверки |
+| [OmnyLogs](OmnyLogs/README.md) | Приём файловых журналов от агентов и прокси, хранение в отдельной PostgreSQL и чтение через API |
 | [OmnyProxy](OmnyProxy/README.md) | Сбор данных на удалённых площадках и передача результатов серверу |
 | [OmnyGateway](OmnyGateway/README.md) | Чтение JMX через Jolokia и приём SNMP traps |
 | [OmnyFrontend](OmnyFrontend/README.md) | Веб-интерфейс на React и TypeScript |
@@ -40,4 +63,3 @@ docker compose ps
 | [OmnyPkg](OmnyPkg/README.md) и [OmnyProto](OmnyProto/README.md) | Общие Go-пакеты и gRPC-контракты сервисов |
 | [OmnyDeploy](OmnyDeploy/README.md) | Docker Compose, Helm-чарт, конфигурации и скрипты настройки мониторинга |
 | [OmnyDocs](OmnyDocs/README.md) | Архитектура, справочник API и руководства по компонентам |
-| [OmnyVision](OmnyVision/README.md) | Исходники сайта проекта и русскоязычной документации |
