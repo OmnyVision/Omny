@@ -20,6 +20,7 @@ type Store struct {
 	mu           sync.Mutex // serialize transactions on the dedicated SQLite connection
 	conn         *sql.Conn
 	limit        int64
+	paused       map[string]error // last temporary admission failure per source
 	lost         atomic.Uint64
 	firstLoss    atomic.Int64
 	sourceErrors atomic.Uint64
@@ -56,7 +57,37 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{conn: conn, limit: limit}, nil
+	if err := initQueueUsage(ctx, conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &Store{conn: conn, limit: limit, paused: make(map[string]error)}, nil
+}
+
+// Reconcile from the actual payloads, including databases last used by an older agent.
+func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Obtain SQLite's write lock before reading either aggregate.
+	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO usage VALUES ('queue_logs',0)"); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `WITH sizes AS MATERIALIZED (
+		SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) AS total,
+		       coalesce(sum(length(CAST(payload AS BLOB))) FILTER (WHERE kind='log data'),0) AS logs FROM queue
+	) UPDATE usage SET bytes=CASE bucket WHEN 'queue' THEN (SELECT total FROM sizes)
+		ELSE (SELECT logs FROM sizes) END WHERE bucket IN ('queue','queue_logs')`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) logLimit() int64 {
+	return s.limit - (1 + (s.limit-1)/4)
 }
 
 func (s *Store) Close() error { return s.conn.Close() }
@@ -84,7 +115,11 @@ func (s *Store) StartSource(ctx context.Context, p Position) error {
 // ErrRecordTooLarge marks a record that cannot fit even in an empty queue.
 var ErrRecordTooLarge = errors.New("record_too_large")
 
-var errQuota = errors.New("quota exceeded")
+var (
+	ErrLogQuota   = errors.New("log_quota")
+	ErrQueueQuota = errors.New("queue_quota")
+	errQuota      = errors.New("rejected quota exceeded")
+)
 
 // Bind pins all records, schedules and cursors in this database to one recipient.
 // The first write obtains SQLite's write lock before inspecting legacy state.
@@ -127,14 +162,18 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	return tx.Commit()
 }
 
-func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64) error {
+func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64, full error) error {
 	r, err := tx.ExecContext(ctx, "UPDATE usage SET bytes=bytes+? WHERE bucket=? AND bytes<=?", size, bucket, limit-size)
 	if err != nil {
 		return err
 	}
 	n, err := r.RowsAffected()
 	if err == nil && n != 1 {
-		return fmt.Errorf("%s: %w", bucket, errQuota)
+		var bytes int64
+		if err := tx.QueryRowContext(ctx, "SELECT bytes FROM usage WHERE bucket=?", bucket).Scan(&bytes); err != nil {
+			return fmt.Errorf("read usage bucket %s: %w", bucket, err)
+		}
+		return full
 	}
 	return err
 }
@@ -146,7 +185,8 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	if id == "" || !json.Valid(payload) {
 		return errors.New("invalid outbox entry")
 	}
-	if int64(len(payload)) > s.limit {
+	size := int64(len(payload))
+	if size > s.limit || (kind == "log data" && size > s.logLimit()) {
 		return ErrRecordTooLarge
 	}
 	tx, err := s.conn.BeginTx(ctx, nil)
@@ -154,8 +194,13 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 		return err
 	}
 	defer tx.Rollback()
-	if err := reserve(ctx, tx, "queue", int64(len(payload)), s.limit); err != nil {
+	if err := reserve(ctx, tx, "queue", size, s.limit, ErrQueueQuota); err != nil {
 		return err
+	}
+	if kind == "log data" {
+		if err := reserve(ctx, tx, "queue_logs", size, s.logLimit(), ErrLogQuota); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO queue(id,kind,payload) VALUES(?,?,?)", id, kind, []byte(payload)); err != nil {
 		return err
@@ -191,7 +236,7 @@ func (s *Store) Reject(ctx context.Context, kind, id string, payload json.RawMes
 		return err
 	}
 	defer tx.Rollback()
-	if err := reserve(ctx, tx, "rejected", int64(len(payload))+int64(len(reason)), s.limit); err != nil {
+	if err := reserve(ctx, tx, "rejected", int64(len(payload))+int64(len(reason)), s.limit, errQuota); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO rejected(id,kind,payload,reason) VALUES(?,?,?,?)", id, kind, []byte(payload), reason); err != nil {
@@ -267,11 +312,12 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 			return errors.New("unknown result status")
 		}
 		var size int64
-		if err := tx.QueryRowContext(ctx, "SELECT length(payload) FROM queue WHERE id=?", r.SampleID).Scan(&size); err != nil {
+		var kind string
+		if err := tx.QueryRowContext(ctx, "SELECT kind,length(CAST(payload AS BLOB)) FROM queue WHERE id=?", r.SampleID).Scan(&kind, &size); err != nil {
 			return err
 		}
 		if r.Status == "rejected" {
-			err := reserve(ctx, tx, "rejected", size+int64(len(r.Reason)), s.limit)
+			err := reserve(ctx, tx, "rejected", size+int64(len(r.Reason)), s.limit, errQuota)
 			switch {
 			case err == nil:
 				_, err = tx.ExecContext(ctx, "INSERT INTO rejected SELECT id,kind,payload,? FROM queue WHERE id=?", r.Reason, r.SampleID)
@@ -299,8 +345,21 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 		if _, err := tx.ExecContext(ctx, "DELETE FROM queue WHERE id=?", r.SampleID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE usage SET bytes=bytes-? WHERE bucket='queue'", size); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE usage SET bytes=bytes-?
+			WHERE bucket='queue' OR (bucket='queue_logs' AND ?='log data')`, size, kind)
+		if err != nil {
 			return err
+		}
+		expected := int64(1)
+		if kind == "log data" {
+			expected = 2
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != expected {
+			return errors.New("missing outbox usage bucket")
 		}
 	}
 	return tx.Commit()
@@ -368,7 +427,27 @@ func (s *Store) Advance(ctx context.Context, from, to Position, reason string) e
 func (s *Store) MetricLost()  { s.lost.Add(1); s.firstLoss.CompareAndSwap(0, time.Now().Unix()) }
 func (s *Store) SourceError() { s.sourceErrors.Add(1) }
 
+// SetLogPause tracks only sources currently blocked on admission, without exposing file paths.
+func (s *Store) SetLogPause(source string, reason error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if reason == nil {
+		delete(s.paused, source)
+	} else {
+		s.paused[source] = reason
+	}
+}
+
 type Status struct {
+	QueueLimit       int64            `json:"queue_limit_bytes"`
+	MetricReserve    int64            `json:"metric_reserve_bytes"`
+	LogLimit         int64            `json:"log_limit_bytes"`
+	LogBytes         int64            `json:"pending_log_bytes"`
+	MetricBytes      int64            `json:"pending_metric_bytes"`
+	PausedSources    int              `json:"paused_log_sources"`
+	PauseReason      string           `json:"log_pause_reason"`
+	OverQueueLimit   bool             `json:"over_queue_limit"`
+	OverLogLimit     bool             `json:"over_log_limit"`
 	Bytes            int64            `json:"pending_bytes"`
 	RejectedOverflow int64            `json:"rejected_overflow"`
 	RejectedBytes    int64            `json:"rejected_bytes"`
@@ -386,10 +465,22 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{Lost: s.lost.Load(), FirstLoss: s.firstLoss.Load(), SourceErrors: s.sourceErrors.Load(), Rejected: map[string]int64{}}
-	err := s.conn.QueryRowContext(ctx, `SELECT (SELECT bytes FROM usage WHERE bucket='queue'),(SELECT bytes FROM usage WHERE bucket='rejected'),COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock')) FROM queue ORDER BY seq LIMIT 1),0),(SELECT COUNT(*) FROM queue WHERE kind='log data'),COALESCE((SELECT value FROM state WHERE key='last_success'),0),(SELECT COUNT(*) FROM skips),COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0)`).Scan(&st.Bytes, &st.RejectedBytes, &st.Oldest, &st.Logs, &st.LastSuccess, &st.Skips, &st.RejectedOverflow)
+	st.QueueLimit, st.LogLimit = s.limit, s.logLimit()
+	st.MetricReserve = st.QueueLimit - st.LogLimit
+	st.PausedSources = len(s.paused)
+	for _, reason := range s.paused {
+		st.PauseReason = reason.Error()
+		if reason == ErrQueueQuota {
+			break // Total quota takes precedence if different sources hit both limits.
+		}
+	}
+	err := s.conn.QueryRowContext(ctx, `SELECT (SELECT bytes FROM usage WHERE bucket='queue_logs'),(SELECT bytes FROM usage WHERE bucket='queue'),(SELECT bytes FROM usage WHERE bucket='rejected'),COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock')) FROM queue ORDER BY seq LIMIT 1),0),(SELECT COUNT(*) FROM queue WHERE kind='log data'),COALESCE((SELECT value FROM state WHERE key='last_success'),0),(SELECT COUNT(*) FROM skips),COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0)`).Scan(&st.LogBytes, &st.Bytes, &st.RejectedBytes, &st.Oldest, &st.Logs, &st.LastSuccess, &st.Skips, &st.RejectedOverflow)
 	if err != nil {
 		return st, err
 	}
+	st.MetricBytes = st.Bytes - st.LogBytes
+	st.OverLogLimit = st.LogBytes > st.LogLimit
+	st.OverQueueLimit = st.Bytes > st.QueueLimit
 	rows, err := s.conn.QueryContext(ctx, "SELECT reason,count(*) FROM rejected GROUP BY reason")
 	if err != nil {
 		return st, err

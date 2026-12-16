@@ -32,11 +32,7 @@ func (c *LogCollector) Run(ctx context.Context) {
 	defer tick.Stop()
 	for ctx.Err() == nil {
 		for _, s := range c.sources {
-			if err := c.read(ctx, s); err != nil {
-				s.Close()
-				c.store.SourceError()
-				c.log.Warn().Err(err).Str("path", s.Path).Msg("log collection paused")
-			}
+			c.collectSource(ctx, s)
 		}
 		select {
 		case <-ctx.Done():
@@ -45,6 +41,26 @@ func (c *LogCollector) Run(ctx context.Context) {
 		}
 	}
 }
+
+// A quota error leaves the cursor on the first unqueued line for the next tick.
+func (c *LogCollector) collectSource(ctx context.Context, s *logtail.CursorReader) {
+	err := c.read(ctx, s)
+	key := s.Name + "\x00" + s.Path
+	switch {
+	case errors.Is(err, outbox.ErrQueueQuota):
+		c.store.SetLogPause(key, outbox.ErrQueueQuota)
+	case errors.Is(err, outbox.ErrLogQuota):
+		c.store.SetLogPause(key, outbox.ErrLogQuota)
+	default:
+		c.store.SetLogPause(key, nil)
+		if err != nil && ctx.Err() == nil {
+			s.Close()
+			c.store.SourceError()
+			c.log.Warn().Err(err).Str("path", s.Path).Msg("log collection paused")
+		}
+	}
+}
+
 func (c *LogCollector) Close() {
 	for _, s := range c.sources {
 		s.Close()

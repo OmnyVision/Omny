@@ -104,7 +104,7 @@ func TestSQLiteQuotaAndPartialAck(t *testing.T) {
 	if err := s.StartSource(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	payload := json.RawMessage(strconv.Quote(strings.Repeat("x", 510)))
+	payload := json.RawMessage(strconv.Quote(strings.Repeat("x", 382)))
 	for i, id := range []string{"a", "b"} {
 		end := int64(i + 1)
 		if err := s.Append(ctx, "log data", id, payload, &p, end); err != nil {
@@ -112,8 +112,8 @@ func TestSQLiteQuotaAndPartialAck(t *testing.T) {
 		}
 		p.Offset = end
 	}
-	if err := s.Append(ctx, "log data", "c", payload, &p, 3); err == nil {
-		t.Fatal("exceeded queue limit")
+	if err := s.Append(ctx, "log data", "c", payload, &p, 3); !errors.Is(err, ErrQueueQuota) {
+		t.Fatalf("want temporary total quota error, got %v", err)
 	}
 	if got, err := s.Position(ctx, p.Source); err != nil || got != p {
 		t.Fatal(got, err)

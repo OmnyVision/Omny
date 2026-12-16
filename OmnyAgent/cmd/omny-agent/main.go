@@ -95,18 +95,7 @@ func main() {
 		if err != nil {
 			log.Fatal().Err(err).Msg("initialize scheduler")
 		}
-		mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-			st, err := store.Status(r.Context())
-			if err != nil {
-				http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(struct {
-				outbox.Status
-				Delivery string `json:"delivery"`
-			}{st, sched.DeliveryState()})
-		})
+		mux.HandleFunc("/status", statusHandler(store, sched))
 		workers.Go(func() { sched.Run(ctx) })
 		if cfg.Logs.Enabled {
 			lc := agent.NewLogCollector(cfg, log, store)
@@ -141,4 +130,19 @@ func main() {
 	default:
 	}
 	log.Info().Msg("shutting down")
+}
+
+func statusHandler(store *outbox.Store, sched *agent.Scheduler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st, err := store.Status(r.Context())
+		if err != nil {
+			http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			outbox.Status
+			Delivery string `json:"delivery"`
+		}{st, sched.DeliveryState()})
+	}
 }
