@@ -1,0 +1,68 @@
+name: Publish public binaries
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/public-release.yml
+      - .github/scripts/public_release.py
+      - .github/scripts/test_public_release.py
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release to publish, for example v0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Test release filtering, retries and integrity checks
+        run: python3 .github/scripts/test_public_release.py -v
+      - name: Verify the current private release without publishing
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/public_release.py --check
+
+  publish:
+    concurrency:
+      group: omny-public-releases
+      cancel-in-progress: false
+    if: >-
+      github.repository == 'OmnyVision/Omny' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        startsWith(github.event.workflow_run.head_branch, 'v') &&
+        !contains(github.event.workflow_run.head_branch, '-')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Run the publisher from main, never code from a downloaded release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify the stable release and publish only approved files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OMNY_RELEASES_TOKEN: ${{ secrets.OMNY_RELEASES_TOKEN }}
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 .github/scripts/public_release.py "$TAG"
