@@ -11,7 +11,7 @@ QueueBytes: 268435456
 
 # Логи ВМ (опционально)
 Logs:
-  Enabled: true
+  Enabled: false  # Включите после настройки приёмника и подтверждений для хоста.
   Sources:
     - Name: "auth"
       Path: "/var/log/auth.log"

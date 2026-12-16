@@ -395,15 +395,15 @@ func TestLogLargerThanQueueDoesNotBlockNextLine(t *testing.T) {
 	if err = collector.read(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, []byte(strings.Repeat("x", 490)+"\nshort\n"), 0600); err != nil {
+	if err = os.WriteFile(path, []byte(strings.Repeat("x", 490)+"\n"+strings.Repeat("y", 300)+"\nshort\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Occupy space temporarily. The short line must be retried, while the oversized line is skipped once.
 	if err = s.Append(ctx, "agent data", "filler", []byte(`"`+strings.Repeat("x", 440)+`"`), nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err = collector.read(ctx, reader); err == nil {
-		t.Fatal("expected backpressure")
+	if err = collector.read(ctx, reader); !errors.Is(err, outbox.ErrQueueQuota) {
+		t.Fatalf("expected queue quota, got %v", err)
 	}
 	filler, err := s.Pending(ctx, "agent data", 512)
 	if err != nil {
@@ -424,8 +424,8 @@ func TestLogLargerThanQueueDoesNotBlockNextLine(t *testing.T) {
 	if err = json.Unmarshal(rows[0].Payload, &msg); err != nil || msg.Message != "short" {
 		t.Fatal(msg, err)
 	}
-	var reason string
-	if err = db.QueryRow("SELECT reason FROM skips").Scan(&reason); err != nil || reason != "record_too_large" {
-		t.Fatal(reason, err)
+	var skipped int
+	if err = db.QueryRow("SELECT count(*) FROM skips WHERE reason='record_too_large'").Scan(&skipped); err != nil || skipped != 2 {
+		t.Fatal(skipped, err)
 	}
 }
