@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -68,11 +69,33 @@ func (c *LogCollector) Close() {
 }
 
 func (c *LogCollector) read(ctx context.Context, s *logtail.CursorReader) error {
+	return c.readAt(ctx, s, time.Now)
+}
+
+func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, clock func() time.Time) error {
+	// ReadNew stops on a refused line. Only its first callback can be a retry.
+	first := true
 	return s.ReadNew(ctx, func(pos outbox.Position, end int64, msg string) error {
-		now := time.Now()
+		now := clock()
+		deferred := false
+		if first {
+			first = false
+			observed, err := c.store.DeferredLogTime(ctx, pos)
+			switch {
+			case err == nil:
+				now, deferred = observed, true
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+		}
 		id := sampleID()
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
 		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
+		if !deferred && (errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota)) {
+			if saveErr := c.store.RememberLogTime(ctx, pos, now); saveErr != nil {
+				return saveErr
+			}
+		}
 		if errors.Is(err, outbox.ErrRecordTooLarge) {
 			next := pos
 			next.Offset = end

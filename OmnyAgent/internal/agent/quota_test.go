@@ -5,11 +5,13 @@ package agent
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"omny.dev/agent/internal/logtail"
@@ -147,5 +149,91 @@ func checkQuotaResume(t *testing.T, restart bool) {
 	c.collectSource(ctx, logtail.NewCursorReader("vm", filepath.Join(dir, "missing"), "missing", s, sampleID))
 	if status().SourceErrors != 1 {
 		t.Fatal("missing source was not reported")
+	}
+}
+
+func TestQuotaRetryKeepsOriginalTimestamp(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "app.log")
+			if err := os.WriteFile(path, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := reviewConfigCase1()
+			cfg.Logs.Sources[0].Path = path
+			var q *outbox.Store
+			var c *LogCollector
+			var db *sql.DB
+			open := func() {
+				t.Helper()
+				var err error
+				db, err = sql.Open("sqlite3", filepath.Join(dir, "agent.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				q, err = outbox.Open(ctx, db, 4096)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c = NewLogCollector(cfg, zerolog.Nop(), q)
+			}
+			closeQueue := func() { c.Close(); q.Close(); db.Close() }
+			open()
+			defer closeQueue()
+			first := time.Unix(1_700_000_000, 99_999_999)
+			now := first
+			read := func() error { return c.readAt(ctx, c.sources[0], func() time.Time { return now }) }
+			if err := read(); err != nil {
+				t.Fatal(err)
+			}
+			message := strings.Repeat("x", 2929)
+			data := "short\n" + message + "\n"
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := read(); !errors.Is(err, outbox.ErrLogQuota) {
+				t.Fatalf("expected quota pause, got %v", err)
+			}
+			if restart {
+				closeQueue()
+				open()
+			}
+			rows, err := q.Pending(ctx, "log data", 4096)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			ack := protocol.InfoResponse{Response: "success", BatchID: "batch", Results: []protocol.SampleResult{{SampleID: rows[0].ID, Status: "stored"}}}
+			if err := q.Apply(ctx, "batch", rows, ack); err != nil {
+				t.Fatal(err)
+			}
+			now = time.Unix(first.Unix(), 100_000_000)
+			if err := read(); err != nil {
+				t.Fatal(err)
+			}
+			if err := read(); err != nil {
+				t.Fatal(err)
+			}
+			st, err := q.Status(ctx)
+			if err != nil || st.Logs != 1 || st.Skips != 0 || st.LogBytes != 3072 {
+				t.Fatalf("after retry: %+v, %v", st, err)
+			}
+			rows, err = q.Pending(ctx, "log data", 4096)
+			if err != nil || len(rows) != 1 {
+				t.Fatal(rows, err)
+			}
+			var entry protocol.LogEntry
+			if err := json.Unmarshal(rows[0].Payload, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Clock != first.Unix() || entry.NS != int64(first.Nanosecond()) || entry.Message != message {
+				t.Fatalf("got timestamp %d.%09d, message length %d", entry.Clock, entry.NS, len(entry.Message))
+			}
+			pos, err := q.Position(ctx, "vm\x00app\x00"+path)
+			if err != nil || pos.Offset != int64(len(data)) {
+				t.Fatal(pos, err)
+			}
+		})
 	}
 }

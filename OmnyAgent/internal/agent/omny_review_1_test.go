@@ -3,13 +3,17 @@
 package agent
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"omny.dev/agent/internal/config"
@@ -94,5 +98,90 @@ func TestReviewLogsLeaveRoomForMetrics(t *testing.T) {
 	after, err := q.Status(ctx)
 	if err != nil || after.MetricBytes != 0 || after.Bytes != st.Bytes-int64(len(rows[0].Payload)) || after.Logs != st.Logs || after.Lost != 0 || after.LastSuccess == 0 {
 		t.Fatal(after, err)
+	}
+}
+
+// Exercise the capability gate in Run with a full log allocation and a live metric recipient.
+func TestQuotaSchedulerRunDeliversMetricsWhenLogsOffline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	q, err := outbox.Open(ctx, db, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	payload := []byte(`"` + strings.Repeat("x", 3070) + `"`)
+	if err := q.Append(ctx, "log data", "log", payload, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	s := testScheduler(t, plugin.NewRegistry(plugin.NewAgentPlugin()), reviewConfigCase1(), zerolog.Nop(), q)
+	schedule := protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true, SupportsLogResults: false,
+		Data: []protocol.ActiveCheckItem{{Key: "agent.ping", Delay: "60"}}}
+	// Start all workers with the cached capabilities; refresh returns the same schedule.
+	if err := s.applyChecks(ctx, schedule, true); err != nil {
+		t.Fatal(err)
+	}
+	pingSent := make(chan struct{}, 1)
+	var logCalls atomic.Int32
+	s.exchange = func(req, reply any) error {
+		switch d := req.(type) {
+		case protocol.ActiveChecksRequest:
+			*reply.(*protocol.ActiveChecksResponse) = schedule
+		case delivery:
+			if d.Request == "log data" {
+				logCalls.Add(1)
+				return errors.New("log delivery offline")
+			}
+			var ping protocol.AgentData
+			if d.Request != "agent data" || len(d.Data) != 1 || json.Unmarshal(d.Data[0], &ping) != nil || ping.Key != "agent.ping" || ping.Value != "1" || ping.SampleID == "" {
+				t.Errorf("unexpected delivery: %+v", d)
+				return errors.New("invalid metric")
+			}
+			*reply.(*protocol.InfoResponse) = protocol.InfoResponse{Response: "success", BatchID: d.Batch, Results: []protocol.SampleResult{{SampleID: ping.SampleID, Status: "stored"}}}
+			select {
+			case pingSent <- struct{}{}:
+			default:
+			}
+		default:
+			return fmt.Errorf("unexpected request %T", req)
+		}
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-pingSent:
+	case <-ctx.Done():
+		t.Fatal("scheduler did not deliver agent.ping")
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		st, err := q.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.LastSuccess != 0 {
+			if st.MetricBytes != 0 || st.LogBytes != 3072 || st.Logs != 1 || st.Lost != 0 {
+				t.Fatal(st)
+			}
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("metric ACK was not committed")
+		}
+	}
+	cancel()
+	<-done
+	if n := logCalls.Load(); n != 0 {
+		t.Fatalf("sent %d log requests with log ACKs disabled", n)
 	}
 }

@@ -206,7 +206,7 @@ func TestQuotaLegacyRestart(t *testing.T) {
 			// Old binaries stored only the total, including payloads exceeding the new log limit.
 			_, err = old.conn.ExecContext(ctx, `DELETE FROM usage WHERE bucket='queue_logs';
 				INSERT INTO queue VALUES(17,'old','log data',?), (18,'metric','agent data','0');
-				UPDATE usage SET bytes=100 WHERE bucket='queue';
+				UPDATE usage SET bytes=7 WHERE bucket='queue';
 				INSERT INTO log_ranges VALUES('old','app','gen',3,55);
 				INSERT INTO cursor VALUES('app','gen',55);
 				INSERT INTO attempts VALUES('metric',3,9223372036854775807);
@@ -226,7 +226,7 @@ func TestQuotaLegacyRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 				st := checkUsage(t, s)
-				if st.LogBytes != 99 || st.MetricBytes != 1 || st.RejectedBytes != 5 || st.LastSuccess != 1729 || !st.OverLogLimit || st.OverQueueLimit != (limit < 100) {
+				if st.Bytes != 100 || st.LogBytes != 99 || st.MetricBytes != 1 || st.RejectedBytes != 5 || st.LastSuccess != 1729 || !st.OverLogLimit || st.OverQueueLimit != (limit < 100) {
 					t.Fatal(st)
 				}
 				schedule, err := s.Saved(ctx, "schedule/srv/vm")

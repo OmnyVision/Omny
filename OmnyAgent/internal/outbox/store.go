@@ -46,6 +46,11 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, payload BLOB NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS cursor (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS deferred_log_time (
+			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL,
+			clock INTEGER NOT NULL, ns INTEGER NOT NULL)`,
+		`CREATE TRIGGER IF NOT EXISTS clear_deferred_log_time AFTER UPDATE OF generation,position ON cursor
+			BEGIN DELETE FROM deferred_log_time WHERE source=OLD.source; END`,
 		`CREATE TABLE IF NOT EXISTS rejected (
 			id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload BLOB NOT NULL, reason TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS usage (
@@ -109,6 +114,30 @@ func (s *Store) StartSource(ctx context.Context, p Position) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.conn.ExecContext(ctx, "INSERT INTO cursor VALUES(?,?,?) ON CONFLICT(source) DO NOTHING", p.Source, p.Generation, p.Offset)
+	return err
+}
+
+// DeferredLogTime returns the original observation time of a line paused on quota.
+func (s *Store) DeferredLogTime(ctx context.Context, p Position) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var sec, ns int64
+	err := s.conn.QueryRowContext(ctx, `SELECT clock, ns FROM deferred_log_time
+		WHERE source=? AND generation=? AND position=?`, p.Source, p.Generation, p.Offset).Scan(&sec, &ns)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(sec, ns), nil
+}
+
+// RememberLogTime records only the current cursor. Advancing it clears the timestamp
+// in the same transaction, including skips, truncation and rotation.
+func (s *Store) RememberLogTime(ctx context.Context, p Position, observed time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.conn.ExecContext(ctx, `INSERT INTO deferred_log_time(source,generation,position,clock,ns)
+		SELECT source,generation,position,?,? FROM cursor WHERE source=? AND generation=? AND position=?
+		ON CONFLICT(source) DO NOTHING`, observed.Unix(), observed.Nanosecond(), p.Source, p.Generation, p.Offset)
 	return err
 }
 
@@ -474,7 +503,27 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			break // Total quota takes precedence if different sources hit both limits.
 		}
 	}
-	err := s.conn.QueryRowContext(ctx, `SELECT (SELECT bytes FROM usage WHERE bucket='queue_logs'),(SELECT bytes FROM usage WHERE bucket='queue'),(SELECT bytes FROM usage WHERE bucket='rejected'),COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock')) FROM queue ORDER BY seq LIMIT 1),0),(SELECT COUNT(*) FROM queue WHERE kind='log data'),COALESCE((SELECT value FROM state WHERE key='last_success'),0),(SELECT COUNT(*) FROM skips),COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0)`).Scan(&st.LogBytes, &st.Bytes, &st.RejectedBytes, &st.Oldest, &st.Logs, &st.LastSuccess, &st.Skips, &st.RejectedOverflow)
+	err := s.conn.QueryRowContext(ctx, `
+		SELECT
+			(SELECT bytes FROM usage WHERE bucket='queue_logs') AS pending_log_bytes,
+			(SELECT bytes FROM usage WHERE bucket='queue') AS pending_bytes,
+			(SELECT bytes FROM usage WHERE bucket='rejected') AS rejected_bytes,
+			COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock'))
+			          FROM queue ORDER BY seq LIMIT 1),0) AS oldest_age_sec,
+			(SELECT COUNT(*) FROM queue WHERE kind='log data') AS pending_logs,
+			COALESCE((SELECT value FROM state WHERE key='last_success'),0) AS last_success,
+			(SELECT COUNT(*) FROM skips) AS skipped_ranges,
+			COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0) AS rejected_overflow
+	`).Scan(
+		&st.LogBytes,
+		&st.Bytes,
+		&st.RejectedBytes,
+		&st.Oldest,
+		&st.Logs,
+		&st.LastSuccess,
+		&st.Skips,
+		&st.RejectedOverflow,
+	)
 	if err != nil {
 		return st, err
 	}
