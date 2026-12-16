@@ -65,6 +65,12 @@ def verify_and_filter(folder, names, source):
     return {name: "sha256:" + digest(folder / name) for name in names + [SUMS]}
 
 
+def matching_draft(release, title, notes):
+    # GitHub can return Markdown with CRLF even when we generated LF.
+    return (release["draft"] and not release["prerelease"] and release["name"] == title
+            and (release["body"] or "").replace("\r\n", "\n") == notes)
+
+
 def verify_public(release, expected):
     actual = {asset["name"]: asset.get("digest") for asset in release["assets"]}
     require(actual == expected and not release["prerelease"],
@@ -117,14 +123,14 @@ def publish(tag):
             gh(PUBLIC, "create", tag, "--draft", "--target", "main", "--title", title, "--notes", notes)
             release = next(item for item in gh(PUBLIC, "api", "/releases?per_page=100")
                            if item["tag_name"] == tag)
-        require(release["draft"] and release["name"] == title and release["body"] == notes
+        require(matching_draft(release, title, notes)
                 and all(a["name"] in expected for a in release["assets"]),
                 "Unrecognized draft. Inspect it manually.")
         gh(PUBLIC, "upload", tag, *(str(folder / n) for n in expected), "--clobber")
         endpoint = f"/releases/{release['id']}"
         draft = gh(PUBLIC, "api", endpoint)
         verify_public(draft, expected)
-        require(draft["draft"] and draft["body"] == notes and draft["name"] == title,
+        require(matching_draft(draft, title, notes),
                 "Draft was modified before publication")
         require(gh(SOURCE, "api", "/releases/latest")["id"] == source["id"], "Latest release changed")
         gh(PUBLIC, "edit", tag, "--draft=false", "--latest")

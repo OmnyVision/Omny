@@ -49,7 +49,7 @@ class Publication(unittest.TestCase):
         if command == "create":
             self.assertIn("--draft", args)
             self.draft = dict(id=2, tag_name=self.tag, name=args[args.index("--title")+1],
-                              body=args[args.index("--notes")+1], prerelease=False,
+                              body=args[args.index("--notes")+1].replace("\n", "\r\n"), prerelease=False,
                               draft=True, assets=[], html_url="mock")
         elif command == "upload":
             self.uploads += 1
