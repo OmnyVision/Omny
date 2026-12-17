@@ -32,7 +32,7 @@ CGO_ENABLED=1 go test -race ./...
 Плагины интеграций (postgres/mysql/redis/docker/kubernetes/mongodb), лог-мониторинг
 (`log[...]`/`logrt[...]`), TLS/PSK, deb/rpm-пакеты, systemd-юнит, Docker-образ.
 
-Статус: ядро реализовано. Задача: `../OmnyDocs/task/5.task_OmnyAgent.md`
+Статус: ядро реализовано.
 
 ## Доступ к пассивным проверкам
 

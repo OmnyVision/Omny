@@ -98,7 +98,7 @@ func main() {
 		mux.HandleFunc("/status", statusHandler(store, sched))
 		workers.Go(func() { sched.Run(ctx) })
 		if cfg.Logs.Enabled {
-			lc := agent.NewLogCollector(cfg, log, store)
+			lc := sched.LogCollector(cfg, log, store)
 			workers.Go(func() { lc.Run(ctx) })
 		}
 	}

@@ -203,8 +203,12 @@ jobs:
         run: |
           helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
           bash OmnyDeploy/verify/jetstream-render.sh
-      - name: Test monitoring scripts
-        run: python3 OmnyDeploy/verify/test_monitoring_scripts.py
+          helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test \
+            --set logs.enabled=true,logs.autonomous=true,logs.controlPort=9091,logs.replicas=2 \
+            --set logs.credentialsSecret=db,logs.tlsSecret=tls,logs.image=omny-logs:ci \
+            --set logs.serverTLSSecret=server-tls,logs.serverConfigSecret=server-config
+      - name: Test deployment verification scripts
+        run: make -C OmnyDeploy verify-unit
       - name: Build OmnyLogs container
         run: docker build --platform linux/amd64 -t omny-logs:ci -f OmnyLogs/Dockerfile .
       - name: Compose verification
@@ -246,6 +250,29 @@ jobs:
           docker build -t "$STAND_LOGS_IMAGE" -f OmnyLogs/Dockerfile .
       - run: make -C OmnyDeploy verify-logs-ownership
       - run: make -C OmnyDeploy verify-logs-versions
+      - name: Verify offline ingest and restart
+        run: |
+          set -o pipefail
+          make -C OmnyDeploy verify-logs-autonomy 2>&1 | tee "$RUNNER_TEMP/autonomy.log"
+      - name: Collect only known phase labels and counters
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/autonomy.log" ]]; then
+            awk '/^Request\/background control attempts [0-9]+ [0-9]+$/ ||
+                 /^Server stopped, remaining_ms [0-9]+ [0-9]+ [0-9]+ receipts and rows PASS$/ ||
+                 /^(Mixed batch and cross-replica delivery|Lease expired while blocked|Expiry and background recovery|Both Logs stopped, independent metrics and Agent restart|v0.2.0 Agent refused extended outbox) PASS$/ ||
+                 /^Catalogue (missing|deleted|stale) fenced through Refresh and Sync PASS$/ ||
+                 /^(Host removal, reuse and unaffected host delivery|Epoch fence, restart and certificate replacement|Stock Compose offline startup) PASS$/ ||
+                 /^--- (PASS|FAIL): Test(OfflineIdentityAndAssignment|RestoreRejectsPartialState) /' \
+              "$RUNNER_TEMP/autonomy.log" > "$RUNNER_TEMP/autonomy-phases.log"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: autonomy-phases
+          path: ${{ runner.temp }}/autonomy-phases.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   gate:
     name: CI gate

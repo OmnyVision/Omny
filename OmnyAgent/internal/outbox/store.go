@@ -185,7 +185,7 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	if err := tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&stored); err != nil {
 		return err
 	}
-	if stored != string(owner) {
+	if stored != string(owner) && stored != "ol1:"+string(owner) {
 		return errors.New("queue belongs to a different recipient: use its original configuration or a separate QueueDir")
 	}
 	return tx.Commit()
@@ -229,6 +229,24 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	if kind == "log data" {
 		if err := reserve(ctx, tx, "queue_logs", size, s.logLimit(), ErrLogQuota); err != nil {
 			return err
+		}
+	}
+	// v0.2.0 checks the exact JSON binding before it can read or deliver
+	// anything. Upgrade it atomically with the first extended log and keep
+	// the fence even when a later replay empties the queue.
+	if ns, ok := protocol.ParseLogID(id); ok && ns.Installation != "" {
+		var entry protocol.LogEntry
+		if kind != "log data" || json.Unmarshal(payload, &entry) != nil || entry.SampleID != id {
+			return errors.New("invalid extended log")
+		}
+		var recipient string
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&recipient); err != nil {
+			return err
+		}
+		if len(recipient) > 0 && recipient[0] == '[' {
+			if _, err := tx.ExecContext(ctx, "UPDATE state SET value=? WHERE key='recipient'", "ol1:"+recipient); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO queue(id,kind,payload) VALUES(?,?,?)", id, kind, []byte(payload)); err != nil {
@@ -282,9 +300,30 @@ type Record struct {
 // Pending copies one bounded prefix and releases the read cursor before network I/O.
 // budget excludes the caller's encoded request wrapper and newline.
 func (s *Store) Pending(ctx context.Context, kind string, budget int) ([]Record, error) {
+	return s.pending(ctx, kind, budget, "", false)
+}
+
+// PendingLogs excludes non-routable namespaces before both the row and byte limits.
+func (s *Store) PendingLogs(ctx context.Context, budget int, prefix string) ([]Record, error) {
+	return s.pending(ctx, "log data", budget, prefix, true)
+}
+
+// HasExtendedLogs includes rows waiting for a retry deadline.
+func (s *Store) HasExtendedLogs(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.conn.QueryContext(ctx, "SELECT id,payload FROM queue WHERE kind=? AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.id=queue.id AND due>?) ORDER BY seq LIMIT 256", kind, time.Now().UnixMilli())
+	var found bool
+	err := s.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue WHERE kind='log data' AND length(id)=134 AND id GLOB 'ol1:*')").Scan(&found)
+	return found, err
+}
+
+func (s *Store) pending(ctx context.Context, kind string, budget int, prefix string, filter bool) ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.conn.QueryContext(ctx, `SELECT id,payload FROM queue WHERE kind=?
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.id=queue.id AND due>?)
+ AND (NOT ? OR length(CAST(id AS BLOB))<=128 OR (?<>'' AND length(id)=134 AND substr(id,1,length(?))=? AND substr(id,-64) NOT GLOB '*[^0-9a-f]*'))
+ ORDER BY seq LIMIT 256`, kind, time.Now().UnixMilli(), filter, prefix, prefix, prefix)
 	if err != nil {
 		return nil, err
 	}

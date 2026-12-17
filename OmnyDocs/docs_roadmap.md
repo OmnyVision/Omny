@@ -41,13 +41,6 @@
 
 ---
 
-## Не реализовано (бэклог)
+## Планы разработки
 
-См. [issue/](issue/):
-
-- корреляция событий, планировщик эскалаций, полный резолвинг макросов — `issue_01`;
-- SNMP/HTTP/SSH/Telnet/IPMI/JMX элементы, calculated/aggregate/dependent, полная
-  предобработка, веб-сценарии, логи — `issue_02`;
-- LLD и импорт XML-шаблонов — `issue_03`;
-- TLS/PSK — `issue_04`;
-- mTLS, трейсинг, HA/backup, масштабирование воркеров — `issue_05`.
+Актуальные задачи и предложения собраны в [GitHub Issues](https://github.com/OmnyVision/Omny/issues).

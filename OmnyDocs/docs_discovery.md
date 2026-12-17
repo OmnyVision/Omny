@@ -69,5 +69,4 @@ REST API: `GET/POST /lld/rules`, `GET/PUT/DELETE /lld/rules/{id}`,
 
 ## 5. Что ещё не реализовано
 
-Импорт LLD из XML-шаблонов Zabbix — см.
-[issue/issue_03_lld_xml_import.md](issue/issue_03_lld_xml_import.md).
+Импорт LLD из XML-шаблонов Zabbix.

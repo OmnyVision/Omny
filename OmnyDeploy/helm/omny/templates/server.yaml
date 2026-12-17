@@ -98,6 +98,11 @@ spec:
     - name: grpc
       port: 9090
       targetPort: 9090
+    {{- if and .Values.logs.enabled (ne (int .Values.logs.controlPort) 9090) }}
+    - name: logs-control
+      port: {{ .Values.logs.controlPort }}
+      targetPort: {{ .Values.logs.controlPort }}
+    {{- end }}
     - name: trapper
       port: 10051
       targetPort: 10051

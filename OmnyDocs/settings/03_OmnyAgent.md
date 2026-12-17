@@ -51,7 +51,7 @@ docker run -d --network host \
   omny-agent -config /etc/omny/omny-agent.yaml
 ```
 
-Пакеты: deb/rpm + systemd-юнит (см. issue_02).
+Пакеты: deb/rpm + systemd-юнит.
 
 ## Очередь активного агента
 

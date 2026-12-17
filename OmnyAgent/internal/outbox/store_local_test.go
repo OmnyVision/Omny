@@ -193,3 +193,52 @@ func TestMixedAckAtRejectionQuota(t *testing.T) {
 		t.Fatal(st, err)
 	}
 }
+
+func TestExtendedLogRecipientFence(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "agent.db")
+	s := localStore(t, path)
+	if err := s.Bind(ctx, "srv", "vm", false); err != nil {
+		t.Fatal(err)
+	}
+	id := "ol1:" + strings.Repeat("a", 32) + ":" + strings.Repeat("b", 32) + ":" + strings.Repeat("c", 64)
+	payload, err := json.Marshal(protocol.LogEntry{SampleID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Append(ctx, "agent data", id, payload, nil, 0); err == nil {
+		t.Fatal("extended metric")
+	}
+	if err = s.Append(ctx, "log data", id, payload, &Position{Source: "missing"}, 1); err == nil {
+		t.Fatal("stale cursor")
+	}
+	check := func(expected string) {
+		var recipient string
+		if err = s.conn.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&recipient); err != nil || recipient != expected {
+			t.Fatalf("binding %s %v", recipient, err)
+		}
+	}
+	check(`["srv","vm"]`)
+	if err = s.Append(ctx, "log data", id, payload, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(`ol1:["srv","vm"]`)
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = localStore(t, path)
+	if err = s.Bind(ctx, "srv", "vm", false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Bind(ctx, "other", "vm", true); err == nil {
+		t.Fatal("recipient changed")
+	}
+	rows, err := s.Pending(ctx, "log data", 1024)
+	if err != nil || len(rows) != 1 || rows[0].ID != id {
+		t.Fatal(err)
+	}
+	if err = s.Apply(ctx, "batch", rows, protocol.InfoResponse{Response: "success", BatchID: "batch", Results: []protocol.SampleResult{{SampleID: id, Status: "stored"}}}); err != nil {
+		t.Fatal(err)
+	}
+	check(`ol1:["srv","vm"]`)
+}

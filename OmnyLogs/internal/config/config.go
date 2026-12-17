@@ -8,6 +8,7 @@ import (
 )
 
 type Config struct {
+	StateDir                                                              string
 	Control, WriterDSN, WriterPassword, TCP, GRPC, CA, Cert, Key, Adapter string
 	RetentionDays                                                         int
 	Listen, DSN, JWTSecret                                                string
@@ -44,6 +45,10 @@ func Load(serve bool) (Config, error) {
 		c.Timeout = d
 	}
 	c.Control = os.Getenv("LOGS_CONTROL_ADDR")
+	c.StateDir = os.Getenv("LOGS_STATE_DIR")
+	if c.StateDir != "" && c.Control == "" {
+		return c, errors.New("autonomy requires LOGS_CONTROL_ADDR")
+	}
 	if c.Control != "" {
 		c.WriterDSN = os.Getenv("LOGS_WRITER_DSN")
 		c.WriterPassword = os.Getenv("LOGS_WRITER_PASSWORD")

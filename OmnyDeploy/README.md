@@ -122,7 +122,6 @@ helm install omny ./helm/omny \
 
 ## Production-замечания
 
-- Для TLS/mTLS и HA — см. `OmnyDocs/issue/issue_05_production_hardening.md`.
 - Агент в контейнере — self-monitoring (мониторит сам стек Omny). Для мониторинга
   внешних хостов устанавливайте `omny-agent` на них отдельно.
 
@@ -132,6 +131,12 @@ helm install omny ./helm/omny \
 docker compose down          # остановить (сохранить данные)
 docker compose down -v       # остановить и удалить данные
 ```
+
+## Проверки развёртывания
+
+Запускайте проверки из каталога `OmnyDeploy`. Команда `make verify-unit` запускает [модульные тесты](verify/tests) без Docker. [Сценарии стенда и Zabbix](verify/scenarios) и [сценарии OmnyLogs](verify/scenarios/logs) используют [общие инструменты](verify/harness).
+
+Для OmnyLogs имя цели соответствует имени модуля. Например, `make verify-logs-ingest` запускает `verify.scenarios.logs.ingest`. Для проверки доставки через исторический адаптер с совместимым прокси используйте `python3 -m verify.scenarios.logs.adapter --legacy-proxy`.
 
 ## Проверка чистой сборки и восстановления (DEP-02)
 

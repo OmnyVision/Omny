@@ -127,6 +127,15 @@ func (s *Service) Workers(ctx context.Context, days int) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		if s.autonomous {
+			for !s.Local.CatalogueVerified() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+			}
+		}
 		clean()
 		for {
 			select {

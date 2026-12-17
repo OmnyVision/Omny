@@ -19,25 +19,20 @@ clean:
 verify-smoke verify-recovery:
 	bash verify/run.sh $(patsubst verify-%,%,$@)
 
-.PHONY: build-logs-release verify-logs-transfer
+.PHONY: build-logs-release verify-unit
 build-logs-release:
 	bash verify/logs-release.sh
-verify-logs-transfer:
-	python3 verify/logs_stage4.py
 
-.PHONY: verify-logs-direct
-verify-logs-direct:
-	python3 verify/logs_stage5.py
+verify-unit:
+	python3 -m unittest discover -s verify/tests
 
-.PHONY: verify-logs-snapshot
-verify-logs-snapshot:
-	python3 verify/logs_snapshot.py
+LOG_SCENARIOS := read ingest adapter transfer direct snapshot ownership autonomy
+LOG_TARGETS := $(addprefix verify-logs-,$(LOG_SCENARIOS))
 
-.PHONY: verify-logs-ownership
-verify-logs-ownership:
-	python3 verify/logs_ownership.py
+.PHONY: $(LOG_TARGETS) verify-logs-versions
+$(LOG_TARGETS): verify-logs-%:
+	python3 -m verify.scenarios.logs.$*
 
-.PHONY: verify-logs-versions
 verify-logs-versions:
-	python3 verify/test_logs_proxy_ack.py
-	python3 verify/logs_versions.py
+	python3 -m unittest verify.tests.test_logs_proxy_ack
+	python3 -m verify.scenarios.logs.versions

@@ -298,10 +298,11 @@ type LogSource struct {
 
 // Logs — настройки сбора логов ВМ.
 type Logs struct {
-	Address string      `json:"Address,omitempty" yaml:"Address" toml:"Address"`
-	TLS     TLS         `json:"TLS,omitempty" yaml:"TLS" toml:"TLS"`
-	Enabled bool        `json:"Enabled" yaml:"Enabled" toml:"Enabled"`
-	Sources []LogSource `json:"Sources" yaml:"Sources" toml:"Sources"`
+	Autonomous bool        `json:"Autonomous,omitempty" yaml:"Autonomous" toml:"Autonomous"`
+	Address    string      `json:"Address,omitempty" yaml:"Address" toml:"Address"`
+	TLS        TLS         `json:"TLS,omitempty" yaml:"TLS" toml:"TLS"`
+	Enabled    bool        `json:"Enabled" yaml:"Enabled" toml:"Enabled"`
+	Sources    []LogSource `json:"Sources" yaml:"Sources" toml:"Sources"`
 }
 
 // Spool содержит настройки локального спула omny-proxy.

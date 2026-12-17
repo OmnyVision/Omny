@@ -55,6 +55,18 @@ func run() error {
 		lookup = worker.Exists
 		group.Go(func() error { return worker.Run(ctx, cfg) })
 	}
+	if lookup == nil {
+		if err := store.Ready(ctx, db); err != nil {
+			return err
+		}
+		var installed bool
+		if err := db.QueryRow(ctx, "SELECT installed FROM logs_requires_authorization").Scan(&installed); err != nil {
+			return err
+		}
+		if installed {
+			return errors.New("installed permit requires an authenticated receiver")
+		}
+	}
 	srv := http.Server{Addr: cfg.Listen, Handler: api.Handler(db, cfg.JWTSecret, cfg.Timeout, lookup), ReadHeaderTimeout: 5 * time.Second}
 	group.Go(func() error {
 		err := srv.ListenAndServe()

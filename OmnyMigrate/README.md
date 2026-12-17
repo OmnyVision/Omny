@@ -43,6 +43,6 @@ gofmt -l . && go vet ./... && go test ./...
 ## Что дальше
 
 Поддержка MySQL-БД Zabbix, перенос трендов (`trends*`), импорт действий/медиа-типов/пользователей,
-TLS/PSK (issue_04). Стратегия cut-over — `docs/migration-cutover.md`.
+TLS/PSK. Стратегия cut-over — `docs/migration-cutover.md`.
 
-Статус: config/history/validate реализованы. Задача: `../OmnyDocs/task/15.task_phase6_migration.md`
+Статус: config/history/validate реализованы.
