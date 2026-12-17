@@ -24,6 +24,7 @@ async function verifyHostDetail() {
     return new Promise((resolve, reject) => requests.push({
       url: String(url).slice('/api/v1'.length), signal: init?.signal,
       ok: (result, total = 0) => resolve(new Response(JSON.stringify({ result, total }))),
+      status: status => resolve(new Response(JSON.stringify({ error: { code: 'internal' } }), { status })),
       fail: () => reject(new Error('controlled failure')),
     }))
   }
@@ -39,7 +40,7 @@ async function verifyHostDetail() {
   const button = label => Array.from(document.querySelectorAll('button')).find(b => b.innerText.includes(label))
   const item = id => ({ itemid: id, key: 'count', name: 'metric-' + id, value_type: 3 })
   const point = (id, v) => [{ itemid: id, clock: 1700000000, value: String(v) }]
-  const log = message => [{ logid: 1, clock: 1700000000, message, source: 'auth', severity: 'INFO' }]
+  const log = message => [{ logid: 1, hostid: 102, clock: 1700000000, message, source: 'auth', severity: 'INFO' }]
   try {
     navigate('/vms/101')
     const oldHeader = await request('/hosts/101')
@@ -76,8 +77,11 @@ async function verifyHostDetail() {
     const oldPage = await request('/logs?hostid=102', 1)
     check(oldPage.url.includes('offset=20'), 'wrong second page')
     const filter = document.querySelector('select option[value=auth]').parentNode
-    filter.value = 'auth'
-    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    const change = (select, value) => {
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    change(filter, 'auth')
     const filtered = await request('/logs?hostid=102', 2)
     check(filtered.url.includes('source=auth') && filtered.url.includes('offset=0'), 'filter did not reset page')
     oldPage.fail()
@@ -85,8 +89,76 @@ async function verifyHostDetail() {
     check(!document.querySelector('[role=alert]') && document.querySelector('[role=status]'), 'stale logs cleared loading')
     filtered.ok(log('filtered-page'), 1)
     await shows('filtered-page')
+    const page = async (next, offset, total = 42) => {
+      check(next.url.endsWith('source=auth&offset=' + offset + '&limit=20'), 'page filters')
+      const rows = Array.from({ length: Math.min(20, total - offset) }, (_, i) =>
+        ({ ...log('row-' + (offset + i))[0], logid: offset + i + 1 }))
+      next.ok(rows, total)
+      await shows('row-' + offset)
+      check(document.querySelectorAll('tbody tr').length === rows.length, 'row count')
+    }
+    change(filter, 'syslog')
+    ;(await request('/logs?hostid=102', 3)).ok(null)
+    await shows('No logs')
+    change(filter, 'auth')
+    ;(await request('/logs?hostid=102', 4)).ok(log('ready'), 42)
+    await shows('ready')
+    button('Next').click()
+    const unavailable = await request('/logs?hostid=102', 5)
+    unavailable.status(503)
+    await shows('Logs are temporarily unavailable')
+    check(button('Retry') && !text().includes('No logs') && !text().includes('/ 42'), 'error shown as data')
+    change(document.querySelector('select[aria-label="Language"]'), 'ru')
+    await shows('Журналы временно недоступны')
+    check(button('Повторить') && !text().includes('Нет логов'), 'missing localized retry')
+    change(document.querySelector('select[aria-label="Язык"]'), 'en')
+    await shows('Logs are temporarily unavailable')
+    button('Retry').click()
+    const retry = await request('/logs?hostid=102', 6)
+    check(retry.url === unavailable.url, 'retry changed filters')
+    await page(retry, 20)
+    let index = 7
+    for (const [action, offset] of [['Next', 40], ['Prev', 20], ['Prev', 0]]) {
+      button(action).click()
+      await page(await request('/logs?hostid=102', index++), offset)
+    }
+    button('Next').click()
+    const shrinking = await request('/logs?hostid=102', index++)
+    shrinking.status(503)
+    await shows('Logs are temporarily unavailable')
+    button('Retry').click()
+    const shrunk = await request('/logs?hostid=102', index++)
+    check(shrunk.url === unavailable.url, 'retry lost second page')
+    shrunk.ok(null, 12)
+    await shows('No entries on this page')
+    check(text().includes('0 / 12') && !text().includes('No logs') && !text().includes('21–12'), 'invalid empty page')
+    change(document.querySelector('select[aria-label="Language"]'), 'ru')
+    await shows('На этой странице нет записей')
+    change(document.querySelector('select[aria-label="Язык"]'), 'en')
+    await shows('No entries on this page')
+    check(!button('Prev').disabled && button('Next').disabled, 'invalid page controls')
+    button('Prev').click()
+    await page(await request('/logs?hostid=102', index++), 0, 12)
+    await shows('1–12 / 12')
+
+    change(filter, 'syslog')
+    for (const bad of [{ hostid: 101 }, { source: { name: 'auth' } }, { severity: { level: 1 } }]) {
+      const invalid = await request('/logs?hostid=102', index++)
+      invalid.ok([{ ...log('forbidden-row')[0], ...bad }], 1)
+      await shows('Logs are temporarily unavailable')
+      check(!text().includes('forbidden-row') && button('Retry'), 'invalid row rendered')
+      button('Retry').click()
+      await until(() => !document.querySelector('[role=alert]'), 'retry still showing error')
+    }
+    ;(await request('/logs?hostid=102', index++)).ok(log('recovered-row'), 42)
+    await shows('recovered-row')
+    button('Next').click()
+    const lateTab = await request('/logs?hostid=102', index)
     button('Consumption').click()
     await shows('controlled failure')
+    lateTab.status(401)
+    await sleep(20)
+    check(lateTab.signal.aborted && localStorage.getItem('omny-token'), 'late tab logged out')
     document.querySelector('[role=alert] button').click()
     const manual = await request('/history?itemids=202', 3)
     button('Auto').click()
@@ -97,12 +169,16 @@ async function verifyHostDetail() {
     await shows('83')
     tick()
     const delayed = await request('/history?itemids=202', 4)
+    button('Logs').click()
+    const lateHost = await request('/logs?hostid=102', index + 1)
     navigate('/vms/103')
     ;(await request('/hosts/103')).ok({ hostid: 103, name: 'last-host' })
     ;(await request('/items?hostid=103')).ok([])
     await shows('last-host')
+    lateHost.ok(log('obsolete log'), 42)
     delayed.fail()
     await sleep(20)
+    check(lateHost.signal.aborted && !text().includes('obsolete log'), 'stale log host')
     check(!text().includes('metric-202') && !text().includes('controlled failure'), 'previous host data survived')
     check(requests.every(r => !r.url.startsWith('/history') || r.url.includes('itemids=202')), 'wrong item scope')
     for (const [oldId, newId, rejectOld] of [[104, 105, false], [106, 107, true]]) {

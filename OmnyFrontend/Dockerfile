@@ -8,5 +8,6 @@ RUN npm run lint && npm test && npm run build
 FROM nginx:alpine
 COPY --from=build /app/dist /usr/share/nginx/html
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1 OMNY_SERVER_ADDRESS=omny-server:8080 OMNY_LOGS_ADDRESS=""
+COPY --chmod=755 15-logs.envsh /docker-entrypoint.d/15-logs.envsh
 COPY nginx.conf /etc/nginx/templates/default.conf.template
 EXPOSE 80
