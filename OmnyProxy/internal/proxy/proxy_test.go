@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -98,8 +99,305 @@ func TestAcceptDuringFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	pending, err := p.spool.Next()
+	pending, err := p.spool.NextUnseen(nil)
 	if err != nil || pending == nil || len(pending.Entries) != 1 || pending.Entries[0].Value.SampleID != "C" {
 		t.Fatal(pending, err)
+	}
+}
+
+type routeSender struct {
+	serverClient
+	metrics, logs            []model.Entry
+	logAddresses, logBatches []string
+	logError                 func(context.Context) error
+}
+
+func (s *routeSender) SendEntries(_ context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+	s.metrics = append(s.metrics, entries...)
+	for _, e := range entries {
+		if e.Log != nil {
+			return nil, errors.New("metrics receiver rejects logs")
+		}
+	}
+	return routeAck(id, entries), nil
+}
+
+func (s *routeSender) SendLogs(ctx context.Context, address, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+	s.logs = append(s.logs, entries...)
+	s.logAddresses = append(s.logAddresses, address)
+	s.logBatches = append(s.logBatches, id)
+	if s.logError != nil {
+		return nil, s.logError(ctx)
+	}
+	return routeAck(id, entries), nil
+}
+
+func routeAck(id string, entries []model.Entry) *pb.SendDataResponse {
+	ack := &pb.SendDataResponse{BatchId: id}
+	for _, e := range entries {
+		ack.Results = append(ack.Results, &pb.SampleResult{SampleId: e.Value.SampleID, Status: pb.SampleResult_stored})
+	}
+	return ack
+}
+
+func routeProxy(t *testing.T, address string) (*Proxy, *pb.ProxyConfig, *routeSender) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Spool.Path = filepath.Join(t.TempDir(), "spool.dat")
+	p, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	snapshot := &pb.ProxyConfig{LogsAddress: address, SupportsSampleResults: true,
+		Hosts: []*pb.ProxyHost{{Hostid: 1, Name: "vm", AcceptsLogs: true}}}
+	b, _ := json.Marshal(snapshot.Hosts)
+	hash := sha256.Sum256(b)
+	snapshot.ConfigId = fmt.Sprintf("%x", hash[:8])
+	if err := p.schedule.Apply(snapshot, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	remote := &routeSender{serverClient: p.sender}
+	p.sender = remote
+	return p, snapshot, remote
+}
+
+func appendRouteEntry(t *testing.T, p *Proxy, configID, id string, log bool) {
+	t.Helper()
+	e := model.Entry{Host: "vm", HostID: 1, ConfigID: configID, Value: model.Value{SampleID: id, ItemID: 2, Key: "cpu", Clock: 20}}
+	if log {
+		e.Log = &protocol.LogEntry{Host: "vm", SampleID: id, Source: "app", Clock: 20, Severity: "INFO"}
+	}
+	if err := p.spool.Append(e); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFlushMixedWithoutLogsAddress(t *testing.T) {
+	p, cfg, remote := routeProxy(t, "")
+	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
+	appendRouteEntry(t, p, cfg.ConfigId, "M1", false)
+	appendRouteEntry(t, p, "historical", "L2", true)
+	// Recreate the legacy layout by joining the raw frames before recovery.
+	p.Close()
+	files, err := filepath.Glob(p.cfg.Spool.Path + ".segments/*.open")
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+	logs, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := os.ReadFile(files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], append(logs, metrics...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files[1]); err != nil {
+		t.Fatal(err)
+	}
+	p, err = New(p.cfg, p.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	remote.serverClient = p.sender
+	p.sender = remote
+	if st := p.spool.Stats(); st.Files != 1 || st.Queue != 3 {
+		t.Fatal(st)
+	}
+	if err := p.flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M1" || len(remote.logs) != 0 {
+		t.Fatal(remote.metrics, remote.logs)
+	}
+	pending, err := p.spool.NextUnseen(nil)
+	if err != nil || pending == nil || len(pending.Entries) != 2 || pending.Entries[0].Value.SampleID != "L1" || pending.Entries[1].Value.SampleID != "L2" {
+		t.Fatal(pending, err)
+	}
+}
+
+func TestFlushLaterMetricsDuringLogOutage(t *testing.T) {
+	for _, address := range []string{"", "logs.test:9090"} {
+		t.Run(fmt.Sprintf("route=%t", address != ""), func(t *testing.T) {
+			p, cfg, remote := routeProxy(t, address)
+			remote.logError = func(context.Context) error { return errors.New("connection failed") }
+			for i := 1; i <= 17; i++ {
+				metric := i == 1 || i == 9 || i == 17
+				appendRouteEntry(t, p, cfg.ConfigId, fmt.Sprint(i), !metric)
+				// Seal this segment so each entry has its own segment.
+				if b, err := p.spool.NextUnseen(nil); b == nil || err != nil {
+					t.Fatal(b, err)
+				}
+			}
+			// Start at the oldest segment; it follows the cursor at the newest one.
+			for i, want := range []string{"1", "9", "17"} {
+				err := p.flush(t.Context())
+				if (err != nil) != (address != "" && i == 0) {
+					t.Fatal(err)
+				}
+				if len(remote.metrics) != i+1 || remote.metrics[i].Value.SampleID != want {
+					t.Fatal(remote.metrics)
+				}
+			}
+			wantAttempts := 0
+			if address != "" {
+				wantAttempts = 1
+			}
+			if len(remote.logs) != wantAttempts {
+				t.Fatal(len(remote.logs), wantAttempts)
+			}
+			if st := p.spool.Stats(); st.Queue != 14 || st.Files != 14 {
+				t.Fatal(st)
+			}
+			cfg.LogsAddress = "restored.test:9090"
+			if err := p.schedule.Apply(cfg, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			remote.logError = nil
+			for range 2 {
+				if err := p.flush(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if st := p.spool.Stats(); st.Queue != 0 {
+				t.Fatal(st)
+			}
+		})
+	}
+}
+
+func TestLogTimeoutDoesNotStopFollowingMetrics(t *testing.T) {
+	p, cfg, remote := routeProxy(t, "logs.test:9090")
+	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
+	if _, err := p.spool.NextUnseen(nil); err != nil {
+		t.Fatal(err)
+	}
+	appendRouteEntry(t, p, cfg.ConfigId, "M2", false)
+	// End the setup with the cursor after M2 so flush starts at L1.
+	if _, err := p.spool.NextUnseen(nil); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	remote.logError = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), logAttemptTimeout+2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.flush(ctx) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M2" {
+		t.Fatal(remote.metrics)
+	}
+	appendRouteEntry(t, p, cfg.ConfigId, "M3", false)
+	cfg.LogsAddress = ""
+	if err := p.schedule.Apply(cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || ctx.Err() != nil {
+		t.Fatal(err, ctx.Err())
+	}
+	if err := p.flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.metrics) != 2 || remote.metrics[0].Value.SampleID != "M2" || remote.metrics[1].Value.SampleID != "M3" || len(remote.logs) != 1 {
+		t.Fatal(remote.metrics, remote.logs)
+	}
+	if st := p.spool.Stats(); st.Queue != 1 {
+		t.Fatal(st)
+	}
+}
+
+func TestFlushRouteRemovedAndRestored(t *testing.T) {
+	p, cfg, remote := routeProxy(t, "logs.test:9090")
+	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
+	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
+	appendRouteEntry(t, p, cfg.ConfigId, "M1", false)
+	cfg.LogsAddress = ""
+	if err := p.schedule.Apply(cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M1" || len(remote.logs) != 0 {
+		t.Fatal(remote.metrics, remote.logs)
+	}
+	p.Close()
+	restarted, err := New(p.cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { restarted.Close() }()
+	remote = &routeSender{serverClient: restarted.sender}
+	restarted.sender = remote
+	if err := restarted.flush(t.Context()); err != nil || len(remote.metrics)+len(remote.logs) != 0 {
+		t.Fatal(err, remote.metrics, remote.logs)
+	}
+	if st := restarted.spool.Stats(); st.Queue != 2 {
+		t.Fatal(st)
+	}
+	historicalID := cfg.ConfigId
+	cfg.Hosts = []*pb.ProxyHost{{Hostid: 2, Name: "vm", AcceptsLogs: true}}
+	raw, _ := json.Marshal(cfg.Hosts)
+	hash := sha256.Sum256(raw)
+	cfg.ConfigId = fmt.Sprintf("%x", hash[:8])
+	cfg.LogsAddress = "restored.test:9090"
+	if err := restarted.schedule.Apply(cfg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := restarted.flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(remote.logs) != i || remote.logs[i-1].Log.SampleID != "L1" || remote.logs[i-1].ConfigID != historicalID || remote.logs[i-1].HostID != 1 || remote.logAddresses[i-1] != cfg.LogsAddress {
+			t.Fatal(remote.logs)
+		}
+		if i == 1 {
+			if st := restarted.spool.Stats(); st.Queue != 1 {
+				t.Fatal(st)
+			}
+			restarted.Close()
+			reopened, err := New(p.cfg, zerolog.Nop())
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted = reopened
+			remote.serverClient = reopened.sender
+			reopened.sender = remote
+		}
+	}
+	if remote.logBatches[0] == remote.logBatches[1] {
+		t.Fatal("distinct offsets shared one batch ID")
+	}
+	if st := restarted.spool.Stats(); st.Queue != 0 {
+		t.Fatal(st)
+	}
+}
+
+func TestFlushCancelledDuringLogDelivery(t *testing.T) {
+	p, cfg, remote := routeProxy(t, "logs.test:9090")
+	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	remote.logError = func(context.Context) error {
+		cancel()
+		return ctx.Err()
+	}
+	if err := p.flush(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if st := p.spool.Stats(); st.Queue != 1 || len(remote.logs) != 1 {
+		t.Fatal(st, remote.logs)
 	}
 }

@@ -120,7 +120,7 @@ def agent_replay(p, folder, direct_address=None):
     print('Agent outbox replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)
 
 
-def proxy_replay(p, folder):
+def proxy_replay(p, folder, outage_host_id=None):
     tcp, health = free_port(), free_port()
     cert = folder/'proxy'
     cfg = dict(name='stage2-proxy', server=f'127.0.0.1:{p.port(9090)}',
@@ -135,6 +135,41 @@ def proxy_replay(p, folder):
                 return json.load(res)
         except OSError:
             return {}
+
+    if outage_host_id is not None:
+        # Seal a log-only segment while Logs is down, then admit a later metric.
+        run(*p.command, 'stop', 'omny-logs')
+        require(not subprocess.check_output([*p.command, 'ps', '-q', '--status', 'running', 'omny-logs']).strip(),
+                'OmnyLogs still running')
+        with process(folder, 'proxy', cfg):
+            until(lambda: status().get('config_id'))
+            log = dict(sample_id='is31-log', clock=int(time.time()), source='is31', message='outage replay')
+
+            def admit(kind, row):
+                ack = line(tcp, dict(request=kind, host='stage1-main', batch_id='is31', data=[row]))
+                require(ack['results'][0]['status'] == 'stored', str(ack))
+
+            admit('log data', log)
+            until(lambda: status().get('send_failures', 0) > 0)
+            admit('log data', log)  # Simulate a lost Agent → Proxy ACK.
+            admit('agent data', dict(sample_id='is31-metric', clock=int(time.time()),
+                                     key='stage1-metric', value='7'))
+            until(lambda: p.sql("SELECT count(*) FROM history_uint WHERE sample_id='is31-metric' AND value=7") == '1')
+            require(status().get('queue', 0) >= 2, 'queued logs disappeared during the outage')
+
+        p.up('omny-logs')
+        with process(folder, 'proxy', cfg):
+            until(lambda: status().get('queue') == 0)
+            require(status().get('rejected') == 0, 'unexpected rejection after outage replay')
+        require(p.sql("SELECT count(*) FROM ingest_receipts WHERE sample_id='is31-metric'") == '1',
+                'metric receipt count')
+        require(new_sql(p, "SELECT count(*) FROM log_receipts WHERE sample_id='is31-log'") == '1',
+                'log receipt count')
+        require(new_sql(p, "SELECT count(*) FROM vm_logs WHERE sample_id='is31-log'") == '1',
+                'log row count')
+        require(new_sql(p, f"SELECT count(*) FROM vm_logs WHERE sample_id='is31-log' AND hostid={int(outage_host_id)} "
+                         "AND source='is31' AND message='outage replay'") == '1', 'unexpected log identity')
+        print('IS-31 proxy outage OK: later metric committed during outage, one log after restart', flush=True)
 
     with process(folder,'proxy',cfg) as child:
         until(lambda: status().get('config_id'))

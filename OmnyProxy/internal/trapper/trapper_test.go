@@ -72,7 +72,7 @@ func testActiveAdmission(t *testing.T, format protocol.Format) {
 	if ack.BatchID != "batch" || len(ack.Results) != 2 || ack.Results[0].Status != "stored" || ack.Results[1].Status != "retry" {
 		t.Fatal(ack)
 	}
-	batch, err := s.Next()
+	batch, err := s.NextUnseen(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,13 +94,19 @@ func testActiveAdmission(t *testing.T, format protocol.Format) {
 }
 
 func TestLogAdmissionSurvivesRestart(t *testing.T) {
+	t.Run("with route", func(t *testing.T) { checkLogAdmission(t, "logs.test:9090") })
+	t.Run("without route", func(t *testing.T) { checkLogAdmission(t, "") })
+}
+
+func checkLogAdmission(t *testing.T, address string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "spool")
 	s, err := spool.Open(path, 8<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sched := schedule.New(path+".cfg", "test")
-	cfg := &pb.ProxyConfig{SupportsSampleResults: true, Hosts: []*pb.ProxyHost{{Name: "vm", Hostid: 42, AcceptsLogs: true}}}
+	cfg := &pb.ProxyConfig{LogsAddress: address, SupportsSampleResults: true, Hosts: []*pb.ProxyHost{{Name: "vm", Hostid: 42, AcceptsLogs: true}}}
 	raw, _ := json.Marshal(cfg.Hosts)
 	sum := sha256.Sum256(raw)
 	cfg.ConfigId = fmt.Sprintf("%x", sum[:8])
@@ -108,6 +114,18 @@ func TestLogAdmissionSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := New(s, sched, zerolog.Nop())
+	checksClient, checksServer := net.Pipe()
+	defer checksClient.Close()
+	checksClient.SetDeadline(time.Now().Add(3 * time.Second))
+	go tr.Handle(checksServer)
+	if err := json.NewEncoder(checksClient).Encode(protocol.ActiveChecksRequest{Request: "active checks", Host: "vm"}); err != nil {
+		t.Fatal(err)
+	}
+	var checks protocol.ActiveChecksResponse
+	if err := json.NewDecoder(checksClient).Decode(&checks); err != nil || !checks.SupportsSampleResults ||
+		checks.SupportsLogResults != (address != "") || checks.LogsAddress != "" {
+		t.Fatal(checks, err)
+	}
 	client, server := net.Pipe()
 	defer client.Close()
 	client.SetDeadline(time.Now().Add(3 * time.Second))
@@ -118,8 +136,19 @@ func TestLogAdmissionSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ack protocol.InfoResponse
-	if err = json.NewDecoder(client).Decode(&ack); err != nil || len(ack.Results) != 1 || ack.Results[0].Status != "stored" || ack.BatchID != "batch" {
+	if err = json.NewDecoder(client).Decode(&ack); err != nil || len(ack.Results) != 1 || ack.BatchID != "batch" {
 		t.Fatal(err, ack)
+	}
+	if address == "" {
+		b, err := s.NextUnseen(nil)
+		if ack.Results[0].Status != "retry" || ack.Results[0].Reason != "log_route_unavailable" || b != nil || err != nil {
+			t.Fatal(ack, b, err)
+		}
+		s.Close()
+		return
+	}
+	if ack.Results[0].Status != "stored" {
+		t.Fatal(ack)
 	}
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
@@ -129,7 +158,7 @@ func TestLogAdmissionSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	b, err := s.Next()
+	b, err := s.NextUnseen(nil)
 	if err != nil || b == nil || len(b.Entries) != 1 {
 		t.Fatal(b, err)
 	}

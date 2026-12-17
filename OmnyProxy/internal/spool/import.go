@@ -94,7 +94,7 @@ func (s *Spool) Import(e model.Entry) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if int64(len(frame))+128 > s.admissionLimit()-s.used {
+	if int64(len(frame))+128 > s.admissionLimit()-s.used-s.logACKReserve {
 		return false, errors.New("spool quota exceeded")
 	}
 	s.seq = max(s.seq+1, uint64(time.Now().UnixNano()))
