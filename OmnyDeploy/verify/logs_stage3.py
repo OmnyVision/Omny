@@ -67,7 +67,7 @@ def stop_before_ack(p, child):
     child.send_signal(signal.SIGSTOP)
 
 
-def agent_replay(p, folder, direct_address=None):
+def agent_replay(p, folder, direct_address=None, replacement=None):
     fixture = folder / 'source.log'
     fixture.touch()
     cert = folder / 'agent'
@@ -101,6 +101,8 @@ def agent_replay(p, folder, direct_address=None):
         until(lambda: log_count() == '1')
     require(any(r[2]=='log data' for r in rows('queue')), 'agent consumed lost ACK')
     pending=sum(len(row[3]) for row in rows('queue') if row[2]=='log data')
+    if replacement:
+        (replacement / 'omny-agent').replace(folder / 'omny-agent')
     started=time.monotonic()
     with process(folder, 'agent', config):
         until(lambda: not any(r[2]=='log data' for r in rows('queue')))
@@ -120,7 +122,7 @@ def agent_replay(p, folder, direct_address=None):
     print('Agent outbox replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)
 
 
-def proxy_replay(p, folder, outage_host_id=None):
+def proxy_replay(p, folder, outage_host_id=None, replacement=None, check_ownership=False):
     tcp, health = free_port(), free_port()
     cert = folder/'proxy'
     cfg = dict(name='stage2-proxy', server=f'127.0.0.1:{p.port(9090)}',
@@ -184,10 +186,28 @@ def proxy_replay(p, folder, outage_host_id=None):
             stop_before_ack(p, child)
         until(lambda: new_sql(p,"SELECT count(*) FROM vm_logs WHERE source='spool'") == '2')
         require(p.sql("SELECT count(*) FROM history_uint WHERE sample_id LIKE 'spool-%'")=='2','mixed metric commit')
+    if replacement:
+        (replacement / 'omny-proxy').replace(folder / 'omny-proxy')
     started=time.monotonic()
-    with process(folder,'proxy',cfg):
+    with process(folder, 'proxy',cfg):
         until(lambda: status().get('last_success',0)>0 and status().get('queue')==0)
         require(status()['rejected']==0,'spool rejected replay')
+        if check_ownership:
+            # The proxy ACK transfers responsibility before global arbitration.
+            for sample in ['proxy-collision', 'ol1:' + 'a'*32 + ':' + 'b'*32 + ':' + 'c'*64]:
+                accepted = []
+                for kind, fields in [('log data', dict(source='test', message='test')),
+                                     ('agent data', dict(key='stage1-metric', value='7'))]:
+                    row = dict(sample_id=sample, clock=int(time.time()), **fields)
+                    ack = line(tcp, dict(request=kind, host='stage1-main', batch_id='check', data=[row]))
+                    accepted.append(ack.get('results', [{}])[0].get('status') == 'stored')
+                require(accepted == [len(sample) <= 128]*2, 'unexpected proxy admission')
+                print('Proxy admission (log, metric)', len(sample), accepted, flush=True)
+            until(lambda: status().get('queue') == 0 and status().get('rejected', 0) > 0)
+            log = new_sql(p, "SELECT count(*) FROM log_receipts WHERE sample_id='proxy-collision'")
+            metric = p.sql("SELECT count(*) FROM ingest_receipts WHERE sample_id='proxy-collision'")
+            require(int(log)+int(metric) == 1, 'double final ACK')
+            print('Final receipts (log, metric)', log, metric, flush=True)
     require(new_sql(p,"SELECT count(*) FROM vm_logs WHERE source='spool'")=='2','duplicate logs')
     require(p.sql("SELECT count(*) FROM history_uint WHERE sample_id LIKE 'spool-%'")=='2','duplicate metrics')
     print('Mixed proxy spool replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)

@@ -89,13 +89,21 @@ def independent_services(p, folder):
     print('OmnyLogs stopped: PDF report, SNMP trap delivery and history import OK', flush=True)
 
 
-def main():
+def main(clients=ROOT, receivers=None, upgrade=False, after_replay=None):
     name = 'omny-direct-' + secrets.token_hex(4)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
-        for service in ('agent', 'proxy', 'webservice', 'gateway', 'migrate'):
+        mixed = clients != ROOT or receivers is not None
+        services_to_build = ('agent', 'proxy') if mixed else ('agent', 'proxy', 'webservice', 'gateway', 'migrate')
+        replacement = folder / 'upgrade' if upgrade else None
+        if replacement:
+            replacement.mkdir()
+        for service in services_to_build:
             run('go', 'build', '-o', folder / ('omny-' + service), './cmd/omny-' + service,
-                cwd=ROOT / ('Omny' + service.title()))
+                cwd=clients / ('Omny' + service.title()))
+            if replacement:
+                run('go', 'build', '-o', replacement / ('omny-' + service), './cmd/omny-' + service,
+                    cwd=ROOT / ('Omny' + service.title()))
         config = model(folder, name)
         agent_port, proxy_port = free_port(), free_port()
         while proxy_port == agent_port:
@@ -110,6 +118,9 @@ def main():
             services[service]['image'] = os.getenv('STAND_LOGS_IMAGE', 'omny-logs:stage4')
         server = services['omny-server']
         server['image'] = os.getenv('STAND_SERVER_IMAGE', 'omny-server:logs-stage5')
+        if receivers:
+            server['image'], logs['image'] = receivers
+            services['logs-migrate']['image'] = logs['image']
         server['ports'].append('127.0.0.1::10051')
         path = folder / 'server.yaml'
         source = path.read_text().replace('name: stage2-proxy}', f'name: stage2-proxy, logs_address: "127.0.0.1:{proxy_port}"}}')
@@ -126,8 +137,12 @@ def main():
             run(*p.command, 'restart', 'omny-server')
             p.up('omny-server', 'omny-logs')
             p.sql("UPDATE logs_route SET mode='paused'")
-            agent_replay(p, folder, agent_address)
-            proxy_replay(p, folder, outage_host_id=host)
+            agent_replay(p, folder, agent_address, replacement)
+            proxy_replay(p, folder, outage_host_id=None if mixed else host, replacement=replacement, check_ownership=upgrade)
+            if after_replay:
+                after_replay(p, folder, config)
+            if mixed:
+                return
             require(p.sql("SELECT to_regclass('public.vm_logs') IS NULL") == 't', 'legacy log write')
             frontend_pages(p, host)
             independent_services(p, folder)

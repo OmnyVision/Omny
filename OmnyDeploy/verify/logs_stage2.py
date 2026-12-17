@@ -131,8 +131,8 @@ def process_crash(p, folder, after_claim):
     print(record,'OK',flush=True)
 
 
-def verify(p, folder):
-    p.up('omny-server','omny-frontend')
+def ingest_fixture(p, folder):
+    p.up('omny-server')
     password=secrets.token_hex(16)
     bootstrap(p,password)
     host,_=p.host_item('stage1-main','stage1-metric',7)
@@ -148,6 +148,12 @@ def verify(p, folder):
              STAGE2_RPC=address('omny-logs',9090),STAGE2_SERVER_RPC=address('omny-server',9090),
              STAGE2_TOKEN=p.token,STAGE2_HTTP=port(p,'omny-logs',8080),
              STAGE2_SERVER_DSN=server_dsn,STAGE2_LOGS_DSN=logs_dsn)
+    return env, password, host, other, address
+
+
+def verify(p, folder):
+    p.up("omny-frontend")
+    env,password,host,other,address=ingest_fixture(p, folder)
     def test(case):
         run('go','test','-count=1','-v','-timeout','90s','-run','^'+case+'$','./verify',env=env,cwd=ROOT/'OmnyLogs',timeout=200)
     test('TestNetworkIngest')

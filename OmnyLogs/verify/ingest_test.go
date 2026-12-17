@@ -244,6 +244,7 @@ func TestNetworkIngest(t *testing.T) {
 	res := tcp(t, protocol.Line, host, []protocol.LogEntry{row("race")}, false)
 	m := <-ch
 	must(t, m.ack, m.err)
+	t.Logf("race metric=%s log=%s", m.ack.Results[0].Status, res.Results[0].Status)
 	if m.ack.Results[0].Status == px.SampleResult_stored {
 		expect(t, res, "rejected")
 	} else if m.ack.Results[0].Reason == "sample_id_conflict" {
@@ -362,5 +363,38 @@ func TestControlOutage(t *testing.T) {
 	defer db.Close()
 	if count(t, db, "SELECT count(*) FROM log_receipts WHERE sample_id='offline'") != 0 {
 		t.Fatal("unconfirmed receipt")
+	}
+}
+
+// TestNetworkIngest dropped the TCP response. Reconstruct the exact payload
+// from the independent database connection after both receivers restarted.
+func TestCommitBeforeLostACK(t *testing.T) {
+	if os.Getenv("STAGE2_CERTS") == "" {
+		t.Skip("verify-logs-ownership")
+	}
+	ctx := t.Context()
+	db, err := pgxpool.New(ctx, os.Getenv("STAGE2_LOGS_DSN"))
+	must(t, db, err)
+	defer db.Close()
+	id := "lost-ack"
+	var clock int64
+	if err := db.QueryRow(ctx, "SELECT clock FROM vm_logs WHERE sample_id=$1", id).Scan(&clock); err != nil {
+		t.Fatal(err)
+	}
+	hostid, err := strconv.ParseUint(os.Getenv("STAGE2_HOST"), 10, 64)
+	must(t, hostid, err)
+	control := px.NewProxyServiceClient(client(t, "STAGE2_SERVER_RPC", "proxy", "omny-server"))
+	conf, err := control.GetConfig(ctx, &px.ProxyConfigRequest{Name: "stage2-proxy", SupportsLogs: true})
+	must(t, conf, err)
+	logs := pb.NewLogsServiceClient(client(t, "STAGE2_RPC", "proxy", "omny-logs"))
+	a, err := logs.WriteProxy(ctx, &px.ProxyData{Host: "stage1-main", Hostid: hostid, ConfigId: conf.ConfigId, BatchId: "after-restart", Logs: []*px.ProxyLog{{SampleId: id, Source: "test", Message: id, Clock: clock, Severity: "INFO"}}})
+	must(t, a, err)
+	if len(a.Results) != 1 || a.Results[0].Status != px.SampleResult_stored {
+		t.Fatal(a)
+	}
+	for _, table := range []string{"log_receipts", "vm_logs"} {
+		if count(t, db, "SELECT count(*) FROM "+table+" WHERE sample_id=$1", id) != 1 {
+			t.Fatal(table)
+		}
 	}
 }
