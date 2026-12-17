@@ -18,14 +18,14 @@ from stand import DEPLOY, Project, bootstrap, output, require, run, until
 ROOT = DEPLOY.parent
 
 
-def identities(directory):
+def identities(directory, extra=()):
     def openssl(*args):
         run('openssl', *args, cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=stage2-ca',
             '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign',
             '-keyout','ca.key','-out','ca.crt')
     fingerprints = {}
-    for name in ('omny-server','omny-logs','agent','proxy'):
+    for name in ('omny-server','omny-logs','agent','proxy',*extra):
         folder = directory / name
         folder.mkdir()
         shutil.copy(directory/'ca.crt',folder/'ca.crt')
@@ -42,8 +42,9 @@ def identities(directory):
     return fingerprints
 
 
-def model(directory, name):
-    ids=identities(directory)
+def model(directory, name, ids=None):
+    if ids is None:
+        ids=identities(directory)
     source=(DEPLOY/'config/omny-server.yaml').read_text()
     source+='\ntls:\n  mode: cert\n  cert_file: /etc/omny/tls/tls.crt\n  key_file: /etc/omny/tls/tls.key\n  ca_file: /etc/omny/tls/ca.crt\n'
     source+=f'logs_control_fingerprint: "{ids["omny-logs"]}"\n'

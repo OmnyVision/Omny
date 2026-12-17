@@ -45,3 +45,7 @@ docker compose exec -T omny-logs printenv LOGS_RETENTION_DAYS
 docker compose exec -T postgres-logs psql -U postgres -d omny_logs -c 'SELECT paused, retention_enabled FROM logs_transfer_gate'
 docker compose exec -T omny-logs wget -qO- http://127.0.0.1:8080/readyz
 ```
+
+### Служебный снимок
+
+В режиме LOGS_CONTROL_ADDR дополнительно работает фоновый получатель снимка через существующие LOGS_TLS_CA, LOGS_TLS_CERT и LOGS_TLS_KEY. Адрес должен совпадать с SAN Server. Используется LOGS_WRITER_DSN. Отдельных портов и обязательных переменных нет. Срок доверия, диагностика и границы локального решения описаны в [OmnyLogs](../../OmnyLogs/README.md#снимок-прав-источников-is-33). Схема 5 требует повторной выдачи прав и согласованной остановки старых процессов.

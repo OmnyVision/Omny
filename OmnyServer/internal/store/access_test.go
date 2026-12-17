@@ -1,0 +1,119 @@
+package store
+
+import (
+	"bytes"
+	"io"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/proto"
+	"omny.dev/proto/access"
+	pb "omny.dev/proto/logs/v1"
+	proxy "omny.dev/proto/proxy/v1"
+)
+
+func TestAccessSnapshotProjection(t *testing.T) {
+	c := &proxy.ProxyConfig{ConfigId: "C", LogsAddress: "redacted-address", Hosts: []*proxy.ProxyHost{{Hostid: 1, Name: "vm", AcceptsLogs: true}, {Hostid: 2, Name: "redacted-host"}}}
+	raw, err := proto.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b access.Builder
+	if project(&b, 77, "C", raw) != nil || project(&b, 77, "other", raw) == nil || project(&b, 77, "C", []byte{255}) == nil {
+		t.Fatal("history")
+	}
+	frames, err := b.Build(1, &pb.AccessHeader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := access.Encode(frames)
+	if err != nil || bytes.Contains(data, []byte("redacted")) || len(frames[1].Rows) != 2 {
+		t.Fatal("projection")
+	}
+	c.Hosts = append(c.Hosts, c.Hosts[0])
+	raw, _ = proto.Marshal(c)
+	if project(&b, 77, "C", raw) == nil {
+		t.Fatal("duplicate id")
+	}
+}
+
+func TestAccessSnapshotConsistentCut(t *testing.T) {
+	db := trendTestStore(t)
+	ctx := t.Context()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO hosts(name,proxyid) SELECT 'vm-'||n,77 FROM generate_series(1,600)n")
+	first, err := db.LogChanges(ctx, 0)
+	if err != nil || len(first.Events) != 256 || first.HighWater != 600 {
+		t.Fatal(err)
+	}
+	rest, err := db.LogChanges(ctx, 512)
+	if err != nil || len(rest.Events) != 88 {
+		t.Fatal(err)
+	}
+	_, err = db.pool.CopyFrom(ctx, pgx.Identifier{"proxy_snapshots"}, []string{"proxy_id", "config_id", "body"}, pgx.CopyFromSlice(2000, func(i int) ([]any, error) {
+		key := strconv.Itoa(i)
+		raw, e := proto.Marshal(&proxy.ProxyConfig{ConfigId: key, Hosts: []*proxy.ProxyHost{{Hostid: 1, Name: "vm-1", AcceptsLogs: true}}})
+		return []any{int64(77), key, raw}, e
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := func(epoch int64) []*pb.AccessFrame {
+		t.Helper()
+		started := time.Now()
+		h := &pb.AccessHeader{Schema: 1, PolicyHash: bytes.Repeat([]byte{byte(epoch)}, 32), Epoch: epoch, Challenge: make([]byte, 32)}
+		var builder access.Builder
+		g, e := db.AccessCut(ctx, h, &builder, started.Add(time.Hour))
+		if e != nil {
+			t.Fatal(e)
+		}
+		f, e := builder.Build(g, h)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Logf("generation %d, %d pages, %s", g, len(f)-2, time.Since(started))
+		return f
+	}
+	f := cut(1)
+	exec("UPDATE hosts SET proxyid=88 WHERE hostid=1")
+	g := cut(1)
+	if f[0].Header.Revision != g[0].Header.Revision || bytes.Equal(f[0].Header.ContentHash, g[0].Header.ContentHash) {
+		t.Fatal("proxy-only change")
+	}
+	i := 0
+	_, err = access.Receive(func() (*pb.AccessFrame, error) {
+		if i == 2 {
+			exec("DELETE FROM hosts WHERE hostid=1; INSERT INTO hosts(name) VALUES('vm-1')")
+			next := cut(2)
+			if db.AccessCurrent(ctx, g[0].Header) || !db.AccessCurrent(ctx, next[0].Header) {
+				t.Fatal("policy fence")
+			}
+			if !next[1].Rows[0].Deleted || !next[3].Rows[88].Reused {
+				t.Fatal("incarnation")
+			}
+			online, e := db.LogHost(ctx, 0, "vm-1")
+			if e != nil || online.Hostid != 601 {
+				t.Fatal(online, e)
+			}
+		}
+		if i == len(g) {
+			return nil, io.EOF
+		}
+		frame := g[i]
+		i++
+		return frame, nil
+	}, g[0].Header.Challenge, func(*pb.AccessFrame) error { return nil })
+	if err != nil || g[1].Rows[0].Deleted || g[1].Rows[0].ProxyId != 88 {
+		t.Fatal(err)
+	}
+	if _, err = db.AccessCut(ctx, f[0].Header, new(access.Builder), time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("stale policy")
+	}
+}

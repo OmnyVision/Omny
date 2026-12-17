@@ -28,3 +28,7 @@ verify-logs-transfer:
 .PHONY: verify-logs-direct
 verify-logs-direct:
 	python3 verify/logs_stage5.py
+
+.PHONY: verify-logs-snapshot
+verify-logs-snapshot:
+	python3 verify/logs_snapshot.py

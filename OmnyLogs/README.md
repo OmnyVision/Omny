@@ -6,7 +6,7 @@ OmnyLogs обслуживает GET /api/v1/logs из отдельной Postgre
 
 Используйте новый локальный Compose-проект с пустыми томами. Для БД OmnyServer этот стенд закрепляет образ TimescaleDB по digest: штатная версия 2.16.1 отклоняет создание уникального индекса в существующей миграции 00023 на сжатой гипертаблице. Для БД OmnyLogs используется PostgreSQL 16.
 
-Из OmnyDeploy задайте POSTGRES_PASSWORD и JWT_SECRET для существующего сервера, а также независимые LOGS_ADMIN_PASSWORD, LOGS_MIGRATOR_PASSWORD и LOGS_READER_PASSWORD для отдельной БД. Первый запуск создаёт БД omny_logs и роли. Мигратор последовательно применяет версии 1 и 2 в транзакции. При повторном запуске он сверяет версию. Пользователь logs_reader имеет SELECT на прикладные таблицы.
+Из OmnyDeploy задайте POSTGRES_PASSWORD и JWT_SECRET для существующего сервера, а также независимые LOGS_ADMIN_PASSWORD, LOGS_MIGRATOR_PASSWORD и LOGS_READER_PASSWORD для отдельной БД. Первый запуск создаёт БД omny_logs и роли. Мигратор последовательно применяет версии 1–5 в транзакции. При повторном запуске он сверяет версию. Пользователь logs_reader читает vm_logs, log_hosts и logs_schema_version.
 
 ```sh
 docker compose -p omny-logs-local -f docker-compose.yml -f docker-compose.logs.yml up -d --build omny-server omny-logs omny-frontend
@@ -137,3 +137,34 @@ python3 OmnyDeploy/verify/logs_stage3.py
 ## Проверка прямой доставки
 
 Соберите текущий OmnyServer с тегом `omny-server:logs-stage5` и OmnyLogs с тегом `omny-logs:stage4` либо передайте свои образы в `STAND_SERVER_IMAGE` и `STAND_LOGS_IMAGE`. Для проверки страниц нужен образ OmnyFrontend с тегом `omny-frontend:logs-stage1` либо переменная `STAND_FRONTEND_IMAGE`. Для `make -C OmnyDeploy verify-logs-direct` нужны Docker Compose, Go с CGO, OpenSSL, Python 3 и утилита `snmptrap` из Net-SNMP. Проверка поднимает две отдельные БД, воспроизводит повторную доставку агента и прокси после потери подтверждения и проверяет работу остальных сервисов при остановленном OmnyLogs.
+
+## Снимок прав источников (IS-33)
+
+В режиме приёма Logs с интервалом 14–15 с (случайный сдвиг до секунды между репликами) запрашивает полный снимок на существующем mTLS-соединении. На попытку отведено 10 с. Загрузки одного процесса последовательны. Начальная Sync, запись, ClaimLogIDs и HTTP-проверка хоста по-прежнему требуют Server. При отсутствии нового RPC у Server метрика unsupported растёт. Снимок не открывает автономный режим.
+
+Для #35 доступны Service.Local.LookupLocal(ctx, id) и Service.Local.ResolveLocal(ctx, source, snapshot.VerifiedIdentity(state)). Передавайте tls.ConnectionState проверенного исходного соединения. Одного отпечатка адаптера или строки из Forward недостаточно. Поля Decision включают Category, Reason, HostID, Deleted, Generation и Until. Known с Deleted=true запрещает новую запись. Denied означает доказанный source_mismatch. Unknown требует повторной проверки, в частности при assignment_unavailable и incarnation_unconfirmed. ID проверяется отдельно от JWT и квитанций. Старую очередь прокси разрешает точная историческая пара владельца и config_id при действующем binding. Для переиспользованного имени прямого агента нужна отдельная авторизация на конкретный новый hostid. Текущий онлайн Resolve такого доказательства не предоставляет.
+
+Попытка готовится в памяти и теряется при аварии. После подтверждённого заголовка общий максимум high и barrier в logs_access исключают возврат к другому содержимому. Полный образ, его digest, revision и generation заменяются одним UPDATE с synchronous_commit=on после seal и EOF. Триггер переноса действует на оба UPDATE. Старые версии освобождает PostgreSQL MVCC. Запись образа создаёт нагрузку на WAL и TOAST. Проверяйте autovacuum и место на диске. Индексы по имени, ID, правилам, привязкам и назначениям находятся в неизменяемом объекте процесса. Одна SQL-проверка сверяет его с обеими версиями и с независимыми logs_sync и log_hosts. Обновление другой реплики с тем же содержимым не продлевает собственное доверие. Смена данных блокирует прежний объект до собственного успешного обновления. Пул logs_reader для этого не подходит.
+
+Схема 5 сверяет источник через представление `logs_access_source`. Если история переносов пуста и `installed_run` не задан, первый проверенный заголовок закрепляет UUID установки. До запуска проверьте адрес и сертификат Server. Если история есть, необходим завершённый перенос и точное совпадение с UUID указанного запуска. При несовпадении остановите приём и сверьте обе БД и адрес Server по [инструкции восстановления](../OmnyDeploy/backup/README.md#is-33). Автоматической перепривязки нет.
+
+При изменении `paused` или `installed_run` PostgreSQL увеличивает `transfer_epoch`. Даже если процесс пропустил паузу, прежний снимок становится недействительным. После возобновления каждой реплике требуется новая полная загрузка. При изменении содержимого или номера переноса `invalid_through` запоминает предыдущий максимум поколений. Объект процесса с поколением не выше этой границы остаётся недействительным даже при возврате прежнего хеша. Обрыв обычного обновления с тем же содержимым сохраняет только исходный остаток срока.
+
+В /metrics смотрите ingest.snapshot. Поля lease.trusted, age_ms, remaining_ms, cursor и last_success (Unix seconds), счётчик failures и фиксированные причины не содержат идентификаторов источников. Перед первым успехом last_success отсутствует. Проверяйте и состояние реплик, и строку БД.
+
+```sql
+SELECT high, generation, invalid_through, epoch, revision, observed_transfer,
+       transfer_epoch, paused, origin, expected_origin, content=barrier AS same_hash,
+       to_timestamp(issued_ms/1000.0), to_timestamp(expires_ms/1000.0)
+FROM logs_access LEFT JOIN logs_access_source ON true;
+```
+
+Срок отсчитывается от transaction_timestamp() БД Server. Верхняя граница 60 с, дополнительно действуют сроки цепочек TLS сервиса и источника. При now + 2 с >= Until доверия нет. Синхронизируйте все узлы и БД, допустимое относительное расхождение 2 с. При нормальной связи и первой удачной попытке отзыв после активации виден за интервал опроса плюс доставку (до 25 с). При обрыве, задержке активации на устаревшей реплике или ошибке действует только исходный предел до 60 с от последнего допустимого среза. Если старым процессам всё ещё разрешён выпуск до активации, окно от редактирования файла не ограничено. При расхождении локального и серверного времени Logs, скачке относительно монотонных часов или истечении срока объект сбрасывается до следующего подтверждения. Синхронный неверный ход всех часов нельзя установить из самих БД.
+
+Порядок [обновления и восстановления](../OmnyDeploy/backup/README.md#is-33) обязателен. Проверка из корня требует локальные исторические образы omny-logs:stage4 и omny-server:logs-stage4, Go с CGO, OpenSSL, Python 3 и Docker Compose.
+
+```sh
+docker build -t omny-server:is33 -f OmnyServer/Dockerfile .
+docker build -t omny-logs:is33 -f OmnyLogs/Dockerfile .
+make -C OmnyDeploy verify-logs-snapshot
+```

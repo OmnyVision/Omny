@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"omny.dev/logs/internal/snapshot"
 	"omny.dev/pkg/protocol"
 	pb "omny.dev/proto/logs/v1"
 )
@@ -27,10 +28,12 @@ var metrics = expvar.NewMap("log_ingest")
 
 type Service struct {
 	pb.UnimplementedLogsServiceServer
-	DB      *pgxpool.Pool
-	Control pb.LogsControlClient
-	Adapter string
-	Slots   chan struct{}
+	DB        *pgxpool.Pool
+	Control   pb.LogsControlClient
+	Local     *snapshot.Reader
+	snapshots pb.AccessSnapshotsClient
+	Adapter   string
+	Slots     chan struct{}
 }
 type sample struct {
 	entry  protocol.LogEntry

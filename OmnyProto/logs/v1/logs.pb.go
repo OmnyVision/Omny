@@ -22,6 +22,64 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type AccessRow_Kind int32
+
+const (
+	AccessRow_HOST       AccessRow_Kind = 0
+	AccessRow_INGEST     AccessRow_Kind = 1
+	AccessRow_AGENT      AccessRow_Kind = 2
+	AccessRow_BINDING    AccessRow_Kind = 3
+	AccessRow_ASSIGNMENT AccessRow_Kind = 4
+	AccessRow_GRANT      AccessRow_Kind = 5
+)
+
+// Enum value maps for AccessRow_Kind.
+var (
+	AccessRow_Kind_name = map[int32]string{
+		0: "HOST",
+		1: "INGEST",
+		2: "AGENT",
+		3: "BINDING",
+		4: "ASSIGNMENT",
+		5: "GRANT",
+	}
+	AccessRow_Kind_value = map[string]int32{
+		"HOST":       0,
+		"INGEST":     1,
+		"AGENT":      2,
+		"BINDING":    3,
+		"ASSIGNMENT": 4,
+		"GRANT":      5,
+	}
+)
+
+func (x AccessRow_Kind) Enum() *AccessRow_Kind {
+	p := new(AccessRow_Kind)
+	*p = x
+	return p
+}
+
+func (x AccessRow_Kind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AccessRow_Kind) Descriptor() protoreflect.EnumDescriptor {
+	return file_logs_proto_enumTypes[0].Descriptor()
+}
+
+func (AccessRow_Kind) Type() protoreflect.EnumType {
+	return &file_logs_proto_enumTypes[0]
+}
+
+func (x AccessRow_Kind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AccessRow_Kind.Descriptor instead.
+func (AccessRow_Kind) EnumDescriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{9, 0}
+}
+
 type ForwardRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Batch         *v1.ProxyData          `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
@@ -412,6 +470,410 @@ func (x *ChangesPage) GetHighWater() int64 {
 	return 0
 }
 
+type AccessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Challenge     []byte                 `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessRequest) Reset() {
+	*x = AccessRequest{}
+	mi := &file_logs_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessRequest) ProtoMessage() {}
+
+func (x *AccessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_logs_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessRequest.ProtoReflect.Descriptor instead.
+func (*AccessRequest) Descriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *AccessRequest) GetChallenge() []byte {
+	if x != nil {
+		return x.Challenge
+	}
+	return nil
+}
+
+type AccessHeader struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Schema         uint32                 `protobuf:"varint,1,opt,name=schema,proto3" json:"schema,omitempty"`
+	Installation   string                 `protobuf:"bytes,2,opt,name=installation,proto3" json:"installation,omitempty"`
+	Epoch          int64                  `protobuf:"varint,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Revision       int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	IssuedMs       int64                  `protobuf:"varint,5,opt,name=issued_ms,json=issuedMs,proto3" json:"issued_ms,omitempty"`
+	ExpiresMs      int64                  `protobuf:"varint,6,opt,name=expires_ms,json=expiresMs,proto3" json:"expires_ms,omitempty"`
+	RestrictIngest bool                   `protobuf:"varint,7,opt,name=restrict_ingest,json=restrictIngest,proto3" json:"restrict_ingest,omitempty"`
+	RestrictAgent  bool                   `protobuf:"varint,8,opt,name=restrict_agent,json=restrictAgent,proto3" json:"restrict_agent,omitempty"`
+	PolicyHash     []byte                 `protobuf:"bytes,9,opt,name=policy_hash,json=policyHash,proto3" json:"policy_hash,omitempty"`
+	ContentHash    []byte                 `protobuf:"bytes,10,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	Challenge      []byte                 `protobuf:"bytes,11,opt,name=challenge,proto3" json:"challenge,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AccessHeader) Reset() {
+	*x = AccessHeader{}
+	mi := &file_logs_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessHeader) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessHeader) ProtoMessage() {}
+
+func (x *AccessHeader) ProtoReflect() protoreflect.Message {
+	mi := &file_logs_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessHeader.ProtoReflect.Descriptor instead.
+func (*AccessHeader) Descriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *AccessHeader) GetSchema() uint32 {
+	if x != nil {
+		return x.Schema
+	}
+	return 0
+}
+
+func (x *AccessHeader) GetInstallation() string {
+	if x != nil {
+		return x.Installation
+	}
+	return ""
+}
+
+func (x *AccessHeader) GetEpoch() int64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *AccessHeader) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AccessHeader) GetIssuedMs() int64 {
+	if x != nil {
+		return x.IssuedMs
+	}
+	return 0
+}
+
+func (x *AccessHeader) GetExpiresMs() int64 {
+	if x != nil {
+		return x.ExpiresMs
+	}
+	return 0
+}
+
+func (x *AccessHeader) GetRestrictIngest() bool {
+	if x != nil {
+		return x.RestrictIngest
+	}
+	return false
+}
+
+func (x *AccessHeader) GetRestrictAgent() bool {
+	if x != nil {
+		return x.RestrictAgent
+	}
+	return false
+}
+
+func (x *AccessHeader) GetPolicyHash() []byte {
+	if x != nil {
+		return x.PolicyHash
+	}
+	return nil
+}
+
+func (x *AccessHeader) GetContentHash() []byte {
+	if x != nil {
+		return x.ContentHash
+	}
+	return nil
+}
+
+func (x *AccessHeader) GetChallenge() []byte {
+	if x != nil {
+		return x.Challenge
+	}
+	return nil
+}
+
+type AccessRow struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kind          AccessRow_Kind         `protobuf:"varint,1,opt,name=kind,proto3,enum=omny.logs.v1.AccessRow_Kind" json:"kind,omitempty"`
+	Hostid        int64                  `protobuf:"varint,2,opt,name=hostid,proto3" json:"hostid,omitempty"`
+	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Revision      int64                  `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	Deleted       bool                   `protobuf:"varint,5,opt,name=deleted,proto3" json:"deleted,omitempty"`
+	Reused        bool                   `protobuf:"varint,6,opt,name=reused,proto3" json:"reused,omitempty"`
+	Fingerprint   string                 `protobuf:"bytes,7,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	ProxyId       int64                  `protobuf:"varint,8,opt,name=proxy_id,json=proxyId,proto3" json:"proxy_id,omitempty"`
+	ConfigId      string                 `protobuf:"bytes,9,opt,name=config_id,json=configId,proto3" json:"config_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessRow) Reset() {
+	*x = AccessRow{}
+	mi := &file_logs_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessRow) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessRow) ProtoMessage() {}
+
+func (x *AccessRow) ProtoReflect() protoreflect.Message {
+	mi := &file_logs_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessRow.ProtoReflect.Descriptor instead.
+func (*AccessRow) Descriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AccessRow) GetKind() AccessRow_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return AccessRow_HOST
+}
+
+func (x *AccessRow) GetHostid() int64 {
+	if x != nil {
+		return x.Hostid
+	}
+	return 0
+}
+
+func (x *AccessRow) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AccessRow) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *AccessRow) GetDeleted() bool {
+	if x != nil {
+		return x.Deleted
+	}
+	return false
+}
+
+func (x *AccessRow) GetReused() bool {
+	if x != nil {
+		return x.Reused
+	}
+	return false
+}
+
+func (x *AccessRow) GetFingerprint() string {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return ""
+}
+
+func (x *AccessRow) GetProxyId() int64 {
+	if x != nil {
+		return x.ProxyId
+	}
+	return 0
+}
+
+func (x *AccessRow) GetConfigId() string {
+	if x != nil {
+		return x.ConfigId
+	}
+	return ""
+}
+
+type AccessSeal struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Counts        []uint32               `protobuf:"varint,1,rep,packed,name=counts,proto3" json:"counts,omitempty"` // exactly six counters in Kind order
+	Digest        []byte                 `protobuf:"bytes,2,opt,name=digest,proto3" json:"digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessSeal) Reset() {
+	*x = AccessSeal{}
+	mi := &file_logs_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessSeal) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessSeal) ProtoMessage() {}
+
+func (x *AccessSeal) ProtoReflect() protoreflect.Message {
+	mi := &file_logs_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessSeal.ProtoReflect.Descriptor instead.
+func (*AccessSeal) Descriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AccessSeal) GetCounts() []uint32 {
+	if x != nil {
+		return x.Counts
+	}
+	return nil
+}
+
+func (x *AccessSeal) GetDigest() []byte {
+	if x != nil {
+		return x.Digest
+	}
+	return nil
+}
+
+type AccessFrame struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Generation    int64                  `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
+	Number        uint32                 `protobuf:"varint,2,opt,name=number,proto3" json:"number,omitempty"` // header 0, pages 1..n, seal n+1
+	Header        *AccessHeader          `protobuf:"bytes,3,opt,name=header,proto3" json:"header,omitempty"`
+	Rows          []*AccessRow           `protobuf:"bytes,4,rep,name=rows,proto3" json:"rows,omitempty"`
+	Seal          *AccessSeal            `protobuf:"bytes,5,opt,name=seal,proto3" json:"seal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessFrame) Reset() {
+	*x = AccessFrame{}
+	mi := &file_logs_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessFrame) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessFrame) ProtoMessage() {}
+
+func (x *AccessFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_logs_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessFrame.ProtoReflect.Descriptor instead.
+func (*AccessFrame) Descriptor() ([]byte, []int) {
+	return file_logs_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AccessFrame) GetGeneration() int64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *AccessFrame) GetNumber() uint32 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *AccessFrame) GetHeader() *AccessHeader {
+	if x != nil {
+		return x.Header
+	}
+	return nil
+}
+
+func (x *AccessFrame) GetRows() []*AccessRow {
+	if x != nil {
+		return x.Rows
+	}
+	return nil
+}
+
+func (x *AccessFrame) GetSeal() *AccessSeal {
+	if x != nil {
+		return x.Seal
+	}
+	return nil
+}
+
 var File_logs_proto protoreflect.FileDescriptor
 
 const file_logs_proto_rawDesc = "" +
@@ -442,7 +904,55 @@ const file_logs_proto_rawDesc = "" +
 	"\vChangesPage\x12*\n" +
 	"\x06events\x18\x01 \x03(\v2\x12.omny.logs.v1.HostR\x06events\x12\x1d\n" +
 	"\n" +
-	"high_water\x18\x02 \x01(\x03R\thighWater2\xa0\x01\n" +
+	"high_water\x18\x02 \x01(\x03R\thighWater\"-\n" +
+	"\rAccessRequest\x12\x1c\n" +
+	"\tchallenge\x18\x01 \x01(\fR\tchallenge\"\xea\x02\n" +
+	"\fAccessHeader\x12\x16\n" +
+	"\x06schema\x18\x01 \x01(\rR\x06schema\x12\"\n" +
+	"\finstallation\x18\x02 \x01(\tR\finstallation\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\x03R\x05epoch\x12\x1a\n" +
+	"\brevision\x18\x04 \x01(\x03R\brevision\x12\x1b\n" +
+	"\tissued_ms\x18\x05 \x01(\x03R\bissuedMs\x12\x1d\n" +
+	"\n" +
+	"expires_ms\x18\x06 \x01(\x03R\texpiresMs\x12'\n" +
+	"\x0frestrict_ingest\x18\a \x01(\bR\x0erestrictIngest\x12%\n" +
+	"\x0erestrict_agent\x18\b \x01(\bR\rrestrictAgent\x12\x1f\n" +
+	"\vpolicy_hash\x18\t \x01(\fR\n" +
+	"policyHash\x12!\n" +
+	"\fcontent_hash\x18\n" +
+	" \x01(\fR\vcontentHash\x12\x1c\n" +
+	"\tchallenge\x18\v \x01(\fR\tchallenge\"\xe2\x02\n" +
+	"\tAccessRow\x120\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1c.omny.logs.v1.AccessRow.KindR\x04kind\x12\x16\n" +
+	"\x06hostid\x18\x02 \x01(\x03R\x06hostid\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
+	"\brevision\x18\x04 \x01(\x03R\brevision\x12\x18\n" +
+	"\adeleted\x18\x05 \x01(\bR\adeleted\x12\x16\n" +
+	"\x06reused\x18\x06 \x01(\bR\x06reused\x12 \n" +
+	"\vfingerprint\x18\a \x01(\tR\vfingerprint\x12\x19\n" +
+	"\bproxy_id\x18\b \x01(\x03R\aproxyId\x12\x1b\n" +
+	"\tconfig_id\x18\t \x01(\tR\bconfigId\"O\n" +
+	"\x04Kind\x12\b\n" +
+	"\x04HOST\x10\x00\x12\n" +
+	"\n" +
+	"\x06INGEST\x10\x01\x12\t\n" +
+	"\x05AGENT\x10\x02\x12\v\n" +
+	"\aBINDING\x10\x03\x12\x0e\n" +
+	"\n" +
+	"ASSIGNMENT\x10\x04\x12\t\n" +
+	"\x05GRANT\x10\x05\"<\n" +
+	"\n" +
+	"AccessSeal\x12\x16\n" +
+	"\x06counts\x18\x01 \x03(\rR\x06counts\x12\x16\n" +
+	"\x06digest\x18\x02 \x01(\fR\x06digest\"\xd4\x01\n" +
+	"\vAccessFrame\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x01 \x01(\x03R\n" +
+	"generation\x12\x16\n" +
+	"\x06number\x18\x02 \x01(\rR\x06number\x122\n" +
+	"\x06header\x18\x03 \x01(\v2\x1a.omny.logs.v1.AccessHeaderR\x06header\x12+\n" +
+	"\x04rows\x18\x04 \x03(\v2\x17.omny.logs.v1.AccessRowR\x04rows\x12,\n" +
+	"\x04seal\x18\x05 \x01(\v2\x18.omny.logs.v1.AccessSealR\x04seal2\xa0\x01\n" +
 	"\vLogsService\x12G\n" +
 	"\n" +
 	"WriteProxy\x12\x18.omny.proxy.v1.ProxyData\x1a\x1f.omny.proxy.v1.SendDataResponse\x12H\n" +
@@ -451,7 +961,9 @@ const file_logs_proto_rawDesc = "" +
 	"\aResolve\x12\x14.omny.logs.v1.Source\x1a\x12.omny.logs.v1.Host\x123\n" +
 	"\x06Lookup\x12\x15.omny.logs.v1.HostKey\x1a\x12.omny.logs.v1.Host\x123\n" +
 	"\vClaimLogIDs\x12\x11.omny.logs.v1.IDs\x1a\x11.omny.logs.v1.IDs\x12:\n" +
-	"\aChanges\x12\x14.omny.logs.v1.Cursor\x1a\x19.omny.logs.v1.ChangesPageB\x1fZ\x1domny.dev/proto/logs/v1;logsv1b\x06proto3"
+	"\aChanges\x12\x14.omny.logs.v1.Cursor\x1a\x19.omny.logs.v1.ChangesPage2T\n" +
+	"\x0fAccessSnapshots\x12A\n" +
+	"\x05Fetch\x12\x1b.omny.logs.v1.AccessRequest\x1a\x19.omny.logs.v1.AccessFrame0\x01B\x1fZ\x1domny.dev/proto/logs/v1;logsv1b\x06proto3"
 
 var (
 	file_logs_proto_rawDescOnce sync.Once
@@ -465,38 +977,51 @@ func file_logs_proto_rawDescGZIP() []byte {
 	return file_logs_proto_rawDescData
 }
 
-var file_logs_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_logs_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_logs_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_logs_proto_goTypes = []any{
-	(*ForwardRequest)(nil),      // 0: omny.logs.v1.ForwardRequest
-	(*Source)(nil),              // 1: omny.logs.v1.Source
-	(*HostKey)(nil),             // 2: omny.logs.v1.HostKey
-	(*Host)(nil),                // 3: omny.logs.v1.Host
-	(*IDs)(nil),                 // 4: omny.logs.v1.IDs
-	(*Cursor)(nil),              // 5: omny.logs.v1.Cursor
-	(*ChangesPage)(nil),         // 6: omny.logs.v1.ChangesPage
-	(*v1.ProxyData)(nil),        // 7: omny.proxy.v1.ProxyData
-	(*v1.SendDataResponse)(nil), // 8: omny.proxy.v1.SendDataResponse
+	(AccessRow_Kind)(0),         // 0: omny.logs.v1.AccessRow.Kind
+	(*ForwardRequest)(nil),      // 1: omny.logs.v1.ForwardRequest
+	(*Source)(nil),              // 2: omny.logs.v1.Source
+	(*HostKey)(nil),             // 3: omny.logs.v1.HostKey
+	(*Host)(nil),                // 4: omny.logs.v1.Host
+	(*IDs)(nil),                 // 5: omny.logs.v1.IDs
+	(*Cursor)(nil),              // 6: omny.logs.v1.Cursor
+	(*ChangesPage)(nil),         // 7: omny.logs.v1.ChangesPage
+	(*AccessRequest)(nil),       // 8: omny.logs.v1.AccessRequest
+	(*AccessHeader)(nil),        // 9: omny.logs.v1.AccessHeader
+	(*AccessRow)(nil),           // 10: omny.logs.v1.AccessRow
+	(*AccessSeal)(nil),          // 11: omny.logs.v1.AccessSeal
+	(*AccessFrame)(nil),         // 12: omny.logs.v1.AccessFrame
+	(*v1.ProxyData)(nil),        // 13: omny.proxy.v1.ProxyData
+	(*v1.SendDataResponse)(nil), // 14: omny.proxy.v1.SendDataResponse
 }
 var file_logs_proto_depIdxs = []int32{
-	7, // 0: omny.logs.v1.ForwardRequest.batch:type_name -> omny.proxy.v1.ProxyData
-	3, // 1: omny.logs.v1.ChangesPage.events:type_name -> omny.logs.v1.Host
-	7, // 2: omny.logs.v1.LogsService.WriteProxy:input_type -> omny.proxy.v1.ProxyData
-	0, // 3: omny.logs.v1.LogsService.Forward:input_type -> omny.logs.v1.ForwardRequest
-	1, // 4: omny.logs.v1.LogsControl.Resolve:input_type -> omny.logs.v1.Source
-	2, // 5: omny.logs.v1.LogsControl.Lookup:input_type -> omny.logs.v1.HostKey
-	4, // 6: omny.logs.v1.LogsControl.ClaimLogIDs:input_type -> omny.logs.v1.IDs
-	5, // 7: omny.logs.v1.LogsControl.Changes:input_type -> omny.logs.v1.Cursor
-	8, // 8: omny.logs.v1.LogsService.WriteProxy:output_type -> omny.proxy.v1.SendDataResponse
-	8, // 9: omny.logs.v1.LogsService.Forward:output_type -> omny.proxy.v1.SendDataResponse
-	3, // 10: omny.logs.v1.LogsControl.Resolve:output_type -> omny.logs.v1.Host
-	3, // 11: omny.logs.v1.LogsControl.Lookup:output_type -> omny.logs.v1.Host
-	4, // 12: omny.logs.v1.LogsControl.ClaimLogIDs:output_type -> omny.logs.v1.IDs
-	6, // 13: omny.logs.v1.LogsControl.Changes:output_type -> omny.logs.v1.ChangesPage
-	8, // [8:14] is the sub-list for method output_type
-	2, // [2:8] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	13, // 0: omny.logs.v1.ForwardRequest.batch:type_name -> omny.proxy.v1.ProxyData
+	4,  // 1: omny.logs.v1.ChangesPage.events:type_name -> omny.logs.v1.Host
+	0,  // 2: omny.logs.v1.AccessRow.kind:type_name -> omny.logs.v1.AccessRow.Kind
+	9,  // 3: omny.logs.v1.AccessFrame.header:type_name -> omny.logs.v1.AccessHeader
+	10, // 4: omny.logs.v1.AccessFrame.rows:type_name -> omny.logs.v1.AccessRow
+	11, // 5: omny.logs.v1.AccessFrame.seal:type_name -> omny.logs.v1.AccessSeal
+	13, // 6: omny.logs.v1.LogsService.WriteProxy:input_type -> omny.proxy.v1.ProxyData
+	1,  // 7: omny.logs.v1.LogsService.Forward:input_type -> omny.logs.v1.ForwardRequest
+	2,  // 8: omny.logs.v1.LogsControl.Resolve:input_type -> omny.logs.v1.Source
+	3,  // 9: omny.logs.v1.LogsControl.Lookup:input_type -> omny.logs.v1.HostKey
+	5,  // 10: omny.logs.v1.LogsControl.ClaimLogIDs:input_type -> omny.logs.v1.IDs
+	6,  // 11: omny.logs.v1.LogsControl.Changes:input_type -> omny.logs.v1.Cursor
+	8,  // 12: omny.logs.v1.AccessSnapshots.Fetch:input_type -> omny.logs.v1.AccessRequest
+	14, // 13: omny.logs.v1.LogsService.WriteProxy:output_type -> omny.proxy.v1.SendDataResponse
+	14, // 14: omny.logs.v1.LogsService.Forward:output_type -> omny.proxy.v1.SendDataResponse
+	4,  // 15: omny.logs.v1.LogsControl.Resolve:output_type -> omny.logs.v1.Host
+	4,  // 16: omny.logs.v1.LogsControl.Lookup:output_type -> omny.logs.v1.Host
+	5,  // 17: omny.logs.v1.LogsControl.ClaimLogIDs:output_type -> omny.logs.v1.IDs
+	7,  // 18: omny.logs.v1.LogsControl.Changes:output_type -> omny.logs.v1.ChangesPage
+	12, // 19: omny.logs.v1.AccessSnapshots.Fetch:output_type -> omny.logs.v1.AccessFrame
+	13, // [13:20] is the sub-list for method output_type
+	6,  // [6:13] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_logs_proto_init() }
@@ -509,13 +1034,14 @@ func file_logs_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_logs_proto_rawDesc), len(file_logs_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   7,
+			NumEnums:      1,
+			NumMessages:   12,
 			NumExtensions: 0,
-			NumServices:   2,
+			NumServices:   3,
 		},
 		GoTypes:           file_logs_proto_goTypes,
 		DependencyIndexes: file_logs_proto_depIdxs,
+		EnumInfos:         file_logs_proto_enumTypes,
 		MessageInfos:      file_logs_proto_msgTypes,
 	}.Build()
 	File_logs_proto = out.File

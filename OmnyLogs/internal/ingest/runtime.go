@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"expvar"
 	"net"
 	"net/http"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"omny.dev/logs/internal/config"
+	"omny.dev/logs/internal/snapshot"
 	"omny.dev/logs/internal/store"
 	"omny.dev/pkg/protocol"
 	pb "omny.dev/proto/logs/v1"
@@ -44,7 +46,7 @@ func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 		return nil, nil, err
 	}
 	closeAll := func() { db.Close(); conn.Close() }
-	s := &Service{DB: db, Control: pb.NewLogsControlClient(conn), Adapter: c.Adapter, Slots: make(chan struct{}, 16)}
+	s := &Service{DB: db, Local: snapshot.New(db), snapshots: pb.NewAccessSnapshotsClient(conn), Control: pb.NewLogsControlClient(conn), Adapter: c.Adapter, Slots: make(chan struct{}, 16)}
 	if err := store.Ready(ctx, db); err != nil {
 		closeAll()
 		return nil, nil, err
@@ -74,6 +76,8 @@ func (s *Service) Run(ctx context.Context, c config.Config) error {
 	rpc := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig.Clone())), grpc.MaxRecvMsgSize(MaxBytes+128), grpc.MaxConcurrentStreams(16))
 	pb.RegisterLogsServiceServer(rpc, s)
 	group, ctx := errgroup.WithContext(ctx)
+	metrics.Set("snapshot", expvar.Get("log_snapshot"))
+	group.Go(func() error { s.Local.Run(ctx, s.snapshots); return nil })
 	group.Go(func() error { s.Workers(ctx, c.RetentionDays); return nil })
 	group.Go(func() error { return s.ServeTCP(ctx, tcp) })
 	group.Go(func() error { return rpc.Serve(lis) })

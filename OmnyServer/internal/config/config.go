@@ -15,6 +15,7 @@ type Config struct {
 	shared.Server          `yaml:",inline"`
 	AgentLogCertificates   map[string][]string     `yaml:"agent_log_certificates"`
 	AgentLogsAddresses     map[string]string       `yaml:"agent_logs_addresses"`
+	LogsAccessEpoch        int64                   `yaml:"logs_access_epoch"`
 	LogsControlListen      string                  `yaml:"logs_control_listen"`
 	LogsTLS                *shared.TLS             `yaml:"logs_tls"`
 	LogsControlFingerprint string                  `yaml:"logs_control_fingerprint"`
@@ -61,6 +62,9 @@ func Load(path string) (Config, error) {
 func (c Config) Validate() error {
 	if err := c.Server.Validate(); err != nil {
 		return err
+	}
+	if c.LogsAccessEpoch < 0 {
+		return fmt.Errorf("invalid logs_access_epoch")
 	}
 	if (c.LogsControlListen != "") != (c.LogsTLS != nil) || (c.LogsTLS != nil && c.LogsControlFingerprint == "") {
 		return fmt.Errorf("logs_control_listen, logs_tls and logs_control_fingerprint are required for a separate logs listener")
