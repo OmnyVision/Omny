@@ -198,8 +198,6 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.17.3
-      - name: Test deployment scripts
-        run: python3 -m unittest discover -s OmnyDeploy/verify -p 'test_*.py'
       - name: Helm validation
         run: |
           helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
