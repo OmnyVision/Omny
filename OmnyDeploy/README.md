@@ -26,11 +26,18 @@
 
 ### Использование
 
+Укажите имена хостов из `Hostname` агентов через пробел. Скрипты принимают имена из латинских букв, цифр, точек, дефисов и подчёркиваний. Пароль задайте через переменную окружения или введите в Bash без отображения на экране. Для подключения по сети используйте HTTPS.
+
 ```bash
-# 1. Отредактируйте список ВМ в начале скрипта (массив VMS).
-# 2. Запустите (BASE/USERNAME/PASSWORD можно переопределить через env):
-BASE=http://localhost:8080 bash scripts/provision_vms.sh
-BASE=http://localhost:8080 bash scripts/setup_lld.sh
+(
+  set -e
+  export BASE=http://localhost:8080 USERNAME=admin
+  read -rsp 'Пароль Omny: ' PASSWORD
+  echo
+  export PASSWORD
+  bash scripts/provision_vms.sh agent-01 agent-02
+  bash scripts/setup_lld.sh agent-01 agent-02
+)
 ```
 
 Скрипты идемпотентны: повторный запуск не создаёт дублей (хосты ищутся по имени,

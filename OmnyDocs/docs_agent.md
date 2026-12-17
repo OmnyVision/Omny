@@ -41,9 +41,9 @@
 ## 4. Конфигурация (YAML)
 
 ```yaml
-Server: "10.0.0.7"              # кто может опрашивать (пассивный режим)
-ServerActive: "10.0.0.7:10051"  # куда слать активные данные
-Hostname: "vm-CyberNova-2"
+Server: "10.20.0.10"              # кто может опрашивать (пассивный режим)
+ServerActive: "10.20.0.10:10051"  # куда слать активные данные
+Hostname: "agent-01"
 HostMetadata: "linux ubuntu"    # для авторегистрации
 ListenPort: 10050
 Timeout: 3

@@ -5,7 +5,8 @@
 ## Локально (демо)
 
 ```bash
-cd /Users/sergejdzafarov/Omny/OmnyDeploy
+# Из корня репозитория
+cd OmnyDeploy
 cp .env.example .env
 # Отредактируйте .env: обязательны POSTGRES_PASSWORD и JWT_SECRET.
 docker compose up -d --build

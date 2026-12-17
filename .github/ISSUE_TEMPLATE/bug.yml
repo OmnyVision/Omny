@@ -1,0 +1,27 @@
+name: Ошибка
+description: Сообщить о воспроизводимой ошибке в Omny
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Для уязвимостей используйте [SECURITY.md](https://github.com/OmnyVision/Omny/blob/main/SECURITY.md). Уберите секреты и персональные данные.
+  - type: input
+    id: version
+    attributes:
+      label: Компонент, версия или SHA и способ установки
+      placeholder: OmnyAgent v0.2.0, Linux amd64, Docker Compose
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как воспроизвести
+      description: Укажите начальное состояние и шаги на тестовом стенде.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Что ожидали и что произошло
+    validations:
+      required: true
