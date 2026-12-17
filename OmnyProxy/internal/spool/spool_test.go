@@ -38,7 +38,7 @@ func add(t *testing.T, s *Spool, e model.Entry) {
 
 func next(t *testing.T, s *Spool) *Batch {
 	t.Helper()
-	b, err := s.Next()
+	b, err := s.NextUnseen(nil)
 	if err != nil || b == nil {
 		t.Fatalf("next: %v %v", b, err)
 	}
@@ -55,10 +55,10 @@ func TestDelayedPartialAck(t *testing.T) {
 	reply := make(chan *pb.SendDataResponse)
 	done := make(chan error)
 	go func() {
-		b, err := s.Next()
+		b, err := s.NextUnseen(nil)
 		sent <- b
 		if err == nil {
-			err = s.Apply(b, <-reply)
+			_, err = s.ApplyResults(b, <-reply)
 		}
 		done <- err
 	}()
@@ -79,7 +79,7 @@ func TestDelayedPartialAck(t *testing.T) {
 		if len(b.Entries) != 1 || b.Entries[0].Value.SampleID != id {
 			t.Fatal(b)
 		}
-		if err := s.Apply(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: id, Status: pb.SampleResult_stored}}}); err != nil {
+		if _, err := s.ApplyResults(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: id, Status: pb.SampleResult_stored}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -127,20 +127,20 @@ func TestInvalidAckAndStorageFailure(t *testing.T) {
 	add(t, s, entry("A"))
 	b := next(t, s)
 	ack := &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: "A", Status: pb.SampleResult_stored}, {SampleId: "foreign", Status: pb.SampleResult_stored}}}
-	if s.Apply(b, ack) == nil || s.Stats().Queue != 1 {
+	if _, err := s.ApplyResults(b, ack); err == nil || s.Stats().Queue != 1 {
 		t.Fatal("applied invalid ack")
 	}
 	ack.Results = ack.Results[:1]
 	if err := os.Mkdir(s.path(b.Segment, "ack"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if s.Apply(b, ack) == nil || s.Writable() == nil || s.Append(entry("C")) == nil {
+	if _, err := s.ApplyResults(b, ack); err == nil || s.Writable() == nil || s.Append(entry("C")) == nil {
 		t.Fatal("service write failure ignored")
 	}
 	if err := os.Remove(s.path(b.Segment, "ack")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(b, ack); err != nil {
+	if _, err := s.ApplyResults(b, ack); err != nil {
 		t.Fatal(err)
 	}
 	s.limit = 64
@@ -265,7 +265,7 @@ func TestRecoverAfterSegmentUnlink(t *testing.T) {
 	if err := os.WriteFile(journal, []byte("journal"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if batch, err := s.Next(); batch != nil || err != nil {
+	if batch, err := s.NextUnseen(nil); batch != nil || err != nil {
 		t.Fatal(batch, err)
 	}
 	if _, err := os.Stat(journal); !errors.Is(err, os.ErrNotExist) {
@@ -307,7 +307,8 @@ func TestRouteAcknowledgementsStayWithHistoricalAssignment(t *testing.T) {
 		t.Fatal("incorrect route partition")
 	}
 	ack := func(b *Batch, id string) error {
-		return s.Apply(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: id, Status: pb.SampleResult_stored}}})
+		_, err := s.ApplyResults(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{{SampleId: id, Status: pb.SampleResult_stored}}})
+		return err
 	}
 	if ack(parts[0], "old") == nil {
 		t.Fatal("accepted a log acknowledgement for a metric")
@@ -351,7 +352,7 @@ func TestLogQuotaLeavesPhysicalMetricReserveAfterRestart(t *testing.T) {
 	}
 	b := next(t, s)
 	logsPart := b.Routes()[0]
-	if err := s.Apply(logsPart, &pb.SendDataResponse{BatchId: logsPart.ID, Results: []*pb.SampleResult{{SampleId: "confirmed", Status: pb.SampleResult_stored}}}); err != nil {
+	if _, err := s.ApplyResults(logsPart, &pb.SendDataResponse{BatchId: logsPart.ID, Results: []*pb.SampleResult{{SampleId: "confirmed", Status: pb.SampleResult_stored}}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.Stats(); st.Bytes <= st.PendingBytes || st.Queue != logs {
@@ -407,18 +408,18 @@ func TestRecoveredReadDoesNotClearFailedRejectionWrite(t *testing.T) {
 	b := next(t, s)
 	reject := &pb.SampleResult{SampleId: "a", Status: pb.SampleResult_rejected, Reason: strings.Repeat("x", 8<<20)}
 	ack := &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{reject}}
-	if err := s.Apply(b, ack); err == nil {
+	if _, err := s.ApplyResults(b, ack); err == nil {
 		t.Fatal("oversized rejection journal was written")
 	}
 	b = next(t, s)
-	if err := s.Apply(b, &pb.SendDataResponse{BatchId: b.ID}); err != nil {
+	if _, err := s.ApplyResults(b, &pb.SendDataResponse{BatchId: b.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if s.Writable() == nil || s.Append(entry("b")) == nil {
 		t.Fatal("a read or an ACK without a final result cleared the write fault")
 	}
 	reject.Reason = "invalid_value"
-	if err := s.Apply(b, ack); err != nil {
+	if _, err := s.ApplyResults(b, ack); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.Stats(); st.Queue != 0 || st.Rejected != 1 || s.Writable() != nil {
@@ -459,5 +460,40 @@ func TestAlternatingStreamsRecoverBothOpenSegments(t *testing.T) {
 				t.Fatal(i, e)
 			}
 		}
+	}
+}
+
+func TestLogACKReserveTracksJournalGrowth(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool")
+	s := openTest(t, path)
+	ids := []string{"left", "<&>", "last"}
+	for _, id := range ids {
+		e := entry(id)
+		e.Log = &protocol.LogEntry{Host: e.Host, SampleID: id, Source: "app", Clock: 100}
+		add(t, s, e)
+	}
+	budget := s.used + s.logACKReserve
+	for _, id := range []string{ids[1], ids[2], ids[0]} {
+		b := next(t, s)
+		if _, err := s.ApplyResults(b, &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{
+			{SampleId: id, Status: pb.SampleResult_stored},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if id == ids[0] {
+			break
+		}
+		if s.used+s.logACKReserve != budget {
+			t.Fatalf("after ACK %q: used=%d reserve=%d budget=%d", id, s.used, s.logACKReserve, budget)
+		}
+		s.Close()
+		s = openTest(t, path)
+		if s.used+s.logACKReserve != budget {
+			t.Fatalf("after restart: used=%d reserve=%d budget=%d", s.used, s.logACKReserve, budget)
+		}
+	}
+	defer s.Close()
+	if s.logACKReserve != 0 || s.Stats().Queue != 0 {
+		t.Fatal(s.logACKReserve, s.Stats())
 	}
 }

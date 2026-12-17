@@ -52,11 +52,11 @@ func TestRepeatLegacyImport(t *testing.T) {
 	if s.Stats().Queue != 2 {
 		t.Fatal(s.Stats())
 	}
-	a, err := s.Next()
+	a, err := s.NextUnseen(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b2, err := s.Next()
+	b2, err := s.NextUnseen(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

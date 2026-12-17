@@ -88,7 +88,8 @@ func TestReview36RetryDoesNotStarveOtherAssignments(t *testing.T) {
 }
 
 func TestReview36MetricReserveIsReusable(t *testing.T) {
-	p, cfg, remote := routeProxy(t, "")
+	p, cfg, _ := routeProxy(t, "")
+	var remote *routeSender
 	profile := p.cfg
 	p.Close()
 	profile.Spool.MaxSizeMB = 1
@@ -141,7 +142,7 @@ func TestReview36MetricReserveIsReusable(t *testing.T) {
 func TestReview36RecoveredDiskWithMissingRoute(t *testing.T) {
 	p, cfg, remote := routeProxy(t, "")
 	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
-	b, err := p.spool.Next()
+	b, err := p.spool.NextUnseen(nil)
 	if err != nil || b == nil {
 		t.Fatal(b, err)
 	}
@@ -172,11 +173,11 @@ func TestReview36MeasureMetricDelay(t *testing.T) {
 	for i := range 10 {
 		appendRouteEntry(t, p, fmt.Sprint("config", i), fmt.Sprint("L", i), true)
 	}
-	if _, err := p.spool.Next(); err != nil {
+	if _, err := p.spool.NextUnseen(nil); err != nil {
 		t.Fatal(err)
 	}
 	appendRouteEntry(t, p, cfg.ConfigId, "M2", false)
-	if _, err := p.spool.Next(); err != nil {
+	if _, err := p.spool.NextUnseen(nil); err != nil {
 		t.Fatal(err)
 	}
 	var delay time.Duration
@@ -200,7 +201,7 @@ func TestLogPhaseBudgetResumesUnsentAssignments(t *testing.T) {
 	for i := range 3 {
 		appendRouteEntry(t, p, fmt.Sprint("config", i), fmt.Sprint("L", i), true)
 	}
-	if _, err := p.spool.Next(); err != nil {
+	if _, err := p.spool.NextUnseen(nil); err != nil {
 		t.Fatal(err)
 	}
 	appendRouteEntry(t, p, cfg.ConfigId, "M2", false)

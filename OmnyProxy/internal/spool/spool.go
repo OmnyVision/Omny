@@ -25,6 +25,7 @@ type segment struct {
 	id            uint64
 	count         int
 	bytes, oldest int64
+	logACKReserve int64
 }
 
 type Stats struct {
@@ -54,6 +55,7 @@ type Spool struct {
 	mu             sync.Mutex
 	dir            string
 	limit, used    int64
+	logACKReserve  int64
 	seq, last      uint64
 	metrics, logs  segmentWriter
 	closed         map[uint64]segment
@@ -232,6 +234,20 @@ func (s *Spool) rotate(w *segmentWriter) error {
 	return nil
 }
 
+// A new journal needs the checkpoint wrapper, a 64-digit SHA-256 digest,
+// the offsets object and the newline written by json.Encoder.
+const firstACKOverhead = len(`{"Digest":"","Offsets":{}}`) + sha256.Size*2 + 1
+
+// Reserve only future growth. Existing journal bytes are already in s.used.
+func logACKGrowth(offset int64, sampleID string, first bool) int64 {
+	encoded, _ := json.Marshal(sampleID)
+	size := len(strconv.FormatInt(offset, 10)) + len(`"":`) + len(encoded)
+	if first {
+		return int64(size + firstACKOverhead)
+	}
+	return int64(size + 1) // comma
+}
+
 func (s *Spool) Append(e model.Entry) error {
 	if e.Enqueued == 0 {
 		e.Enqueued = time.Now().Unix()
@@ -251,16 +267,25 @@ func (s *Spool) Append(e model.Entry) error {
 	// Separate writers let a completed metric segment release both its
 	// frames and its ACK journal even when logs remain queued indefinitely.
 	w := &s.metrics
-	limit := s.admissionLimit()
 	if e.Log != nil {
 		w = &s.logs
-		limit -= (limit + 3) / 4
 	}
 	size := int64(len(frame))
-	if size > limit-s.used {
+	rotate := w.open.bytes+size > maxSegment || w.open.count >= maxCount
+	limit := s.admissionLimit()
+	var growth int64
+	if e.Log != nil {
+		limit -= (limit + 3) / 4
+		offset := w.open.bytes
+		if rotate {
+			offset = 0
+		}
+		growth = logACKGrowth(offset, e.Value.SampleID, offset == 0)
+	}
+	if size+growth > limit-s.used-s.logACKReserve {
 		return errors.New("spool quota exceeded")
 	}
-	if w.open.bytes+size > maxSegment || w.open.count >= maxCount {
+	if rotate {
 		if err = s.rotate(w); err != nil {
 			s.fault = err
 			return err
@@ -295,6 +320,8 @@ func (s *Spool) Append(e model.Entry) error {
 	}
 	w.open.bytes += int64(n)
 	w.open.count++
+	w.open.logACKReserve += growth
+	s.logACKReserve += growth
 	s.used += int64(n)
 	return nil
 }
@@ -362,6 +389,9 @@ func (s *Spool) load(id uint64) ([]record, error) {
 		if ack[r.Offset] == r.Entry.Value.SampleID {
 			continue
 		}
+		if r.Entry.Log != nil {
+			meta.logACKReserve += logACKGrowth(r.Offset, r.Entry.Value.SampleID, len(ack) == 0 && meta.logACKReserve == 0)
+		}
 		meta.count++
 		meta.bytes += int64(len(r.Raw) + headerSize)
 		if meta.oldest == 0 || r.Entry.Enqueued < meta.oldest {
@@ -373,9 +403,11 @@ func (s *Spool) load(id uint64) ([]record, error) {
 		if err = os.Remove(s.path(id, "seg")); err != nil {
 			return nil, err
 		}
+		s.logACKReserve -= s.closed[id].logACKReserve
 		delete(s.closed, id)
 		return nil, s.finishRemoval(id)
 	}
+	s.logACKReserve += meta.logACKReserve - s.closed[id].logACKReserve
 	s.closed[id] = meta
 	return pending, nil
 }
@@ -389,10 +421,6 @@ func (s *Spool) finishRemoval(id uint64) error {
 		return err
 	}
 	return durable.SyncDir(s.dir)
-}
-
-func (s *Spool) Next() (*Batch, error) {
-	return s.NextUnseen(nil)
 }
 
 // NextUnseen advances the round-robin cursor only for a segment the caller can process.
@@ -487,11 +515,6 @@ func (s *Spool) nextAfter(after uint64, seen map[uint64]bool) (*Batch, error) {
 
 type Applied struct {
 	Stored, Rejected, Pending int
-}
-
-func (s *Spool) Apply(b *Batch, response *pb.SendDataResponse) error {
-	_, err := s.ApplyResults(b, response)
-	return err
 }
 
 func (s *Spool) ApplyResults(b *Batch, response *pb.SendDataResponse) (applied Applied, failure error) {
@@ -626,7 +649,7 @@ func (s *Spool) Writable() error {
 	if s.applyFault != nil {
 		return s.applyFault
 	}
-	if s.used >= s.admissionLimit() {
+	if s.used+s.logACKReserve >= s.admissionLimit() {
 		return errors.New("spool quota exceeded")
 	}
 	return durable.SyncDir(s.dir)

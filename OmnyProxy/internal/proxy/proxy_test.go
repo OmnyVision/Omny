@@ -99,7 +99,7 @@ func TestAcceptDuringFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	pending, err := p.spool.Next()
+	pending, err := p.spool.NextUnseen(nil)
 	if err != nil || pending == nil || len(pending.Entries) != 1 || pending.Entries[0].Value.SampleID != "C" {
 		t.Fatal(pending, err)
 	}
@@ -214,7 +214,7 @@ func TestFlushMixedWithoutLogsAddress(t *testing.T) {
 	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M1" || len(remote.logs) != 0 {
 		t.Fatal(remote.metrics, remote.logs)
 	}
-	pending, err := p.spool.Next()
+	pending, err := p.spool.NextUnseen(nil)
 	if err != nil || pending == nil || len(pending.Entries) != 2 || pending.Entries[0].Value.SampleID != "L1" || pending.Entries[1].Value.SampleID != "L2" {
 		t.Fatal(pending, err)
 	}
@@ -229,7 +229,7 @@ func TestFlushLaterMetricsDuringLogOutage(t *testing.T) {
 				metric := i == 1 || i == 9 || i == 17
 				appendRouteEntry(t, p, cfg.ConfigId, fmt.Sprint(i), !metric)
 				// Seal this segment so each entry has its own segment.
-				if b, err := p.spool.Next(); b == nil || err != nil {
+				if b, err := p.spool.NextUnseen(nil); b == nil || err != nil {
 					t.Fatal(b, err)
 				}
 			}
@@ -273,12 +273,12 @@ func TestFlushLaterMetricsDuringLogOutage(t *testing.T) {
 func TestLogTimeoutDoesNotStopFollowingMetrics(t *testing.T) {
 	p, cfg, remote := routeProxy(t, "logs.test:9090")
 	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
-	if _, err := p.spool.Next(); err != nil {
+	if _, err := p.spool.NextUnseen(nil); err != nil {
 		t.Fatal(err)
 	}
 	appendRouteEntry(t, p, cfg.ConfigId, "M2", false)
 	// End the setup with the cursor after M2 so flush starts at L1.
-	if _, err := p.spool.Next(); err != nil {
+	if _, err := p.spool.NextUnseen(nil); err != nil {
 		t.Fatal(err)
 	}
 	entered := make(chan struct{})
@@ -329,6 +329,9 @@ func TestFlushRouteRemovedAndRestored(t *testing.T) {
 	}
 	if err := p.flush(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M1" || len(remote.logs) != 0 {
+		t.Fatal(remote.metrics, remote.logs)
 	}
 	p.Close()
 	restarted, err := New(p.cfg, zerolog.Nop())

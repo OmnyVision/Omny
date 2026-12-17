@@ -72,7 +72,7 @@ func testActiveAdmission(t *testing.T, format protocol.Format) {
 	if ack.BatchID != "batch" || len(ack.Results) != 2 || ack.Results[0].Status != "stored" || ack.Results[1].Status != "retry" {
 		t.Fatal(ack)
 	}
-	batch, err := s.Next()
+	batch, err := s.NextUnseen(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func checkLogAdmission(t *testing.T, address string) {
 		t.Fatal(err, ack)
 	}
 	if address == "" {
-		b, err := s.Next()
+		b, err := s.NextUnseen(nil)
 		if ack.Results[0].Status != "retry" || ack.Results[0].Reason != "log_route_unavailable" || b != nil || err != nil {
 			t.Fatal(ack, b, err)
 		}
@@ -158,7 +158,7 @@ func checkLogAdmission(t *testing.T, address string) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	b, err := s.Next()
+	b, err := s.NextUnseen(nil)
 	if err != nil || b == nil || len(b.Entries) != 1 {
 		t.Fatal(b, err)
 	}
