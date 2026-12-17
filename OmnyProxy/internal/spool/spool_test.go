@@ -3,6 +3,7 @@ package spool
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,13 +94,13 @@ func TestDamageAndTornTail(t *testing.T) {
 	e := entry("large")
 	e.Value.Value = strings.Repeat("z", 70000)
 	add(t, s, e)
-	offset := s.open.bytes
+	offset := s.metrics.open.bytes
 	add(t, s, entry("bad"))
 	add(t, s, entry("last"))
-	if _, err := s.active.WriteAt([]byte("!"), offset+headerSize); err != nil {
+	if _, err := s.metrics.active.WriteAt([]byte("!"), offset+headerSize); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.active.WriteAt([]byte("tail"), s.open.bytes); err != nil {
+	if _, err := s.metrics.active.WriteAt([]byte("tail"), s.metrics.open.bytes); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -177,12 +178,12 @@ func TestAppendRollback(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "spool")
 			s := openTest(t, path)
 			add(t, s, entry("A"))
-			real := s.active
-			s.active = &failingFile{real, mode}
+			real := s.metrics.active
+			s.metrics.active = &failingFile{real, mode}
 			if s.Append(entry("B")) == nil {
 				t.Fatal("accepted failed write")
 			}
-			s.active = real
+			s.metrics.active = real
 			add(t, s, entry("C"))
 			s.Close()
 			s = openTest(t, path)
@@ -201,10 +202,10 @@ func TestCrashBoundaries(t *testing.T) {
 		stage := os.Getenv("OMNY_CRASH_TEST_STAGE")
 		s := openTest(t, path)
 		add(t, s, entry("A"))
-		id := s.open.id
+		id := s.metrics.open.id
 		switch stage {
 		case "torn":
-			if _, err := s.active.WriteAt([]byte("tail"), s.open.bytes); err != nil {
+			if _, err := s.metrics.active.WriteAt([]byte("tail"), s.metrics.open.bytes); err != nil {
 				t.Fatal(err)
 			}
 		case "renamed":
@@ -279,14 +280,28 @@ func TestRecoverAfterSegmentUnlink(t *testing.T) {
 func TestRouteAcknowledgementsStayWithHistoricalAssignment(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "spool")
 	s := openTest(t, path)
+	// Build an on-disk mixed segment as written by older proxies.
+	var segment bytes.Buffer
 	for _, id := range []string{"old", "metric", "new"} {
 		e := entry(id)
 		if id != "metric" {
 			e.ConfigID = id
 			e.Log = &protocol.LogEntry{Host: e.Host, SampleID: id, Source: "test", Message: id, Clock: 100}
 		}
-		add(t, s, e)
+		e.Enqueued = 100
+		frame, err := encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		segment.Write(frame)
 	}
+	if err := os.WriteFile(s.path(1, "open"), segment.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, path)
 	parts := next(t, s).Routes()
 	if len(parts) != 3 || parts[0].Entries[0].Log != nil || parts[1].Entries[0].ConfigID != "old" {
 		t.Fatal("incorrect route partition")
@@ -320,7 +335,9 @@ func TestLogQuotaLeavesPhysicalMetricReserveAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { s.Close() }()
-	add(t, s, entry("M1"))
+	first := entry("confirmed")
+	first.Log = &protocol.LogEntry{Host: first.Host, SampleID: "confirmed", Source: "app", Clock: 100}
+	add(t, s, first)
 	logEntry := entry("L1")
 	logEntry.Log = &protocol.LogEntry{Host: logEntry.Host, SampleID: "L1", Source: "app", Clock: 100, Message: strings.Repeat("x", 700)}
 	logs := 0
@@ -333,8 +350,8 @@ func TestLogQuotaLeavesPhysicalMetricReserveAfterRestart(t *testing.T) {
 		t.Fatal(logs)
 	}
 	b := next(t, s)
-	metrics := b.Routes()[0]
-	if err := s.Apply(metrics, &pb.SendDataResponse{BatchId: metrics.ID, Results: []*pb.SampleResult{{SampleId: "M1", Status: pb.SampleResult_stored}}}); err != nil {
+	logsPart := b.Routes()[0]
+	if err := s.Apply(logsPart, &pb.SendDataResponse{BatchId: logsPart.ID, Results: []*pb.SampleResult{{SampleId: "confirmed", Status: pb.SampleResult_stored}}}); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.Stats(); st.Bytes <= st.PendingBytes || st.Queue != logs {
@@ -408,4 +425,39 @@ func TestRecoveredReadDoesNotClearFailedRejectionWrite(t *testing.T) {
 		t.Fatal(st, s.Writable())
 	}
 	add(t, s, entry("b"))
+}
+
+func TestAlternatingStreamsRecoverBothOpenSegments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool")
+	s := openTest(t, path)
+	for i := range 64 {
+		m := entry(fmt.Sprintf("M%d", i))
+		add(t, s, m)
+		l := entry(fmt.Sprintf("L%d", i))
+		l.Log = &protocol.LogEntry{Host: l.Host, SampleID: l.Value.SampleID, Source: "app", Clock: 100}
+		add(t, s, l)
+	}
+	before := s.Stats()
+	if before.Files != 2 || before.Queue != 128 {
+		t.Fatal(before)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, path)
+	defer s.Close()
+	if after := s.Stats(); after.Files != 2 || after.Queue != 128 || after.Bytes != before.Bytes {
+		t.Fatal(before, after)
+	}
+	for _, prefix := range []string{"M", "L"} {
+		b := next(t, s)
+		if len(b.Entries) != 64 {
+			t.Fatal(len(b.Entries))
+		}
+		for i, e := range b.Entries {
+			if e.Value.SampleID != fmt.Sprintf("%s%d", prefix, i) || (e.Log != nil) != (prefix == "L") {
+				t.Fatal(i, e)
+			}
+		}
+	}
 }

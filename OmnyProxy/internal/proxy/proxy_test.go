@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -177,6 +178,36 @@ func TestFlushMixedWithoutLogsAddress(t *testing.T) {
 	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
 	appendRouteEntry(t, p, cfg.ConfigId, "M1", false)
 	appendRouteEntry(t, p, "historical", "L2", true)
+	// Recreate the legacy layout by joining the raw frames before recovery.
+	p.Close()
+	files, err := filepath.Glob(p.cfg.Spool.Path + ".segments/*.open")
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+	logs, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := os.ReadFile(files[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], append(logs, metrics...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(files[1]); err != nil {
+		t.Fatal(err)
+	}
+	p, err = New(p.cfg, p.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	remote.serverClient = p.sender
+	p.sender = remote
+	if st := p.spool.Stats(); st.Files != 1 || st.Queue != 3 {
+		t.Fatal(st)
+	}
 	if err := p.flush(t.Context()); err != nil {
 		t.Fatal(err)
 	}

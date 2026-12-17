@@ -45,21 +45,23 @@ type segmentFile interface {
 	Close() error
 }
 
+type segmentWriter struct {
+	active segmentFile
+	open   segment
+}
+
 type Spool struct {
 	mu             sync.Mutex
 	dir            string
 	limit, used    int64
 	seq, last      uint64
-	active         segmentFile
-	open           segment
+	metrics, logs  segmentWriter
 	closed         map[uint64]segment
 	lock           *os.File
 	fault          error
 	applyFault     error
 	blockedSegment uint64
 	readFault      bool
-	openHasLogs    bool
-	openReserved   bool
 	rejected       int
 }
 
@@ -207,27 +209,26 @@ func (s *Spool) measure() error {
 	return nil
 }
 
-func (s *Spool) rotate() error {
-	if s.active == nil {
+func (s *Spool) rotate(w *segmentWriter) error {
+	if w.active == nil {
 		return nil
 	}
-	if err := s.active.Sync(); err != nil {
+	if err := w.active.Sync(); err != nil {
 		return err
 	}
-	if err := s.active.Close(); err != nil {
+	if err := w.active.Close(); err != nil {
 		return err
 	}
-	s.active = nil
-	id := s.open.id
+	w.active = nil
+	id := w.open.id
 	if err := os.Rename(s.path(id, "open"), s.path(id, "seg")); err != nil {
 		return err
 	}
 	if err := durable.SyncDir(s.dir); err != nil {
 		return err
 	}
-	s.closed[id] = s.open
-	s.open = segment{}
-	s.openHasLogs, s.openReserved = false, false
+	s.closed[id] = w.open
+	w.open = segment{}
 	return nil
 }
 
@@ -247,30 +248,28 @@ func (s *Spool) Append(e model.Entry) error {
 	if s.applyFault != nil {
 		return s.applyFault
 	}
+	// Separate writers let a completed metric segment release both its
+	// frames and its ACK journal even when logs remain queued indefinitely.
+	w := &s.metrics
 	limit := s.admissionLimit()
-	log := e.Log != nil
-	// Use physical usage. A segment that occupies the metric reserve must
-	// be removable using metric ACKs alone.
-	logLimit := limit - (limit+3)/4
-	if log {
-		limit = logLimit
+	if e.Log != nil {
+		w = &s.logs
+		limit -= (limit + 3) / 4
 	}
 	size := int64(len(frame))
 	if size > limit-s.used {
 		return errors.New("spool quota exceeded")
 	}
-	useReserve := !log && size > logLimit-s.used
-	if s.open.bytes+size > maxSegment || s.open.count >= maxCount ||
-		(useReserve && s.openHasLogs) || (log && s.openReserved) {
-		if err = s.rotate(); err != nil {
+	if w.open.bytes+size > maxSegment || w.open.count >= maxCount {
+		if err = s.rotate(w); err != nil {
 			s.fault = err
 			return err
 		}
 	}
-	if s.active == nil {
+	if w.active == nil {
 		s.seq = max(s.seq+1, uint64(time.Now().UnixNano()))
-		s.open = segment{id: s.seq, oldest: e.Enqueued}
-		s.active, err = os.OpenFile(s.path(s.seq, "open"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		w.open = segment{id: s.seq, oldest: e.Enqueued}
+		w.active, err = os.OpenFile(s.path(s.seq, "open"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if err != nil {
 			return err
 		}
@@ -279,25 +278,23 @@ func (s *Spool) Append(e model.Entry) error {
 			return err
 		}
 	}
-	n, err := s.active.WriteAt(frame, s.open.bytes)
+	n, err := w.active.WriteAt(frame, w.open.bytes)
 	if err == nil && n != len(frame) {
 		err = io.ErrShortWrite
 	}
 	if err == nil {
-		err = s.active.Sync()
+		err = w.active.Sync()
 	}
 	if err != nil {
-		if rollback := s.active.Truncate(s.open.bytes); rollback != nil {
+		if rollback := w.active.Truncate(w.open.bytes); rollback != nil {
 			s.fault = rollback
-		} else if rollback = s.active.Sync(); rollback != nil {
+		} else if rollback = w.active.Sync(); rollback != nil {
 			s.fault = rollback
 		}
 		return err
 	}
-	s.openHasLogs = s.openHasLogs || log
-	s.openReserved = s.openReserved || useReserve
-	s.open.bytes += int64(n)
-	s.open.count++
+	w.open.bytes += int64(n)
+	w.open.count++
 	s.used += int64(n)
 	return nil
 }
@@ -420,9 +417,11 @@ func (s *Spool) nextAfter(after uint64, seen map[uint64]bool) (*Batch, error) {
 	if s.fault != nil {
 		return nil, s.fault
 	}
-	if err := s.rotate(); err != nil {
-		s.fault = err
-		return nil, err
+	for _, w := range []*segmentWriter{&s.metrics, &s.logs} {
+		if err := s.rotate(w); err != nil {
+			s.fault = err
+			return nil, err
+		}
 	}
 	if _, exists := s.closed[s.blockedSegment]; s.applyFault != nil && !exists {
 		if err := s.finishRemoval(s.blockedSegment); err != nil {
@@ -600,7 +599,8 @@ func (s *Spool) Stats() Stats {
 			oldest = v.oldest
 		}
 	}
-	add(s.open)
+	add(s.metrics.open)
+	add(s.logs.open)
 	for _, v := range s.closed {
 		add(v)
 	}
@@ -636,8 +636,11 @@ func (s *Spool) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
-	if s.active != nil {
-		err = s.active.Close()
+	for _, w := range []*segmentWriter{&s.metrics, &s.logs} {
+		if w.active != nil {
+			err = errors.Join(err, w.active.Close())
+			w.active = nil
+		}
 	}
 	if s.lock != nil {
 		err = errors.Join(err, s.lock.Close())
