@@ -127,7 +127,7 @@ def main():
             p.up('omny-server', 'omny-logs')
             p.sql("UPDATE logs_route SET mode='paused'")
             agent_replay(p, folder, agent_address)
-            proxy_replay(p, folder, verify_outage=True)
+            proxy_replay(p, folder, outage_host_id=host)
             require(p.sql("SELECT to_regclass('public.vm_logs') IS NULL") == 't', 'legacy log write')
             frontend_pages(p, host)
             independent_services(p, folder)

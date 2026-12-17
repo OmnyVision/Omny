@@ -57,6 +57,9 @@ type Spool struct {
 	fault          error
 	applyFault     error
 	blockedSegment uint64
+	readFault      bool
+	openHasLogs    bool
+	openReserved   bool
 	rejected       int
 }
 
@@ -224,6 +227,7 @@ func (s *Spool) rotate() error {
 	}
 	s.closed[id] = s.open
 	s.open = segment{}
+	s.openHasLogs, s.openReserved = false, false
 	return nil
 }
 
@@ -244,15 +248,20 @@ func (s *Spool) Append(e model.Entry) error {
 		return s.applyFault
 	}
 	limit := s.admissionLimit()
-	if e.Log != nil {
-		// Leave a quarter of the admission budget for metrics. Use physical
-		// usage, as partially acknowledged segments still occupy disk.
-		limit -= (limit + 3) / 4
+	log := e.Log != nil
+	// Use physical usage. A segment that occupies the metric reserve must
+	// be removable using metric ACKs alone.
+	logLimit := limit - (limit+3)/4
+	if log {
+		limit = logLimit
 	}
-	if int64(len(frame)) > limit-s.used {
+	size := int64(len(frame))
+	if size > limit-s.used {
 		return errors.New("spool quota exceeded")
 	}
-	if s.open.bytes+int64(len(frame)) > maxSegment || s.open.count >= maxCount {
+	useReserve := !log && size > logLimit-s.used
+	if s.open.bytes+size > maxSegment || s.open.count >= maxCount ||
+		(useReserve && s.openHasLogs) || (log && s.openReserved) {
 		if err = s.rotate(); err != nil {
 			s.fault = err
 			return err
@@ -285,11 +294,18 @@ func (s *Spool) Append(e model.Entry) error {
 		}
 		return err
 	}
+	s.openHasLogs = s.openHasLogs || log
+	s.openReserved = s.openReserved || useReserve
 	s.open.bytes += int64(n)
 	s.open.count++
 	s.used += int64(n)
 	return nil
 }
+
+// readFailure marks an error before any filesystem recovery or ACK mutation.
+type readFailure struct{ error }
+
+func (e readFailure) Unwrap() error { return e.error }
 
 func (s *Spool) ack(id uint64) (map[int64]string, error) {
 	m := make(map[int64]string)
@@ -298,7 +314,7 @@ func (s *Spool) ack(id uint64) (map[int64]string, error) {
 		return m, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, readFailure{err}
 	}
 	var saved checkpoint
 	if json.Unmarshal(b, &saved) == nil && saved.Digest == fmt.Sprintf("%x", sha256.Sum256(saved.Offsets)) && json.Unmarshal(saved.Offsets, &m) == nil && m != nil {
@@ -314,12 +330,12 @@ func (s *Spool) ack(id uint64) (map[int64]string, error) {
 func (s *Spool) load(id uint64) ([]record, error) {
 	f, err := os.Open(s.path(id, "seg"))
 	if err != nil {
-		return nil, err
+		return nil, readFailure{err}
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, readFailure{err}
 	}
 	ack, err := s.ack(id)
 	if err != nil {
@@ -327,7 +343,7 @@ func (s *Spool) load(id uint64) ([]record, error) {
 	}
 	records, broken, err := scan(f, info.Size())
 	if err != nil {
-		return nil, err
+		return nil, readFailure{err}
 	}
 	for _, d := range broken {
 		path := s.path(id, fmt.Sprintf("%d-%d.%s.damage", d.start, d.end, d.reason))
@@ -386,6 +402,21 @@ func (s *Spool) Next() (*Batch, error) {
 func (s *Spool) NextUnseen(seen map[uint64]bool) (*Batch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	b, err := s.nextAfter(s.last, seen)
+	if b != nil {
+		s.last = b.Segment
+	}
+	return b, err
+}
+
+// NextAfter walks the same spool with a separate cursor for log delivery.
+func (s *Spool) NextAfter(after uint64, seen map[uint64]bool) (*Batch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextAfter(after, seen)
+}
+
+func (s *Spool) nextAfter(after uint64, seen map[uint64]bool) (*Batch, error) {
 	if s.fault != nil {
 		return nil, s.fault
 	}
@@ -400,14 +431,14 @@ func (s *Spool) NextUnseen(seen map[uint64]bool) (*Batch, error) {
 		if err := s.measure(); err != nil {
 			return nil, err
 		}
-		s.applyFault = nil
+		s.applyFault, s.readFault = nil, false
 	}
 	var ids []uint64
 	for id := range s.closed {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	start := sort.Search(len(ids), func(i int) bool { return ids[i] > s.last })
+	start := sort.Search(len(ids), func(i int) bool { return ids[i] > after })
 	if s.applyFault != nil {
 		start = sort.Search(len(ids), func(i int) bool { return ids[i] >= s.blockedSegment })
 	}
@@ -418,76 +449,96 @@ func (s *Spool) NextUnseen(seen map[uint64]bool) (*Batch, error) {
 		}
 		rs, err := s.load(id)
 		if err != nil {
-			s.applyFault = err
-			s.blockedSegment = id
+			if s.applyFault == nil || s.readFault {
+				s.applyFault, s.blockedSegment = err, id
+				var read readFailure
+				s.readFault = errors.As(err, &read)
+			}
 			return nil, err
 		}
-		if len(rs) == 0 {
+		recoveredRead := s.applyFault != nil && s.readFault && id == s.blockedSegment
+		if len(rs) == 0 || recoveredRead {
 			if err := s.measure(); err != nil {
-				s.blockedSegment = id
-				s.applyFault = err
+				if s.applyFault == nil || s.readFault {
+					s.blockedSegment, s.applyFault, s.readFault = id, err, recoveredRead
+				}
 				return nil, err
 			}
 			if id == s.blockedSegment {
-				s.applyFault = nil
+				s.applyFault, s.readFault = nil, false
 			}
+		}
+		if len(rs) == 0 {
 			continue
 		}
 		b := &Batch{Segment: id}
 		seen := make(map[string]bool)
-		h := sha256.New()
-		fmt.Fprintf(h, "%d/", id)
 		for _, r := range rs {
 			if seen[r.Entry.Value.SampleID] {
 				continue
 			}
 			seen[r.Entry.Value.SampleID] = true
-			b.records = append(b.records, r)
-			fmt.Fprintf(h, "%d/", r.Offset)
-			b.Entries = append(b.Entries, r.Entry)
+			b.add(r)
 		}
-		b.ID = fmt.Sprintf("%x", h.Sum(nil))
-		s.last = id
+		b.seal()
 		return b, nil
 	}
 	return nil, nil
 }
 
-func (s *Spool) Apply(b *Batch, response *pb.SendDataResponse) (failure error) {
+type Applied struct {
+	Stored, Rejected, Pending int
+}
+
+func (s *Spool) Apply(b *Batch, response *pb.SendDataResponse) error {
+	_, err := s.ApplyResults(b, response)
+	return err
+}
+
+func (s *Spool) ApplyResults(b *Batch, response *pb.SendDataResponse) (applied Applied, failure error) {
 	ids := make([]string, 0, len(b.records))
 	for _, r := range b.records {
 		ids = append(ids, r.Entry.Value.SampleID)
 	}
 	results, err := proxyack.Validate(b.ID, ids, response)
 	if err != nil {
-		return err
+		return Applied{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.closed[b.Segment]; !ok {
-		return nil
+		return applied, nil
 	}
+	changed := false
 	defer func() {
 		if failure != nil {
-			s.blockedSegment = b.Segment
-			s.applyFault = failure
-		} else if s.blockedSegment == b.Segment {
-			s.applyFault = nil
+			var read readFailure
+			readOnly := !changed && errors.As(failure, &read)
+			if s.applyFault == nil || s.readFault || !readOnly {
+				s.blockedSegment, s.applyFault, s.readFault = b.Segment, failure, readOnly
+			}
+		} else if changed && s.blockedSegment == b.Segment {
+			s.applyFault, s.readFault = nil, false
 		}
 	}()
 	ack, err := s.ack(b.Segment)
 	if err != nil {
-		return err
+		return Applied{}, err
 	}
-	changed := false
 	for _, r := range b.records {
 		result := results[r.Entry.Value.SampleID]
-		if ack[r.Offset] == r.Entry.Value.SampleID || result == nil {
+		if ack[r.Offset] == r.Entry.Value.SampleID {
+			continue
+		}
+		if result == nil {
+			applied.Pending++
 			continue
 		}
 		switch result.Status {
 		case pb.SampleResult_stored:
+			applied.Stored++
 		case pb.SampleResult_rejected:
+			applied.Rejected++
 			path := s.path(b.Segment, fmt.Sprintf("%d.reject", r.Offset))
 			if _, err = os.Stat(path); errors.Is(err, os.ErrNotExist) {
 				payload, err := json.Marshal(struct {
@@ -495,38 +546,42 @@ func (s *Spool) Apply(b *Batch, response *pb.SendDataResponse) (failure error) {
 					Raw    []byte
 				}{result.Reason, r.Raw})
 				if err != nil {
-					return err
+					return Applied{}, err
 				}
 				if s.used+int64(len(payload))+8192 > s.limit {
-					return errors.New("rejection exceeds spool quota")
+					return Applied{}, errors.New("rejection exceeds spool quota")
 				}
 				err = durable.Replace(path, func(w io.Writer) error { _, err := w.Write(payload); return err })
 				if err == nil {
 					s.used += int64(len(payload))
 				}
 				if err != nil {
-					return err
+					return Applied{}, err
 				}
 				s.rejected++
 			} else if err != nil {
-				return err
+				return Applied{}, err
 			}
 		default:
+			applied.Pending++
 			continue
 		}
 		ack[r.Offset] = r.Entry.Value.SampleID
 		changed = true
 	}
 	if !changed {
-		return nil
+		return applied, nil
 	}
 	if err = s.saveAck(b.Segment, ack); err != nil {
-		return err
+		return Applied{}, err
 	}
 	if _, err = s.load(b.Segment); err != nil {
-		return err
+		return Applied{}, err
 	}
-	return s.measure()
+	if err := s.measure(); err != nil {
+		return Applied{}, err
+	}
+	return applied, nil
 }
 
 func (s *Spool) Stats() Stats {
@@ -630,16 +685,29 @@ func (b *Batch) Routes() []*Batch {
 				parts = append([]*Batch{part}, parts...)
 			}
 		}
-		part.records = append(part.records, r)
-		part.Entries = append(part.Entries, e)
+		part.add(r)
 	}
 	for _, part := range parts {
-		h := sha256.New()
-		fmt.Fprintf(h, "%d/", b.Segment)
-		for _, r := range part.records {
-			fmt.Fprintf(h, "%d/", r.Offset)
-		}
-		part.ID = fmt.Sprintf("%x", h.Sum(nil))
+		part.seal()
 	}
 	return parts
+}
+
+func (b *Batch) add(r record) {
+	b.records = append(b.records, r)
+	b.Entries = append(b.Entries, r.Entry)
+}
+
+func (b *Batch) seal() {
+	h := sha256.New()
+	fmt.Fprintf(h, "%d/", b.Segment)
+	for _, r := range b.records {
+		fmt.Fprintf(h, "%d/", r.Offset)
+	}
+	b.ID = fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// IsLogs distinguishes the homogeneous parts returned by Routes.
+func (b *Batch) IsLogs() bool {
+	return b.Entries[0].Log != nil
 }

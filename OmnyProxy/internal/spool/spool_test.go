@@ -382,3 +382,30 @@ func TestMetricBatchIDSurvivesRouteSplit(t *testing.T) {
 		t.Fatal(before.ID, parts)
 	}
 }
+
+func TestRecoveredReadDoesNotClearFailedRejectionWrite(t *testing.T) {
+	s := openTest(t, filepath.Join(t.TempDir(), "spool"))
+	defer s.Close()
+	add(t, s, entry("a"))
+	b := next(t, s)
+	reject := &pb.SampleResult{SampleId: "a", Status: pb.SampleResult_rejected, Reason: strings.Repeat("x", 8<<20)}
+	ack := &pb.SendDataResponse{BatchId: b.ID, Results: []*pb.SampleResult{reject}}
+	if err := s.Apply(b, ack); err == nil {
+		t.Fatal("oversized rejection journal was written")
+	}
+	b = next(t, s)
+	if err := s.Apply(b, &pb.SendDataResponse{BatchId: b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Writable() == nil || s.Append(entry("b")) == nil {
+		t.Fatal("a read or an ACK without a final result cleared the write fault")
+	}
+	reject.Reason = "invalid_value"
+	if err := s.Apply(b, ack); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.Queue != 0 || st.Rejected != 1 || s.Writable() != nil {
+		t.Fatal(st, s.Writable())
+	}
+	add(t, s, entry("b"))
+}

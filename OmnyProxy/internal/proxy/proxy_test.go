@@ -265,6 +265,9 @@ func TestLogTimeoutDoesNotStopFollowingMetrics(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	if len(remote.metrics) != 1 || remote.metrics[0].Value.SampleID != "M2" {
+		t.Fatal(remote.metrics)
+	}
 	appendRouteEntry(t, p, cfg.ConfigId, "M3", false)
 	cfg.LogsAddress = ""
 	if err := p.schedule.Apply(cfg, time.Now()); err != nil {
@@ -272,6 +275,9 @@ func TestLogTimeoutDoesNotStopFollowingMetrics(t *testing.T) {
 	}
 	if err := <-done; err == nil || ctx.Err() != nil {
 		t.Fatal(err, ctx.Err())
+	}
+	if err := p.flush(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if len(remote.metrics) != 2 || remote.metrics[0].Value.SampleID != "M2" || remote.metrics[1].Value.SampleID != "M3" || len(remote.logs) != 1 {
 		t.Fatal(remote.metrics, remote.logs)
