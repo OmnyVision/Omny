@@ -14,3 +14,9 @@ func ParseLogID(id string) (LogNamespace, bool) {
 	}
 	return LogNamespace{}, ValidSampleID(id)
 }
+
+// LogPermit is returned only over the verified direct log transport.
+type LogPermit struct {
+	Namespace LogNamespace `json:"namespace"`
+	Until     int64        `json:"until_ms"`
+}

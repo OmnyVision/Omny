@@ -20,4 +20,6 @@ SELECT 'GRANT SELECT,INSERT,UPDATE,DELETE ON log_claims TO logs_writer'
  WHERE to_regclass('public.log_claims') IS NOT NULL \gexec
 SELECT 'GRANT SELECT ON log_claim_scope TO logs_writer'
  WHERE to_regclass('public.log_claim_scope') IS NOT NULL \gexec
+SELECT 'GRANT SELECT ON logs_permit, logs_current_permit TO logs_writer'
+ WHERE to_regclass('public.logs_permit') IS NOT NULL \gexec
 COMMIT;

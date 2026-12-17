@@ -15,7 +15,7 @@ type scope struct {
 	Authority, Transfer int64
 }
 
-// No production issuer in IS-34. Only the paired database test constructs a proof.
+// Immutable for the process lifetime. Re-activation requires a fresh Open.
 type proof struct {
 	Namespace protocol.LogNamespace
 	Scope     scope

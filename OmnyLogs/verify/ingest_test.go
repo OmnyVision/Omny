@@ -105,7 +105,7 @@ func expect(t *testing.T, a protocol.InfoResponse, state string) {
 }
 func TestNetworkIngest(t *testing.T) {
 	if os.Getenv("STAGE2_CERTS") == "" {
-		t.Skip("started by OmnyDeploy/verify/logs_stage2.py")
+		t.Skip("started by make -C OmnyDeploy verify-logs-ingest")
 	}
 	ctx := t.Context()
 	server, e := pgxpool.New(ctx, os.Getenv("STAGE2_SERVER_DSN"))

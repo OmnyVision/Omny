@@ -17,10 +17,13 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"omny.dev/logs/internal/snapshot"
 	"omny.dev/pkg/protocol"
 	pb "omny.dev/proto/logs/v1"
 	proxy "omny.dev/proto/proxy/v1"
 )
+
+type transportIdentity struct{}
 
 func intValue(n int64) *expvar.Int { v := new(expvar.Int); v.Set(n); return v }
 func (s *Service) acquire() bool {
@@ -67,7 +70,20 @@ func (s *Service) ServeTCP(ctx context.Context, lis net.Listener) error {
 				BatchID string               `json:"batch_id"`
 				Data    []*protocol.LogEntry `json:"data"`
 			}
-			if err != nil || json.Unmarshal(body, &req) != nil || req.Request != "log data" || req.Data == nil || len(req.Data) > MaxRows {
+			identity := snapshot.VerifiedIdentity(tlsConn.ConnectionState())
+			ctx := context.WithValue(ctx, transportIdentity{}, identity)
+			if err == nil {
+				err = json.Unmarshal(body, &req)
+			}
+			if err == nil && req.Request == "log namespace" && s.autonomous && s.ownership != nil {
+				d := s.Local.ResolveLocal(ctx, &pb.Source{Name: req.Host, Fingerprint: protocol.VerifiedFingerprint(tlsConn.ConnectionState())}, identity)
+				if d.Category == snapshot.Known && !d.Deleted {
+					reply.JSON(protocol.LogPermit{Namespace: s.ownership.Namespace, Until: d.Until.UnixMilli()})
+					metrics.Add("namespace_issued", 1)
+					return
+				}
+			}
+			if err != nil || req.Request != "log data" || req.Data == nil || len(req.Data) > MaxRows {
 				reply.JSON(protocol.InfoResponse{Response: "failed", Info: "invalid log data"})
 				return
 			}
@@ -99,6 +115,11 @@ func caller(ctx context.Context) string {
 	return protocol.VerifiedFingerprint(info.State)
 }
 func (s *Service) WriteProxy(ctx context.Context, b *proxy.ProxyData) (*proxy.SendDataResponse, error) {
+	if p, ok := peer.FromContext(ctx); ok {
+		if info, ok := p.AuthInfo.(credentials.TLSInfo); ok {
+			ctx = context.WithValue(ctx, transportIdentity{}, snapshot.VerifiedIdentity(info.State))
+		}
+	}
 	return s.grpcBatch(ctx, b, caller(ctx), true)
 }
 func (s *Service) Forward(ctx context.Context, r *pb.ForwardRequest) (*proxy.SendDataResponse, error) {

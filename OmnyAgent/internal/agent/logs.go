@@ -14,10 +14,11 @@ import (
 )
 
 type LogCollector struct {
-	store   *outbox.Store
-	host    string
-	sources []*logtail.CursorReader
-	log     zerolog.Logger
+	scheduler *Scheduler
+	store     *outbox.Store
+	host      string
+	sources   []*logtail.CursorReader
+	log       zerolog.Logger
 }
 
 func NewLogCollector(cfg config.Config, log zerolog.Logger, store *outbox.Store) *LogCollector {
@@ -25,6 +26,11 @@ func NewLogCollector(cfg config.Config, log zerolog.Logger, store *outbox.Store)
 	for _, src := range cfg.Logs.Sources {
 		c.sources = append(c.sources, logtail.NewCursorReader(cfg.Hostname, src.Path, src.Name, store, sampleID))
 	}
+	return c
+}
+func (s *Scheduler) LogCollector(cfg config.Config, log zerolog.Logger, store *outbox.Store) *LogCollector {
+	c := NewLogCollector(cfg, log, store)
+	c.scheduler = s
 	return c
 }
 func (c *LogCollector) Run(ctx context.Context) {
@@ -89,6 +95,9 @@ func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, cloc
 			}
 		}
 		id := sampleID()
+		if c.scheduler != nil {
+			id = c.scheduler.logID()
+		}
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
 		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
 		if !deferred && (errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota)) {

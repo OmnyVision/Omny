@@ -26,6 +26,7 @@ type lease struct {
 }
 
 type Reader struct {
+	disk   *witness
 	db     *pgxpool.Pool
 	now    func() time.Time
 	active atomic.Pointer[lease]
@@ -51,6 +52,11 @@ func (r *Reader) observe(ctx context.Context, f *pb.AccessFrame, until time.Time
 	// this process has observed a potential revocation.
 	if old := r.active.Load(); old != nil && old.head.Installation == h.Installation && f.Generation > old.generation && !bytes.Equal(h.ContentHash, old.head.ContentHash) {
 		r.active.CompareAndSwap(old, nil)
+		if r.disk != nil {
+			if err := r.disk.invalidate(); err != nil {
+				return err
+			}
+		}
 	}
 	return pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
@@ -119,6 +125,11 @@ func (r *Reader) publish(ctx context.Context, frames []*pb.AccessFrame, until ti
 		return nil
 	})
 	if err == nil {
+		if r.disk != nil {
+			if err := r.disk.save(l, data); err != nil {
+				return err
+			}
+		}
 		for {
 			old := r.active.Load()
 			if old != nil && old.generation >= f.Generation {
@@ -144,6 +155,17 @@ func (r *Reader) current(ctx context.Context) (*index, Decision) {
 	}
 	d.Generation = l.generation
 	d.Until = l.until
+	if r.disk != nil {
+		if err := r.check(ctx, r.db, l, false); err != nil {
+			d.Reason = reason(err)
+			if errors.Is(err, errTime) {
+				stats.Add("expired_or_clock", 1)
+				r.active.CompareAndSwap(l, nil)
+			}
+			return nil, d
+		}
+		return l.index, d
+	}
 	var ok bool
 	var dbTime time.Time
 	err := r.db.QueryRow(ctx, `SELECT generation>=$2 AND content=$3 AND barrier=$3 AND origin=$4 AND `+caughtUp+`,clock_timestamp() FROM logs_access WHERE singleton`,

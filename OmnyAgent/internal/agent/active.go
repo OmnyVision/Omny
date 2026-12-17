@@ -23,6 +23,8 @@ import (
 // Scheduler реализует активный режим: периодически запрашивает у сервера
 // список активных проверок и отправляет собранные значения.
 type Scheduler struct {
+	autonomous   bool
+	permit       protocol.LogPermit
 	serverActive string
 	hostname     string
 	hostMetadata string
@@ -72,7 +74,7 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		}
 		direct = func(req, out any) error { return roundTrip(addr, 3*time.Second, transport, cfg.ActiveFormat, req, out) }
 	}
-	return &Scheduler{directAddress: cfg.Logs.Address, exchangeLogs: direct,
+	return &Scheduler{autonomous: cfg.Logs.Autonomous, directAddress: cfg.Logs.Address, exchangeLogs: direct,
 		serverActive: cfg.ServerActive,
 		hostname:     cfg.Hostname,
 		hostMetadata: cfg.HostMetadata,
@@ -107,6 +109,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 				}
 			}
 		})
+	}
+	if s.autonomous && s.exchangeLogs != nil {
+		loop(5*time.Second, s.refreshPermit)
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
 	loop(time.Second, func() { s.collect(ctx) })
@@ -195,6 +200,9 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 	}
 	s.checks = next
 	s.state = state
+	if state.LogRoute != routeDirect {
+		s.permit = protocol.LogPermit{}
+	}
 	s.mu.Unlock()
 	if state != previousState && state.LogRoute == routeConflict {
 		s.log.Warn().Str("log_route_reason", state.LogRouteReason).Msg("log delivery blocked by active schedule")
@@ -286,6 +294,19 @@ func (s *Scheduler) deliver(ctx context.Context, kind string) error {
 	}
 	// Admission after Pending pins this batch to its transport across refreshes.
 	exchange := s.transport(kind)
+	if kind == "log data" {
+		for _, row := range rows {
+			if ns, ok := protocol.ParseLogID(row.ID); ok && ns.Installation != "" {
+				s.mu.Lock()
+				direct := s.state.LogRoute == routeDirect && s.permit.Namespace == ns && permitValid(s.permit, time.Now())
+				s.mu.Unlock()
+				if !direct {
+					return nil
+				}
+				exchange = s.exchangeLogs
+			}
+		}
+	}
 	if exchange == nil {
 		return nil
 	}

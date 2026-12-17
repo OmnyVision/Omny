@@ -7,6 +7,7 @@ import (
 	"expvar"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,7 +52,49 @@ func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 		closeAll()
 		return nil, nil, err
 	}
-	// Refuse to serve an incomplete restored catalogue.
+	var installed bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM logs_permit)").Scan(&installed); err != nil {
+		closeAll()
+		return nil, nil, err
+	}
+	if c.StateDir != "" {
+		if c.Adapter != "" {
+			closeAll()
+			return nil, nil, errors.New("autonomy requires direct inputs")
+		}
+		var p proof
+		var permit string
+		if installed {
+			err := db.QueryRow(ctx, "SELECT activation::text,origin,epoch,transfer_epoch,replace(namespace::text,'-','') FROM logs_permit WHERE singleton").Scan(&permit, &p.Scope.Origin, &p.Scope.Authority, &p.Scope.Transfer, &p.Namespace.Generation)
+			if err != nil {
+				closeAll()
+				return nil, nil, err
+			}
+			p.Namespace.Installation = strings.ReplaceAll(p.Scope.Origin, "-", "")
+			s.ownership = &p
+		} else {
+			metrics.Add("activation_blocked", 1)
+		}
+		if err := s.Local.Enable(c.StateDir, permit, c.Control, c.CA, c.Cert, c.Key); err != nil {
+			closeAll()
+			return nil, nil, err
+		}
+		control := backgroundControl{conn}
+		metrics.Add("request_control_attempts", 0)
+		s.Control = pb.NewLogsControlClient(control)
+		s.snapshots = pb.NewAccessSnapshotsClient(control)
+		s.autonomous = true
+		s.deferClaims = true
+		if err := s.Local.Restore(ctx); err != nil {
+			metrics.Add("restore_unavailable", 1)
+		}
+		return s, closeAll, nil
+	}
+	if installed {
+		closeAll()
+		return nil, nil, errors.New("installed permit requires LOGS_STATE_DIR")
+	}
+	// The compatibility path still requires the remote catalogue.
 	if err := s.Sync(ctx); err != nil {
 		closeAll()
 		return nil, nil, err
@@ -77,9 +120,10 @@ func (s *Service) Run(ctx context.Context, c config.Config) error {
 	pb.RegisterLogsServiceServer(rpc, s)
 	group, ctx := errgroup.WithContext(ctx)
 	metrics.Set("snapshot", expvar.Get("log_snapshot"))
-	group.Go(func() error { s.Local.Run(ctx, s.snapshots); return nil })
-	group.Go(func() error { s.claimWorker(ctx); return nil })
-	group.Go(func() error { s.Workers(ctx, c.RetentionDays); return nil })
+	workers := context.WithValue(ctx, workerContext{}, true)
+	group.Go(func() error { s.Local.Run(workers, s.snapshots); return nil })
+	group.Go(func() error { s.claimWorker(workers); return nil })
+	group.Go(func() error { s.Workers(workers, c.RetentionDays); return nil })
 	group.Go(func() error { return s.ServeTCP(ctx, tcp) })
 	group.Go(func() error { return rpc.Serve(lis) })
 	group.Go(func() error {

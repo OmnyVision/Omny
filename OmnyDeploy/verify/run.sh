@@ -13,4 +13,5 @@ else
   fi
   bash "$deploy/verify/checkout.sh"
 fi
-GOWORK=off python3 "$deploy/verify/stand.py" "$profile"
+cd "$deploy"
+GOWORK=off python3 -m verify.scenarios.stand "$profile"

@@ -185,7 +185,7 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	if err := tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&stored); err != nil {
 		return err
 	}
-	if stored != string(owner) {
+	if stored != string(owner) && stored != "ol1:"+string(owner) {
 		return errors.New("queue belongs to a different recipient: use its original configuration or a separate QueueDir")
 	}
 	return tx.Commit()
@@ -229,6 +229,24 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	if kind == "log data" {
 		if err := reserve(ctx, tx, "queue_logs", size, s.logLimit(), ErrLogQuota); err != nil {
 			return err
+		}
+	}
+	// v0.2.0 checks the exact JSON binding before it can read or deliver
+	// anything. Upgrade it atomically with the first extended log and keep
+	// the fence even when a later replay empties the queue.
+	if ns, ok := protocol.ParseLogID(id); ok && ns.Installation != "" {
+		var entry protocol.LogEntry
+		if kind != "log data" || json.Unmarshal(payload, &entry) != nil || entry.SampleID != id {
+			return errors.New("invalid extended log")
+		}
+		var recipient string
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM state WHERE key='recipient'").Scan(&recipient); err != nil {
+			return err
+		}
+		if len(recipient) > 0 && recipient[0] == '[' {
+			if _, err := tx.ExecContext(ctx, "UPDATE state SET value=? WHERE key='recipient'", "ol1:"+recipient); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO queue(id,kind,payload) VALUES(?,?,?)", id, kind, []byte(payload)); err != nil {

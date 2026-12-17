@@ -45,6 +45,8 @@ webservice:
   enabled: false
 
 logs:
+  autonomous: false
+  controlPort: 9090
   enabled: false
   image: ""
   postgresImage: postgres:16-alpine

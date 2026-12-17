@@ -36,6 +36,7 @@ type Service struct {
 	Slots       chan struct{}
 	ownership   *proof
 	deferClaims bool
+	autonomous  bool
 }
 type sample struct {
 	entry  protocol.LogEntry
@@ -122,7 +123,26 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 	if err != nil {
 		return report{}, err
 	}
-	host, err := s.Control.Resolve(ctx, source)
+	var host *pb.Host
+	var permit snapshot.Decision
+	identity, _ := ctx.Value(transportIdentity{}).(snapshot.Identity)
+	if s.autonomous {
+		permit = s.Local.ResolveLocal(ctx, source, identity)
+		switch permit.Category {
+		case snapshot.Denied:
+			markPending(rows, "rejected", "source_mismatch")
+			return finish(batch, rows), nil
+		case snapshot.Unknown:
+			markPending(rows, "retry", permit.Reason)
+			return finish(batch, rows), nil
+		}
+		host = &pb.Host{Hostid: permit.HostID, Deleted: permit.Deleted}
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, permit.Until.Add(-2*time.Second))
+		defer stop()
+	} else {
+		host, err = s.Control.Resolve(ctx, source)
+	}
 	if err != nil {
 		state, reason := "retry", "assignment_unavailable"
 		if status.Code(err) == codes.PermissionDenied {
@@ -147,11 +167,17 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 		return finish(batch, rows), nil
 	}
 	plan := s.planWrites(ctx, source, host, rows, ids, known)
-	s.commitPlan(ctx, source, host, rows, plan)
+	s.commitPlan(ctx, source, host, rows, plan, permit)
+	if s.autonomous && (ctx.Err() != nil || s.Local.ResolveLocal(ctx, source, identity) != permit) {
+		for i := range rows {
+			rows[i].result.Status = "retry"
+			rows[i].result.Reason = "authorization_changed"
+		}
+	}
 	return finish(batch, rows), nil
 }
 
-func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Host, rows []sample, plan writePlan) {
+func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Host, rows []sample, plan writePlan, permit snapshot.Decision) {
 	pending := plan.pending
 	if len(pending) == 0 {
 		return
@@ -166,7 +192,15 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
 			return err
 		}
-		if err := applyHost(ctx, tx, host); err != nil {
+		if s.autonomous {
+			// No upsert from a snapshot. Sync owns catalogue changes.
+			if _, err := tx.Exec(ctx, "UPDATE log_hosts SET deleted=deleted WHERE false"); err != nil {
+				return err
+			}
+			if err := s.Local.CheckTx(ctx, tx, permit); err != nil {
+				return err
+			}
+		} else if err := applyHost(ctx, tx, host); err != nil {
 			return err
 		}
 		// applyHost executes the logs_writer statement trigger, holding the
@@ -217,7 +251,12 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 		}
 		if len(completed) > 0 {
 			_, err := tx.Exec(ctx, "DELETE FROM log_claims WHERE sample_id=ANY($1)", completed)
-			return err
+			if err != nil {
+				return err
+			}
+		}
+		if s.autonomous {
+			return s.Local.CheckTx(ctx, tx, permit)
 		}
 		return nil
 	})
@@ -304,6 +343,13 @@ func insert(ctx context.Context, tx pgx.Tx, r *sample, source *pb.Source, h *pb.
 func (s *Service) Exists(ctx context.Context, id uint64) (bool, error) {
 	if id > math.MaxInt64 {
 		return false, nil
+	}
+	if s.autonomous {
+		d := s.Local.LookupLocal(ctx, int64(id))
+		if d.Category != snapshot.Known {
+			return false, errors.New("untrusted catalogue")
+		}
+		return !d.Deleted && d.HostID == int64(id), nil
 	}
 	h, err := s.Control.Lookup(ctx, &pb.HostKey{Hostid: int64(id)})
 	if err != nil {

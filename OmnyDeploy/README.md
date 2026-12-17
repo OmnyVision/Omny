@@ -133,6 +133,12 @@ docker compose down          # остановить (сохранить данн
 docker compose down -v       # остановить и удалить данные
 ```
 
+## Проверки развёртывания
+
+Запускайте проверки из каталога `OmnyDeploy`. Команда `make verify-unit` запускает [модульные тесты](verify/tests) без Docker. [Сценарии стенда и Zabbix](verify/scenarios) и [сценарии OmnyLogs](verify/scenarios/logs) используют [общие инструменты](verify/harness).
+
+Для OmnyLogs имя цели соответствует имени модуля. Например, `make verify-logs-ingest` запускает `verify.scenarios.logs.ingest`. Для проверки доставки через исторический адаптер с совместимым прокси используйте `python3 -m verify.scenarios.logs.adapter --legacy-proxy`.
+
 ## Проверка чистой сборки и восстановления (DEP-02)
 
 На Linux клонируйте репозиторий целиком. Для прогона нужны Git, Go 1.26, Node.js 22, Python 3.11 или новее и Docker с Compose v2. Команды из каталога `OmnyDeploy`:

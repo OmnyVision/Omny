@@ -94,6 +94,8 @@ func (r *Reader) Run(ctx context.Context, c pb.AccessSnapshotsClient) {
 			"age_ms":       now.UnixMilli() - l.head.IssuedMs,
 			"remaining_ms": max(0, l.until.Sub(now).Milliseconds()-access.Skew.Milliseconds()),
 			"cursor":       l.head.Revision,
+			"generation":   l.generation,
+			"reason":       d.Reason,
 		}
 	}))
 	// Keep replicas started together from colliding on every repeatable-read cut.

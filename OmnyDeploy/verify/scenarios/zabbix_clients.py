@@ -1,4 +1,5 @@
 """Check installed Zabbix clients against a running Omny test environment."""
+
 import argparse
 import os
 import re
@@ -6,6 +7,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -18,9 +20,23 @@ def client_version(binary, expected):
 
 def verify_history(args, start, agent=None):
     marker = secrets.randbits(52) + 1  # Exactly representable by the float history column.
-    subprocess.run(["zabbix_sender", "-z", args.trapper, "-p", str(args.port),
-                    "-s", args.host, "-k", "omny.compat.sender", "-o", str(marker)],
-                   check=True, timeout=15)
+    subprocess.run(
+        [
+            "zabbix_sender",
+            "-z",
+            args.trapper,
+            "-p",
+            str(args.port),
+            "-s",
+            args.host,
+            "-k",
+            "omny.compat.sender",
+            "-o",
+            str(marker),
+        ],
+        check=True,
+        timeout=15,
+    )
     # All three fixture items have float value_type (history table).
     sql = """
     SELECT DISTINCT i.key_ FROM history h
@@ -38,8 +54,22 @@ def verify_history(args, start, agent=None):
         if agent is not None and agent.poll() is not None:
             raise SystemExit(f"agent2 exited with status {agent.returncode}")
         result = subprocess.check_output(
-            ["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-v", f"host={args.host}",
-             "-v", f"start={start}", "-v", f"marker={marker}"], input=sql, text=True, timeout=10)
+            [
+                "psql",
+                "-XAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-v",
+                f"host={args.host}",
+                "-v",
+                f"start={start}",
+                "-v",
+                f"marker={marker}",
+            ],
+            input=sql,
+            text=True,
+            timeout=10,
+        )
         missing = expected.difference(result.splitlines())
         if not missing:
             print(f"PASS {args.version} {args.trapper}:{args.port} plaintext: {sorted(expected)}")
@@ -49,14 +79,16 @@ def verify_history(args, start, agent=None):
         time.sleep(1)
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="exact 7.0.x client version")
     parser.add_argument("--host", required=True, help="test host name registered in Omny")
     parser.add_argument("--trapper", required=True, help="server or proxy DNS name")
     parser.add_argument("--port", type=int, default=10051)
     parser.add_argument("--wait", type=int, default=120)
-    parser.add_argument("--sender-only", action="store_true", help="verify sender delivery without starting agent2")
+    parser.add_argument(
+        "--sender-only", action="store_true", help="verify sender delivery without starting agent2"
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"7\.0\.\d+", args.version):
         parser.error("expected a 7.0.x release")
@@ -65,12 +97,11 @@ def main():
             parser.error("use a test host and DNS name without whitespace")
     if not os.environ.get("PGDATABASE"):
         parser.error("set PGDATABASE for the Omny test database")
-    client_version("zabbix_sender", args.version)
-    if args.sender_only:
-        verify_history(args, int(time.time()))
-        return
-    client_version("zabbix_agent2", args.version)
+    return args
 
+
+@contextmanager
+def running_agent(args):
     with tempfile.TemporaryDirectory() as temp:
         config = Path(temp) / "agent.conf"
         config.write_text(f"""Hostname={args.host}
@@ -89,7 +120,7 @@ UserParameter=omny.compat.sender,echo 0
         time.sleep(max(0, start - time.time()))
         agent = subprocess.Popen(["zabbix_agent2", "-f", "-c", str(config)])
         try:
-            verify_history(args, start, agent)
+            yield start, agent
         finally:
             agent.terminate()
             try:
@@ -97,6 +128,18 @@ UserParameter=omny.compat.sender,echo 0
             except subprocess.TimeoutExpired:
                 agent.kill()
                 agent.wait()
+
+
+def main():
+    args = parse_args()
+    client_version("zabbix_sender", args.version)
+    if args.sender_only:
+        verify_history(args, int(time.time()))
+        return
+    client_version("zabbix_agent2", args.version)
+
+    with running_agent(args) as (start, agent):
+        verify_history(args, start, agent)
 
 
 if __name__ == "__main__":
