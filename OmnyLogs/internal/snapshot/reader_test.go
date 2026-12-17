@@ -16,15 +16,22 @@ import (
 	pb "omny.dev/proto/logs/v1"
 )
 
+const originX = "11111111-1111-4111-8111-111111111111"
+const originY = "22222222-2222-4222-8222-222222222222"
+
 func image(t *testing.T, gen, epoch int64, fp string, now time.Time) []*pb.AccessFrame {
+	return fixtureImage(t, gen, epoch, 77, originX, fp, now, nil)
+}
+
+func fixtureImage(t *testing.T, gen, epoch, owner int64, origin, fp string, now time.Time, challenge []byte) []*pb.AccessFrame {
 	t.Helper()
 	var b access.Builder
-	for _, row := range []*pb.AccessRow{{Hostid: 1, Name: "vm", Revision: 1}, {Kind: pb.AccessRow_AGENT, Name: "vm", Fingerprint: fp}} {
+	for _, row := range []*pb.AccessRow{{Hostid: 1, Name: "vm", Revision: 1, ProxyId: owner}, {Kind: pb.AccessRow_AGENT, Name: "vm", Fingerprint: fp}} {
 		if err := b.Add(row); err != nil {
 			t.Fatal(err)
 		}
 	}
-	frames, err := b.Build(gen, &pb.AccessHeader{Schema: 1, Installation: "test", Epoch: epoch, Revision: 1, RestrictAgent: true,
+	frames, err := b.Build(gen, &pb.AccessHeader{Schema: 1, Installation: origin, Challenge: challenge, Epoch: epoch, Revision: 1, RestrictAgent: true,
 		PolicyHash: bytes.Repeat([]byte(fp), 32), IssuedMs: now.UnixMilli(), ExpiresMs: now.Add(access.TTL).UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +39,8 @@ func image(t *testing.T, gen, epoch int64, fp string, now time.Time) []*pb.Acces
 	return frames
 }
 
-func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
+func fixtureReaders(t *testing.T) (*Reader, *Reader, func(string)) {
+	t.Helper()
 	dsn := os.Getenv("SNAPSHOT_FIXTURE_DSN")
 	if dsn == "" {
 		t.Skip("verify-logs-snapshot")
@@ -42,16 +50,16 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(admin.Close)
 	schema := fmt.Sprintf("fixture_%d", time.Now().UnixNano())
-	exec := func(q string) {
-		t.Helper()
-		if _, err := admin.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
+	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
 	}
-	exec("CREATE SCHEMA " + schema)
-	defer exec("DROP SCHEMA " + schema + " CASCADE")
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
 	pool := func() *pgxpool.Pool {
 		cfg, e := pgxpool.ParseConfig(dsn)
 		if e != nil {
@@ -65,17 +73,30 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 		return db
 	}
 	a, b := New(pool()), New(pool())
-	defer a.db.Close()
-	defer b.db.Close()
+	t.Cleanup(a.db.Close)
+	t.Cleanup(b.db.Close)
 	if err = store.Migrate(ctx, a.db); err != nil {
 		t.Fatal(err)
 	}
+	exec := func(q string) {
+		t.Helper()
+		if _, e := a.db.Exec(ctx, q); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return a, b, exec
+}
+
+func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
+	a, b, exec := fixtureReaders(t)
+	ctx := t.Context()
+	var err error
 	start := time.Now()
 	until := time.UnixMilli(start.Add(access.TTL).UnixMilli())
 	one, renew, two := image(t, 1, 1, "A", start), image(t, 2, 1, "A", start), image(t, 3, 2, "B", start)
 	observe := func(r *Reader, f []*pb.AccessFrame) {
 		t.Helper()
-		if e := r.observe(ctx, f[0], until); e != nil {
+		if e := r.observe(ctx, f[0], until, 0); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -91,7 +112,7 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 		}
 	}
 	decision(a, "A", Known)
-	exec("CREATE TABLE " + schema + ".backup AS TABLE " + schema + ".logs_access")
+	exec("CREATE TABLE backup AS TABLE logs_access")
 	if d := a.ResolveLocal(ctx, &pb.Source{Name: "vm", Fingerprint: "A"}, Identity{"A", start}); d.Reason != "identity_expired" {
 		t.Fatal(d)
 	}
@@ -120,13 +141,13 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 	decision(b, "B", Known)
 	decision(New(a.db), "B", Unknown)
 	for _, f := range [][]*pb.AccessFrame{one, two, image(t, 3, 2, "A", start), image(t, 4, 1, "A", start), image(t, 4, 2, "A", start)} {
-		if err = a.observe(ctx, f[0], until); !errors.Is(err, errFence) {
+		if err = a.observe(ctx, f[0], until, 0); !errors.Is(err, errFence) {
 			t.Fatal("replay", err)
 		}
 	}
 	foreign := image(t, 5, 3, "C", start)
 	foreign[0].Header.Installation = "other"
-	if err = a.observe(ctx, foreign[0], until); !errors.Is(err, errFence) {
+	if err = a.observe(ctx, foreign[0], until, 0); !errors.Is(err, errFence) {
 		t.Fatal(err)
 	}
 	data, _ := access.Encode(two)
@@ -146,7 +167,7 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate restoring only Logs. A live process has a higher witness.
-	exec("DELETE FROM " + schema + ".logs_access; INSERT INTO " + schema + ".logs_access TABLE " + schema + ".backup")
+	exec("DELETE FROM logs_access; INSERT INTO logs_access TABLE backup")
 	if d := b.LookupLocal(ctx, 1); d.Reason != "superseded" {
 		t.Fatal(d)
 	}
@@ -155,7 +176,7 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 	if d := restarted.LookupLocal(ctx, 1); d.Reason != "unconfirmed" {
 		t.Fatal(d)
 	}
-	if err = restarted.observe(ctx, one[0], until); !errors.Is(err, errFence) {
+	if err = restarted.observe(ctx, one[0], until, 0); !errors.Is(err, errFence) {
 		t.Fatal(err)
 	}
 	restored := image(t, 7, 3, "B", start)
@@ -164,7 +185,7 @@ func TestAccessSnapshotPublishRaceAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision(b, "B", Known)
-	exec("INSERT INTO " + schema + ".log_hosts VALUES(1,true,2)")
+	exec("INSERT INTO log_hosts VALUES(1,true,2)")
 	decision(b, "B", Unknown)
 }
 

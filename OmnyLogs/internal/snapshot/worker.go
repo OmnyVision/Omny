@@ -19,6 +19,14 @@ import (
 func (r *Reader) Refresh(parent context.Context, c pb.AccessSnapshotsClient) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
+	// Capture the boundary before issuing the challenge, even if the first
+	// header itself is delayed across a pause. Transport-only probes have no DB.
+	var transfer int64
+	if r.db != nil {
+		if err := r.db.QueryRow(ctx, "SELECT transfer_epoch FROM logs_access_source").Scan(&transfer); err != nil {
+			return err
+		}
+	}
 	req := &pb.AccessRequest{Challenge: make([]byte, 32)}
 	rand.Read(req.Challenge)
 	stream, err := c.Fetch(ctx, req, grpc.MaxCallRecvMsgSize(access.PageBytes))
@@ -39,7 +47,10 @@ func (r *Reader) Refresh(parent context.Context, c pb.AccessSnapshotsClient) err
 		if limit.Before(until) {
 			until = limit
 		}
-		return r.observe(ctx, f, until)
+		if r.db == nil {
+			return errFence
+		}
+		return r.observe(ctx, f, until, transfer)
 	})
 	if err != nil {
 		return err

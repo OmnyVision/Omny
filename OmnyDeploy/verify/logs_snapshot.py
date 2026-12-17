@@ -21,6 +21,10 @@ def upgrade(p):
     sql += """INSERT INTO log_hosts VALUES (987654,false,0);
     INSERT INTO vm_logs(hostid,source,clock,message,sample_id) VALUES (987654,'fixture',extract(epoch from now())::bigint,'kept','kept');
     INSERT INTO log_receipts(sample_id,payload_hash,source_address,value_type) VALUES ('kept','x','{}',-1);"""
+    origin = p.sql('SELECT installation_id FROM logs_route WHERE singleton')
+    sql += f"""INSERT INTO logs_transfer_runs VALUES ('installed','fixture','{origin}');
+    UPDATE logs_transfer_gate SET installed_run='installed';
+    INSERT INTO logs_transfer_runs VALUES ('other','fixture',gen_random_uuid());"""
     run(*p.command, 'exec', '-T', 'postgres-logs', 'psql', '-Xq', '-U', 'logs_migrator',
         '-d', 'omny_logs', '-v', 'ON_ERROR_STOP=1', input=sql, text=True)
     run(*p.command, 'run', '--rm', '--no-deps', 'logs-writer-role')
@@ -31,12 +35,16 @@ def upgrade(p):
         run(*p.command, 'run', '--rm', '--no-deps', service)
     old = subprocess.run([*p.command, 'run', '--rm', '--no-deps', 'legacy-logs'],
                          capture_output=True, text=True, timeout=30)
-    require(old.returncode and 'expected schema version 3, found 4' in old.stderr + old.stdout, 'legacy Logs on schema 4')
+    require(old.returncode and 'expected schema version 3, found 5' in old.stderr + old.stdout, 'legacy Logs on schema 5')
     require(new_sql(p, """SELECT max(version) FROM logs_schema_version WHERE
         EXISTS(SELECT FROM vm_logs JOIN log_receipts USING(sample_id) WHERE sample_id='kept')
         AND NOT has_table_privilege('logs_reader','logs_access','SELECT,UPDATE')
+        AND NOT has_table_privilege('logs_reader','logs_access_source','SELECT')
+        AND NOT has_table_privilege('logs_writer','logs_transfer_runs','SELECT')
+        AND NOT has_table_privilege('logs_writer','logs_transfer_gate','SELECT')
         AND NOT has_table_privilege('logs_writer','logs_access','INSERT,DELETE,TRUNCATE')
-        AND (SELECT generation=0 FROM logs_access)""") == '4', 'upgrade')
+        AND (SELECT generation=0 FROM logs_access)""") == '5', 'upgrade')
+    require(new_sql(p, 'SELECT expected_origin FROM logs_access_source') == origin, 'installed origin')
     for role, query in [('logs_reader', 'SELECT * FROM logs_access'),
                         ('logs_writer', 'UPDATE logs_access SET generation=1')]:
         new_sql(p, 'UPDATE logs_transfer_gate SET paused=true')
@@ -51,7 +59,8 @@ def upgrade(p):
                            cwd=ROOT/'OmnyLogs', env=dict(os.environ, SNAPSHOT_FIXTURE_DSN=dsn),
                            stdout=subprocess.PIPE, text=True, timeout=180)
     print(tests.stdout, flush=True)
-    require(tests.returncode == 0 and tests.stdout.count('--- PASS: TestAccessSnapshotPublishRaceAndRestore') == 10, 'race')
+    for case in ('PublishRaceAndRestore', 'TransferFence', 'TransferWaitsForWriter'):
+        require(tests.returncode == 0 and tests.stdout.count('--- PASS: TestAccessSnapshot' + case + ' ') == 10, case)
 
 
 def check(p, folder, phase):

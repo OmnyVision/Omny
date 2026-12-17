@@ -42,7 +42,7 @@ func valid(h *pb.AccessHeader, now, until time.Time) bool {
 
 // Only a verified, challenge-bound header can advance the shared fence.
 // An interrupted renewal with identical content leaves the old lease usable.
-func (r *Reader) observe(ctx context.Context, f *pb.AccessFrame, until time.Time) error {
+func (r *Reader) observe(ctx context.Context, f *pb.AccessFrame, until time.Time, transfer int64) error {
 	h := f.Header
 	if !valid(h, r.now(), until) {
 		return errTime
@@ -52,14 +52,19 @@ func (r *Reader) observe(ctx context.Context, f *pb.AccessFrame, until time.Time
 	if old := r.active.Load(); old != nil && old.head.Installation == h.Installation && f.Generation > old.generation && !bytes.Equal(h.ContentHash, old.head.ContentHash) {
 		r.active.CompareAndSwap(old, nil)
 	}
-	return pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE logs_access SET origin=$1,high=$2,epoch=$3,policy=$4,barrier=$5,observed_revision=$6
- WHERE singleton AND (origin IS NULL OR origin=$1) AND high<$2
+		tag, err := tx.Exec(ctx, `UPDATE logs_access SET origin=$1,high=$2,epoch=$3,policy=$4,barrier=$5,observed_revision=$6,
+ observed_transfer=$7, invalid_through=CASE
+    WHEN barrier IS DISTINCT FROM $5 OR observed_transfer IS DISTINCT FROM $7 THEN high
+    ELSE invalid_through END
+ FROM logs_access_source
+ WHERE transfer_epoch=$7 AND NOT paused AND (expected_origin IS NULL OR expected_origin=$1)
+ AND singleton AND (origin IS NULL OR origin=$1) AND high<$2
  AND (epoch<$3 OR (epoch=$3 AND policy=$4)) AND observed_revision<=$6`,
-			h.Installation, f.Generation, h.Epoch, h.PolicyHash, h.ContentHash, h.Revision)
+			h.Installation, f.Generation, h.Epoch, h.PolicyHash, h.ContentHash, h.Revision, transfer)
 		if err != nil {
 			return err
 		}
@@ -70,7 +75,12 @@ func (r *Reader) observe(ctx context.Context, f *pb.AccessFrame, until time.Time
 	})
 }
 
-const caughtUp = `(SELECT revision FROM logs_sync WHERE singleton) <= $1
+// Both the seal and each read require the exact transfer observed at the header.
+// Repeatable read aborts a writer if the gate changed while its trigger waited.
+const caughtUp = `EXISTS (SELECT FROM logs_access_source
+ WHERE NOT paused AND transfer_epoch=observed_transfer
+ AND (expected_origin IS NULL OR expected_origin=origin))
+ AND invalid_through<$2 AND (SELECT revision FROM logs_sync WHERE singleton) <= $1
  AND NOT EXISTS(SELECT FROM log_hosts WHERE revision>$1)`
 
 func (r *Reader) publish(ctx context.Context, frames []*pb.AccessFrame, until time.Time) error {
@@ -85,7 +95,7 @@ func (r *Reader) publish(ctx context.Context, frames []*pb.AccessFrame, until ti
 	f := frames[0]
 	h := f.Header
 	l := &lease{index: x, head: h, generation: f.Generation, until: until}
-	err = pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
 			return err
 		}

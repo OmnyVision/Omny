@@ -14,4 +14,6 @@ SELECT 'GRANT EXECUTE ON FUNCTION logs_retention_allowed() TO logs_writer'
  WHERE to_regprocedure('logs_retention_allowed()') IS NOT NULL \gexec
 SELECT 'GRANT SELECT, UPDATE ON logs_access TO logs_writer'
  WHERE to_regclass('public.logs_access') IS NOT NULL \gexec
+SELECT 'GRANT SELECT ON logs_access_source TO logs_writer'
+ WHERE to_regclass('public.logs_access_source') IS NOT NULL \gexec
 COMMIT;

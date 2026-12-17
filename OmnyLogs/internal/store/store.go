@@ -21,7 +21,10 @@ var schemaV3 string
 //go:embed migrations/004_access_snapshot.sql
 var schemaV4 string
 
-const version = 4
+//go:embed migrations/005_access_fence.sql
+var schemaV5 string
+
+const version = 5
 const currentVersionSQL = "SELECT coalesce(max(version),0) FROM logs_schema_version"
 
 func Migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -39,7 +42,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 		if v < 0 || v > version {
 			return fmt.Errorf("unsupported schema version %d", v)
 		}
-		for i, sql := range []string{schemaV1, schemaV2, schemaV3, schemaV4} {
+		for i, sql := range []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5} {
 			if i+1 <= v {
 				continue
 			}
