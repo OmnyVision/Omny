@@ -202,6 +202,8 @@ jobs:
         run: |
           helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
           bash OmnyDeploy/verify/jetstream-render.sh
+      - name: Test monitoring scripts
+        run: python3 OmnyDeploy/verify/test_monitoring_scripts.py
       - name: Build OmnyLogs container
         run: docker build --platform linux/amd64 -t omny-logs:ci -f OmnyLogs/Dockerfile .
       - name: Compose verification
