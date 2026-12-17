@@ -122,7 +122,6 @@ helm install omny ./helm/omny \
 
 ## Production-замечания
 
-- Для TLS/mTLS и HA — см. `OmnyDocs/issue/issue_05_production_hardening.md`.
 - Агент в контейнере — self-monitoring (мониторит сам стек Omny). Для мониторинга
   внешних хостов устанавливайте `omny-agent` на них отдельно.
 

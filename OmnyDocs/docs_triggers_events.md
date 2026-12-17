@@ -157,5 +157,3 @@ flowchart TD
 
 - полный резолвинг макросов `{HOST.NAME}`, `{ITEM.VALUE}`;
 - SMS/media-типы, HTML-шаблоны писем.
-
-Подробнее — [issue/issue_01_alerting.md](issue/issue_01_alerting.md).

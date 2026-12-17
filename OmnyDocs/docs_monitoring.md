@@ -50,7 +50,7 @@
 | dependent (18) | — | — | — | — | детект циклов + глубина 16 | config/eval |
 
 > `auth_ref` и `proxy_id` объявлены в модели, но пока не резолвятся (нет secret store и
-> proxy-маршрутизации) — см. issue_02. SSH/Telnet/IPMI — вторая волна.
+> proxy-маршрутизации). SSH/Telnet/IPMI — вторая волна.
 
 ### Типы значений
 
@@ -99,5 +99,4 @@
 
 ## 5. Что ещё не реализовано
 
-SSH/Telnet/IPMI, веб-сценарии, лог-мониторинг — см.
-[issue/issue_02_backlog.md](issue/issue_02_backlog.md).
+SSH/Telnet/IPMI, веб-сценарии, лог-мониторинг.

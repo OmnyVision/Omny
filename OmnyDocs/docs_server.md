@@ -276,6 +276,6 @@ rate_limit:
 
 ## 9. Что ещё не реализовано
 
-См. [issue/](issue/): SNMP/HTTP/SSH/Telnet/IPMI/JMX и calculated/aggregate/dependent элементы,
+SNMP/HTTP/SSH/Telnet/IPMI/JMX и calculated/aggregate/dependent элементы,
 корреляция событий/планировщик эскалаций (базовая часть алертинга
 реализована).

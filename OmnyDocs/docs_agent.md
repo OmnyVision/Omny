@@ -105,4 +105,4 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-linux-musl-gcc \
 ## 6. Что ещё не реализовано
 
 Плагины интеграций (postgres/mysql/redis/docker/kubernetes), лог-мониторинг
-(`log[...]`/`logrt[...]`) — см. [issue/](issue/).
+(`log[...]`/`logrt[...]`).
