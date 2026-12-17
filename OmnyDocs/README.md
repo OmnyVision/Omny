@@ -107,21 +107,22 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 
 ---
 
-## Репозитории
+## Компоненты Omny
 
-| Репозиторий | Описание |
+| Каталог | Описание |
 |-------------|----------|
-| [OmnyServer](https://gitverse.ru/omny/OmnyServer) | Ядро системы |
-| [OmnyAgent](https://gitverse.ru/omny/OmnyAgent) | Нативный агент |
-| [OmnyProxy](https://gitverse.ru/omny/OmnyProxy) | Распределённый сбор |
-| [OmnyGateway](https://gitverse.ru/omny/OmnyGateway) | JMX + SNMP traps |
-| [OmnyWebservice](https://gitverse.ru/omny/OmnyWebservice) | Отчёты, интеграции |
-| [OmnyMigrate](https://gitverse.ru/omny/OmnyMigrate) | Миграция с Zabbix |
-| [OmnyFrontend](https://gitverse.ru/omny/OmnyFrontend) | Веб-интерфейс |
-| [OmnyPkg](https://gitverse.ru/omny/OmnyPkg) | Общие Go-пакеты |
-| [OmnyProto](https://gitverse.ru/omny/OmnyProto) | gRPC-контракты |
-| [OmnyDeploy](https://gitverse.ru/omny/OmnyDeploy) | Развёртывание |
-| [OmnyDocs](https://gitverse.ru/omny/OmnyDocs) | Документация (этот репозиторий) |
+| [OmnyServer](../OmnyServer) | Ядро системы |
+| [OmnyAgent](../OmnyAgent) | Нативный агент |
+| [OmnyProxy](../OmnyProxy) | Распределённый сбор |
+| [OmnyLogs](../OmnyLogs) | Хранение журналов |
+| [OmnyGateway](../OmnyGateway) | JMX + SNMP traps |
+| [OmnyWebservice](../OmnyWebservice) | Отчёты, интеграции |
+| [OmnyMigrate](../OmnyMigrate) | Миграция с Zabbix |
+| [OmnyFrontend](../OmnyFrontend) | Веб-интерфейс |
+| [OmnyPkg](../OmnyPkg) | Общие Go-пакеты |
+| [OmnyProto](../OmnyProto) | gRPC-контракты |
+| [OmnyDeploy](../OmnyDeploy) | Развёртывание |
+| [OmnyDocs](../OmnyDocs) | Документация |
 
 ---
 
@@ -177,12 +178,11 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 - [Changelog](release-notes/02_CHANGELOG_2026-11-14.md)
 - [Hardening (план аудита)](release-notes/03_HARDENING_2026-11-14.md)
 - [Frontend UX improvements](release-notes/04_FRONTEND_2026-11-15.md)
-- [Alerting, Templates, Health/Readiness](release-notes/05_RELEASE_NOTES_2026-11-16.md)
-- [Item types и производительность БД](release-notes/06_RELEASE_NOTES_2026-11-16.md)
-- [Alerting: эскалации, recovery, несколько операций](release-notes/07_RELEASE_NOTES_2026-11-16.md)
-- [Доделка задач 01/03/04/05/06](release-notes/08_RELEASE_NOTES_2026-11-17.md)
-- [Event correlation, time periods, suppression](release-notes/09_RELEASE_NOTES_2026-11-17.md)
-- [Low-Level Discovery (LLD)](release-notes/10_RELEASE_NOTES_2026-11-18.md)
+- [Алертинг, шаблоны, типы элементов, БД и эскалации](release-notes/05_RELEASE_NOTES_2026-11-16.md)
+- [Корреляция событий, периоды времени и подавление оповещений](release-notes/06_RELEASE_NOTES_2026-11-17.md)
+- [Обнаружение объектов (LLD)](release-notes/07_RELEASE_NOTES_2026-11-18.md)
+- [Актуальные выпуски Omny](https://github.com/OmnyVision/Omny/releases)
+- [Задачи проекта](https://github.com/OmnyVision/Omny/issues)
 - [Issue: Алертинг](issue/issue_01_alerting.md)
 - [Issue: Бэклог](issue/issue_02_backlog.md)
 - [Issue: LLD и импорт XML](issue/issue_03_lld_xml_import.md)
@@ -193,14 +193,6 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 
 ## Быстрый старт
 
-```bash
-# Локально (docker compose)
-cd OmnyDeploy
-cp .env.example .env
-docker compose up -d --build
+Из корня монорепозитория выполните [инструкцию запуска](../README.md#локальный-запуск). Перед запуском задайте собственные `POSTGRES_PASSWORD` и `JWT_SECRET`. Затем [создайте администратора](../OmnyDeploy/README.md#первый-запуск).
 
-# Фронтенд: http://localhost:808
-# Первый пользователь создаётся отдельным bootstrap-запросом (см. OmnyDeploy/README.md).
-```
-
-Подробнее — [Развёртывание на ВМ](settings/09_OmnyDeploy_VM.md).
+Для установки на нескольких машинах см. [развёртывание на ВМ](settings/09_OmnyDeploy_VM.md).

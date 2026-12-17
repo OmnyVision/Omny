@@ -1,0 +1,20 @@
+name: Предложение
+description: Предложить изменение поведения или новую возможность
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую задачу нужно решить и для кого
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Как должен выглядеть результат
+      description: Приведите пример использования и критерии приёмки.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Альтернативы и совместимость с существующими установками

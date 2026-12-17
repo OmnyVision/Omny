@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Сообщить об уязвимости
+    url: https://github.com/OmnyVision/Omny/blob/main/SECURITY.md
+    about: Узнайте, как передать детали приватно.
