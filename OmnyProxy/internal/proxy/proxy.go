@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"google.golang.org/grpc/status"
 
 	pb "omny.dev/proto/proxy/v1"
 	"omny.dev/proxy/internal/config"
@@ -28,6 +29,11 @@ type serverClient interface {
 	Close()
 }
 
+const (
+	logAttemptTimeout = 2 * time.Second
+	logRetryInterval  = 5 * time.Second
+)
+
 type Proxy struct {
 	cfg                   config.Config
 	spool                 *spool.Spool
@@ -39,6 +45,11 @@ type Proxy struct {
 	mu                    sync.Mutex
 	failures, lastSuccess int64
 	pollFailures          int64
+
+	// Owned by the flush loop.
+	lastLogsAddress string
+	logRetryAt      time.Time
+	reportedNoRoute bool
 }
 
 type Status struct {
@@ -161,35 +172,65 @@ func (p *Proxy) flush(ctx context.Context) error {
 		return nil
 	}
 	seen := make(map[uint64]bool)
+	var deliveryErr error
+	logFailure := false
 	for range 8 {
-		batch, err := p.spool.Next()
-		if err != nil || batch == nil {
-			return err
+		if err := ctx.Err(); err != nil {
+			return errors.Join(deliveryErr, err)
 		}
-		if seen[batch.Segment] {
-			break
+		batch, err := p.spool.NextUnseen(seen)
+		if err != nil || batch == nil {
+			return errors.Join(deliveryErr, err)
 		}
 		seen[batch.Segment] = true
-		addr := p.schedule.LogsAddress()
-		parts := []*spool.Batch{batch}
-		if addr != "" {
-			parts = batch.Routes()
-		}
-		var deliveryErr error
-		for _, part := range parts {
-			send := p.sender.SendEntries
-			if addr != "" && part.Entries[0].Log != nil {
-				send = func(ctx context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
-					return p.sender.SendLogs(ctx, addr, id, entries)
+		metricFailure := false
+		for _, part := range batch.Routes() {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(deliveryErr, err)
+			}
+			var ack *pb.SendDataResponse
+			if part.Entries[0].Log == nil {
+				ack, err = p.sender.SendEntries(ctx, part.ID, part.Entries)
+			} else {
+				addr := p.schedule.LogsAddress()
+				if addr == "" {
+					if !p.reportedNoRoute {
+						p.log.Warn().Msg("proxy logs queued without an OmnyLogs route")
+						p.reportedNoRoute = true
+					}
+					p.lastLogsAddress = ""
+					continue
+				}
+				p.reportedNoRoute = false
+				if addr != p.lastLogsAddress {
+					p.lastLogsAddress, p.logRetryAt = addr, time.Time{}
+				}
+				if logFailure || time.Now().Before(p.logRetryAt) {
+					continue
+				}
+				logCtx, cancel := context.WithTimeout(ctx, logAttemptTimeout)
+				ack, err = p.sender.SendLogs(logCtx, addr, part.ID, part.Entries)
+				cancel()
+				if err != nil {
+					logFailure = true
+					p.logRetryAt = time.Now().Add(logRetryInterval)
+					// Remote error text may include request data. Report only the error class.
+					deliveryErr = errors.Join(deliveryErr, fmt.Errorf("OmnyLogs delivery failed (%s), retry delayed %s", status.Code(err), logRetryInterval))
+					continue
 				}
 			}
-			ack, sendErr := send(ctx, part.ID, part.Entries)
-			if sendErr != nil {
-				deliveryErr = errors.Join(deliveryErr, sendErr)
+			if err != nil {
+				deliveryErr = errors.Join(deliveryErr, err)
+				metricFailure = true
 				continue
 			}
 			if err = p.spool.Apply(part, ack); err != nil {
-				return err
+				return errors.Join(deliveryErr, err)
+			}
+			if part.Entries[0].Log != nil && incompleteLogAck(part, ack) {
+				logFailure = true
+				p.logRetryAt = time.Now().Add(logRetryInterval)
+				deliveryErr = errors.Join(deliveryErr, fmt.Errorf("OmnyLogs acknowledgement incomplete, retry delayed %s", logRetryInterval))
 			}
 			for _, r := range ack.Results {
 				if r.Status == pb.SampleResult_stored {
@@ -200,9 +241,21 @@ func (p *Proxy) flush(ctx context.Context) error {
 				}
 			}
 		}
-		if deliveryErr != nil {
-			return deliveryErr
+		if metricFailure {
+			return errors.Join(deliveryErr, ctx.Err())
 		}
 	}
-	return nil
+	return errors.Join(deliveryErr, ctx.Err())
+}
+
+func incompleteLogAck(part *spool.Batch, ack *pb.SendDataResponse) bool {
+	if len(ack.Results) != len(part.Entries) {
+		return true
+	}
+	for _, result := range ack.Results {
+		if result.Status != pb.SampleResult_stored && result.Status != pb.SampleResult_rejected {
+			return true
+		}
+	}
+	return false
 }

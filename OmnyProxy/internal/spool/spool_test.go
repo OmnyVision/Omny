@@ -311,3 +311,74 @@ func TestRouteAcknowledgementsStayWithHistoricalAssignment(t *testing.T) {
 		t.Fatal("unconfirmed assignment lost after restart")
 	}
 }
+
+func TestLogQuotaLeavesPhysicalMetricReserveAfterRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool")
+	const limit = 48 << 10
+	s, err := Open(path, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	add(t, s, entry("M1"))
+	logEntry := entry("L1")
+	logEntry.Log = &protocol.LogEntry{Host: logEntry.Host, SampleID: "L1", Source: "app", Clock: 100, Message: strings.Repeat("x", 700)}
+	logs := 0
+	for ; logs < 100; logs++ {
+		if err := s.Append(logEntry); err != nil {
+			break
+		}
+	}
+	if logs == 0 || logs == 100 {
+		t.Fatal(logs)
+	}
+	b := next(t, s)
+	metrics := b.Routes()[0]
+	if err := s.Apply(metrics, &pb.SendDataResponse{BatchId: metrics.ID, Results: []*pb.SampleResult{{SampleId: "M1", Status: pb.SampleResult_stored}}}); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Stats(); st.Bytes <= st.PendingBytes || st.Queue != logs {
+		t.Fatal(st)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(logEntry); err == nil {
+		t.Fatal("log consumed metric reserve after reopen")
+	}
+	m := entry("M2")
+	m.Value.Value = strings.Repeat("x", 2000)
+	add(t, s, m)
+	for i := 0; i < 100; i++ {
+		if err := s.Append(m); err != nil {
+			if i == 0 {
+				t.Fatal("expected more space for metrics", err)
+			}
+			if st := s.Stats(); st.Bytes > limit/3 {
+				t.Fatal(st)
+			}
+			return
+		}
+	}
+	t.Fatal("metrics exceeded admission limit")
+}
+
+func TestMetricBatchIDSurvivesRouteSplit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool")
+	s := openTest(t, path)
+	add(t, s, entry("metric"))
+	before := next(t, s)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, path)
+	defer s.Close()
+	parts := next(t, s).Routes()
+	if len(parts) != 1 || parts[0].ID != before.ID {
+		t.Fatal(before.ID, parts)
+	}
+}

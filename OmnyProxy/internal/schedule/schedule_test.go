@@ -74,3 +74,31 @@ func TestScheduleAcrossVersionsAndRestart(t *testing.T) {
 		t.Fatal(checks)
 	}
 }
+
+func TestLogHostRouteChangesWithSameDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot")
+	s := New(path, "west")
+	cfg := version(&pb.ProxyHost{Hostid: 42, Name: "vm", AcceptsLogs: true})
+	cfg.SupportsSampleResults = true
+	verify := func(s *Schedule, route bool) {
+		t.Helper()
+		if id, version, assigned, routed := s.LogHost("vm"); id != 42 || version != cfg.ConfigId || !assigned || routed != route {
+			t.Fatal(id, version, assigned, routed)
+		}
+		if _, _, assigned, _ := s.LogHost("other"); assigned {
+			t.Fatal("foreign host assigned")
+		}
+	}
+	for _, addr := range []string{"logs.test:9090", "", "another.test:9090"} {
+		cfg.LogsAddress = addr
+		if err := s.Apply(cfg, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		verify(s, addr != "")
+		restored := New(path, "west")
+		if err := restored.Restore(); err != nil {
+			t.Fatal(err)
+		}
+		verify(restored, addr != "")
+	}
+}

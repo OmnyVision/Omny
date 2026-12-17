@@ -243,7 +243,13 @@ func (s *Spool) Append(e model.Entry) error {
 	if s.applyFault != nil {
 		return s.applyFault
 	}
-	if int64(len(frame)) > s.admissionLimit()-s.used {
+	limit := s.admissionLimit()
+	if e.Log != nil {
+		// Leave a quarter of the admission budget for metrics. Use physical
+		// usage, as partially acknowledged segments still occupy disk.
+		limit -= (limit + 3) / 4
+	}
+	if int64(len(frame)) > limit-s.used {
 		return errors.New("spool quota exceeded")
 	}
 	if s.open.bytes+int64(len(frame)) > maxSegment || s.open.count >= maxCount {
@@ -373,6 +379,11 @@ func (s *Spool) finishRemoval(id uint64) error {
 }
 
 func (s *Spool) Next() (*Batch, error) {
+	return s.NextUnseen(nil)
+}
+
+// NextUnseen advances the round-robin cursor only for a segment the caller can process.
+func (s *Spool) NextUnseen(seen map[uint64]bool) (*Batch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.fault != nil {
@@ -402,6 +413,9 @@ func (s *Spool) Next() (*Batch, error) {
 	}
 	for i := range ids {
 		id := ids[(start+i)%len(ids)]
+		if seen[id] {
+			continue
+		}
 		rs, err := s.load(id)
 		if err != nil {
 			s.applyFault = err
