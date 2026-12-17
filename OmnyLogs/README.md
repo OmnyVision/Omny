@@ -18,7 +18,7 @@ docker compose -p omny-logs-local -f docker-compose.yml -f docker-compose.logs.y
 OMNY_LOGS_ORIGIN=http://127.0.0.1:8083 npm run dev
 ```
 
-OMNY_SERVER_ORIGIN по умолчанию http://localhost:8080. Docker-образ nginx принимает OMNY_SERVER_ADDRESS и OMNY_LOGS_ADDRESS в формате host:port. При отсутствии второго используется первый. Для рабочей установки со старым хранилищем сохраняйте этот режим до переноса данных.
+OMNY_SERVER_ORIGIN по умолчанию http://localhost:8080. Docker-образ nginx принимает OMNY_SERVER_ADDRESS и OMNY_LOGS_ADDRESS в формате host:port. Без отдельного адреса OmnyLogs frontend возвращает HTTP 503 для журналов. Укажите адрес, перезапустите Vite или пересоздайте контейнер nginx и повторите запрос. Для переноса из старого хранилища используйте [промежуточную версию с адаптером](../OmnyDeploy/backup/logs-cutover.md).
 
 ## Процесс и конфигурация
 

@@ -48,7 +48,7 @@ export type HostListFilters = {
 // Устанавливается в App.tsx для централизованного logout + redirect.
 let onUnauthorized: (() => void) | null = null
 
-export function setOnUnauthorized(fn: () => void) {
+export function setOnUnauthorized(fn: (() => void) | null) {
   onUnauthorized = fn
 }
 
@@ -66,6 +66,18 @@ export function setToken(token: string | null) {
   window.dispatchEvent(new Event("omny-token-changed"))
 }
 
+function checkSession(res: Response, signal?: AbortSignal | null) {
+  signal?.throwIfAborted()
+  if (res.status === 401) {
+    // Истёкшая/недействительная сессия: очищаем токен и уведомляем App.
+    setToken(null)
+    onUnauthorized?.()
+    const err = new Error('Session expired') as Error & { status?: number }
+    err.status = 401
+    throw err
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken()
   const res = await fetch(`${BASE}${path}`, {
@@ -77,17 +89,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   })
 
-  init?.signal?.throwIfAborted()
+  checkSession(res, init?.signal)
   if (res.status === 204) {
     return undefined as T
-  }
-  if (res.status === 401) {
-    // Истёкшая/недействительная сессия: очищаем токен и уведомляем App.
-    setToken(null)
-    onUnauthorized?.()
-    const err = new Error('Session expired') as Error & { status?: number }
-    err.status = 401
-    throw err
   }
   if (!res.ok) {
     const body = await res.json().catch(() => null)
@@ -120,11 +124,7 @@ export const api = {
     const res = await fetch(`${BASE}/hosts?${params.toString()}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
-    if (res.status === 401) {
-      setToken(null)
-      onUnauthorized?.()
-      throw new Error('Session expired')
-    }
+    checkSession(res)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
     return { hosts: (data.result ?? []) as HostListItem[], total: (data.total ?? 0) as number }
@@ -151,19 +151,27 @@ export const api = {
     if (opts.source) params.set('source', opts.source)
     params.set('offset', String(opts.offset ?? 0))
     params.set('limit', String(opts.limit ?? 20))
-    const res = await fetch(`${BASE}/logs?${params.toString()}`, {
-      signal,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    signal?.throwIfAborted()
-    if (res.status === 401) {
-      setToken(null)
-      onUnauthorized?.()
-      throw new Error('Session expired')
+    let res: Response
+    try {
+      res = await fetch(`${BASE}/logs?${params}`, {
+        signal, redirect: 'error',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+    } catch {
+      signal?.throwIfAborted()
+      throw new Error('logs.unavailable')
     }
+    checkSession(res, signal)
+    if (res.status >= 500) throw new Error('logs.unavailable')
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const data = await res.json()
-    return { result: (data.result ?? []) as LogEntry[], total: (data.total ?? 0) as number }
+    const data = await res.json().catch(() => null)
+    signal?.throwIfAborted()
+    const rows = data?.result === null ? [] : data?.result
+    if (!Number.isSafeInteger(data?.total) || data.total < 0 || !Array.isArray(rows) ||
+        rows.some(row => typeof row?.message !== 'string' || typeof row.clock !== 'number')) {
+      throw new Error('logs.unavailable')
+    }
+    return { result: rows as LogEntry[], total: data.total as number }
   },
 
   monitoringSummary: () => request<FleetSummary>('/monitoring/summary'),

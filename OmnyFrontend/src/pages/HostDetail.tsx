@@ -166,7 +166,7 @@ function HostPage({ hostid }: { hostid: number }) {
           {logPage.loading ? (
             <LoadingState label={t('logs.loading')} />
           ) : logPage.error ? (
-            <ErrorState message={logPage.error} onRetry={logPage.retry} />
+            <ErrorState message={logPage.error === 'logs.unavailable' ? t('logs.unavailable') : logPage.error} onRetry={logPage.retry} />
           ) : logs.length === 0 ? (
             <EmptyState title={t('logs.noLogs')} description={t('logs.noLogsDescription')} />
           ) : (

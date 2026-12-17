@@ -1,0 +1,20 @@
+#!/bin/sh
+# Sourced before nginx envsubst. Only expose validated host:port pairs to the template.
+OMNY_LOGS_BACKEND=$(awk '
+function endpoint(addr,    pair, host, port, parts, n, i) {
+    if (split(tolower(addr), pair, ":") != 2) return ""
+    host = pair[1]
+    sub(/[.]$/, "", host)
+    port = pair[2]
+    if (length(host) > 253 || port !~ /^[0-9]+$/ || port+0 < 1 || port+0 > 65535) return ""
+    n = split(host, parts, /[.]/)
+    if (!n) return ""
+    for (i=1; i<=n; i++)
+        if (length(parts[i]) > 63 || parts[i] !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) return ""
+    return host ":" (port+0)
+}
+BEGIN {
+    logs = endpoint(ENVIRON["OMNY_LOGS_ADDRESS"])
+    if (logs != endpoint(ENVIRON["OMNY_SERVER_ADDRESS"])) print logs
+}')
+export OMNY_LOGS_BACKEND
