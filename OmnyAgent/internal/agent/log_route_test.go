@@ -45,7 +45,10 @@ func routeConfig() config.Config {
 
 func queueLog(t *testing.T, s *Scheduler) protocol.LogEntry {
 	t.Helper()
-	entry := protocol.LogEntry{Host: s.hostname, Source: "app", Message: "hello", SampleID: sampleID()}
+	entry := protocol.LogEntry{
+		Host: s.hostname, Source: "app", Message: "hello", SampleID: sampleID(),
+		Clock: 1700000000, Severity: "INFO",
+	}
 	if err := enqueue(t.Context(), s.store, s.hostname, "log data", entry.SampleID, entry, nil, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -79,9 +82,14 @@ func stored(req, reply any) error {
 	d := req.(delivery)
 	ack := protocol.InfoResponse{Response: "success", BatchID: d.Batch}
 	for _, raw := range d.Data {
-		var sample protocol.AgentData
+		var sample struct {
+			SampleID string `json:"sample_id"`
+		}
 		if err := json.Unmarshal(raw, &sample); err != nil {
 			return err
+		}
+		if sample.SampleID == "" {
+			return errors.New("missing sample_id")
 		}
 		ack.Results = append(ack.Results, protocol.SampleResult{SampleID: sample.SampleID, Status: "stored"})
 	}
