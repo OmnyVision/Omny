@@ -96,6 +96,9 @@ func TestCollectorRestartAndLostAck(t *testing.T) {
 		read()
 	}
 	sched := testScheduler(t, nil, cfg, zerolog.Nop(), store)
+	if err := sched.applyChecks(ctx, protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true, SupportsLogResults: true}, false); err != nil {
+		t.Fatal(err)
+	}
 	seen := map[string]string{}
 	lost := true
 	counts := map[string]int{}
@@ -187,7 +190,7 @@ func TestActiveCollectionRestoresSchedule(t *testing.T) {
 	if err := s.restore(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s.DeliveryState() != "ready" || !s.logCapable.Load() {
+	if status := s.DeliveryStatus(); status.Delivery != "ready" || status.LogRoute != "proxy" {
 		t.Fatal("delivery capabilities were not restored")
 	}
 	for range 6 {
@@ -213,6 +216,9 @@ func TestDeliveryEncodedLimit(t *testing.T) {
 	cfg := config.Default()
 	cfg.Hostname = "host<with>escapes"
 	sched := testScheduler(t, nil, cfg, zerolog.Nop(), s)
+	if err := sched.applyChecks(ctx, protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true}, false); err != nil {
+		t.Fatal(err)
+	}
 	id := sampleID()
 	_, budget := envelope(cfg.Hostname, "agent data", id)
 	d := protocol.AgentData{Host: cfg.Hostname, Key: "cpu", SampleID: id, Value: "<"}

@@ -10,7 +10,6 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -32,15 +31,13 @@ type Scheduler struct {
 
 	refreshInterval time.Duration
 	store           *outbox.Store
-	configured      atomic.Bool
-	logCapable      atomic.Bool
-	capable         atomic.Bool
 
-	mu     sync.Mutex
-	checks []checkEntry
+	applyMu sync.Mutex // Keep persisted and published schedules in the same order.
+	mu      sync.Mutex
+	state   DeliveryStatus
+	checks  []checkEntry
 
 	directAddress string
-	directEnabled atomic.Bool
 	exchangeLogs  func(any, any) error
 	exchange      func(any, any) error
 }
@@ -82,6 +79,7 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		registry:     reg,
 		log:          log,
 
+		state:           DeliveryStatus{Delivery: waitingForSchedule, LogRoute: waitingForSchedule},
 		refreshInterval: 120 * time.Second,
 		store:           store,
 		exchange: func(req, out any) error {
@@ -114,9 +112,6 @@ func (s *Scheduler) Run(ctx context.Context) {
 	loop(time.Second, func() { s.collect(ctx) })
 	for _, kind := range []string{"agent data", "log data"} {
 		loop(time.Second, func() {
-			if !s.capable.Load() || (kind == "log data" && !s.logCapable.Load()) {
-				return
-			}
 			if err := s.deliver(ctx, kind); err != nil {
 				s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
 			}
@@ -179,6 +174,9 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 		index[item.Key] = i
 		next[i].item = item
 	}
+	state := logRoute(resp, s.directAddress, s.exchangeLogs != nil)
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
 	if save {
 		b, err := json.Marshal(resp)
 		if err != nil {
@@ -188,18 +186,19 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 			return err
 		}
 	}
-	s.directEnabled.Store(s.directAddress != "" && s.directAddress == resp.LogsAddress)
-	s.logCapable.Store(resp.SupportsLogResults)
-	s.capable.Store(resp.SupportsSampleResults)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	previousState := s.state
 	for _, previous := range s.checks {
 		if i, ok := index[previous.item.Key]; ok {
 			next[i].lastSent = previous.lastSent
 		}
 	}
 	s.checks = next
-	s.configured.Store(true)
+	s.state = state
+	s.mu.Unlock()
+	if state != previousState && state.LogRoute == routeConflict {
+		s.log.Warn().Str("log_route_reason", state.LogRouteReason).Msg("log delivery blocked by active schedule")
+	}
 	return nil
 }
 
@@ -277,10 +276,18 @@ func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, va
 	return store.Append(ctx, kind, id, b, pos, end)
 }
 func (s *Scheduler) deliver(ctx context.Context, kind string) error {
+	if s.transport(kind) == nil {
+		return nil
+	}
 	d, budget := envelope(s.hostname, kind, sampleID())
 	rows, err := s.store.Pending(ctx, kind, budget)
 	if err != nil || len(rows) == 0 {
 		return err
+	}
+	// Admission after Pending pins this batch to its transport across refreshes.
+	exchange := s.transport(kind)
+	if exchange == nil {
+		return nil
 	}
 	if err = s.store.Attempt(ctx, rows); err != nil {
 		return err
@@ -289,23 +296,8 @@ func (s *Scheduler) deliver(ctx context.Context, kind string) error {
 		d.Data = append(d.Data, r.Payload)
 	}
 	var ack protocol.InfoResponse
-	exchange := s.exchange
-	if kind == "log data" && s.directEnabled.Load() {
-		exchange = s.exchangeLogs
-	}
 	if err = exchange(d, &ack); err != nil {
 		return err
 	}
 	return s.store.Apply(ctx, d.Batch, rows, ack)
-}
-
-// DeliveryState reports whether the scheduler can deliver acknowledged records.
-func (s *Scheduler) DeliveryState() string {
-	if !s.configured.Load() {
-		return "waiting_for_schedule"
-	}
-	if !s.capable.Load() {
-		return "waiting_for_sample_results"
-	}
-	return "ready"
 }
