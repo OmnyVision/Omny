@@ -148,6 +148,7 @@ jobs:
       - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1
         with:
           version: '1.50.0'
+          github_token: ${{ github.token }}
       - run: make install-tools
       - run: make check
       - run: python3 verify/compatibility_test.py
@@ -221,10 +222,35 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  ownership:
+    name: Log ownership and release queues
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      STAND_SERVER_IMAGE: omny-server:ownership-ci
+      STAND_LOGS_IMAGE: omny-logs:ownership-ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: OmnyLogs/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Build receivers from the same revision
+        run: |
+          git rev-parse HEAD 'v0.2.0^{commit}'
+          git cat-file -e 'a3f1009a1334df4a3fa6c74ff79ed0a74f05fc0b^{commit}'
+          docker build -t "$STAND_SERVER_IMAGE" -f OmnyServer/Dockerfile .
+          docker build -t "$STAND_LOGS_IMAGE" -f OmnyLogs/Dockerfile .
+      - run: make -C OmnyDeploy verify-logs-ownership
+      - run: make -C OmnyDeploy verify-logs-versions
+
   gate:
     name: CI gate
     runs-on: ubuntu-latest
-    needs: [go, server, frontend, proto, integration]
+    needs: [go, server, frontend, proto, integration, ownership]
     if: ${{ always() }}
     steps:
       - name: Require all jobs to succeed

@@ -35,17 +35,19 @@ def upgrade(p):
         run(*p.command, 'run', '--rm', '--no-deps', service)
     old = subprocess.run([*p.command, 'run', '--rm', '--no-deps', 'legacy-logs'],
                          capture_output=True, text=True, timeout=30)
-    require(old.returncode and 'expected schema version 3, found 5' in old.stderr + old.stdout, 'legacy Logs on schema 5')
+    require(old.returncode and 'expected schema version 3, found 6' in old.stderr + old.stdout, 'legacy Logs on schema 6')
     require(new_sql(p, """SELECT max(version) FROM logs_schema_version WHERE
         EXISTS(SELECT FROM vm_logs JOIN log_receipts USING(sample_id) WHERE sample_id='kept')
+        AND NOT has_table_privilege('logs_reader','log_claims','SELECT')
         AND NOT has_table_privilege('logs_reader','logs_access','SELECT,UPDATE')
         AND NOT has_table_privilege('logs_reader','logs_access_source','SELECT')
         AND NOT has_table_privilege('logs_writer','logs_transfer_runs','SELECT')
         AND NOT has_table_privilege('logs_writer','logs_transfer_gate','SELECT')
         AND NOT has_table_privilege('logs_writer','logs_access','INSERT,DELETE,TRUNCATE')
-        AND (SELECT generation=0 FROM logs_access)""") == '5', 'upgrade')
+        AND (SELECT generation=0 FROM logs_access)""") == '6', 'upgrade')
     require(new_sql(p, 'SELECT expected_origin FROM logs_access_source') == origin, 'installed origin')
     for role, query in [('logs_reader', 'SELECT * FROM logs_access'),
+                        ('logs_writer', 'DELETE FROM log_claims'),
                         ('logs_writer', 'UPDATE logs_access SET generation=1')]:
         new_sql(p, 'UPDATE logs_transfer_gate SET paused=true')
         result = subprocess.run([*p.command, 'exec', '-T', 'postgres-logs', 'psql', '-X', '-U', role,

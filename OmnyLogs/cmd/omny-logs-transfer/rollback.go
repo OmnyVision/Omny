@@ -27,6 +27,14 @@ func rollback(ctx context.Context, legacy, logs *pgx.Conn, size int, apply bool)
 	if err := checkGate(ctx, snapshot); err != nil {
 		return err
 	}
+	var incompatible bool
+	if err := snapshot.QueryRow(ctx, `SELECT EXISTS(SELECT FROM log_receipts WHERE octet_length(sample_id)>128)
+ OR EXISTS(SELECT FROM vm_logs WHERE octet_length(sample_id)>128)`).Scan(&incompatible); err != nil {
+		return err
+	}
+	if incompatible {
+		return errors.New("legacy rollback blocked by extended log IDs")
+	}
 	tx, err := legacy.Begin(ctx)
 	if err != nil {
 		return err

@@ -78,6 +78,7 @@ func (s *Service) Run(ctx context.Context, c config.Config) error {
 	group, ctx := errgroup.WithContext(ctx)
 	metrics.Set("snapshot", expvar.Get("log_snapshot"))
 	group.Go(func() error { s.Local.Run(ctx, s.snapshots); return nil })
+	group.Go(func() error { s.claimWorker(ctx); return nil })
 	group.Go(func() error { s.Workers(ctx, c.RetentionDays); return nil })
 	group.Go(func() error { return s.ServeTCP(ctx, tcp) })
 	group.Go(func() error { return rpc.Serve(lis) })

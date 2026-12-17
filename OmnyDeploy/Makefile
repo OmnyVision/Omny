@@ -32,3 +32,12 @@ verify-logs-direct:
 .PHONY: verify-logs-snapshot
 verify-logs-snapshot:
 	python3 verify/logs_snapshot.py
+
+.PHONY: verify-logs-ownership
+verify-logs-ownership:
+	python3 verify/logs_ownership.py
+
+.PHONY: verify-logs-versions
+verify-logs-versions:
+	python3 verify/test_logs_proxy_ack.py
+	python3 verify/logs_versions.py

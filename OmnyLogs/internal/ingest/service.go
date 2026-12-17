@@ -28,12 +28,14 @@ var metrics = expvar.NewMap("log_ingest")
 
 type Service struct {
 	pb.UnimplementedLogsServiceServer
-	DB        *pgxpool.Pool
-	Control   pb.LogsControlClient
-	Local     *snapshot.Reader
-	snapshots pb.AccessSnapshotsClient
-	Adapter   string
-	Slots     chan struct{}
+	DB          *pgxpool.Pool
+	Control     pb.LogsControlClient
+	Local       *snapshot.Reader
+	snapshots   pb.AccessSnapshotsClient
+	Adapter     string
+	Slots       chan struct{}
+	ownership   *proof
+	deferClaims bool
 }
 type sample struct {
 	entry  protocol.LogEntry
@@ -48,7 +50,8 @@ func prepare(batch, host string, entries []protocol.LogEntry, proxy bool) ([]sam
 	seen := map[string]int{}
 	out := make([]sample, 0, len(entries))
 	for _, e := range entries {
-		if (e.SampleID == "") != (batch == "") || batch != "" && !protocol.ValidSampleID(e.SampleID) {
+		_, valid := protocol.ParseLogID(e.SampleID)
+		if (e.SampleID == "") != (batch == "") || batch != "" && !valid {
 			return nil, status.Error(codes.InvalidArgument, "invalid sample ID")
 		}
 		hash := protocol.ReceiptHash(protocol.LogFingerprint(host, e), -1)
@@ -143,92 +146,91 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 		markPending(rows, "retry", "storage_unavailable")
 		return finish(batch, rows), nil
 	}
-	ids = ids[:0]
-	var pending []int
-	for i := range rows {
-		r := &rows[i]
-		if r.result.Status != "" {
-			continue
-		}
-		if receipt, ok := known[r.entry.SampleID]; ok {
-			compare(r, receipt, source, host)
-			continue
-		}
-		if host.Deleted || host.Hostid <= 0 {
-			r.result.Status = "rejected"
-			r.result.Reason = "unknown_host"
-			continue
-		}
-		if r.entry.SampleID != "" {
-			ids = append(ids, r.entry.SampleID)
-		}
-		pending = append(pending, i)
+	plan := s.planWrites(ctx, source, host, rows, ids, known)
+	s.commitPlan(ctx, source, host, rows, plan)
+	return finish(batch, rows), nil
+}
+
+func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Host, rows []sample, plan writePlan) {
+	pending := plan.pending
+	if len(pending) == 0 {
+		return
 	}
-	if len(ids) > 0 {
-		claim, err := s.Control.ClaimLogIDs(ctx, &pb.IDs{Ids: ids})
-		if err != nil {
-			metrics.Add("control_errors", 1)
-			markPending(rows, "retry", "control_unavailable")
-			return finish(batch, rows), nil
+	// Shared lock ordering prevents cross-batch deadlocks for overlapping IDs.
+	sort.SliceStable(pending, func(i, j int) bool {
+		return rows[pending[i].index].entry.SampleID < rows[pending[j].index].entry.SampleID
+	})
+	started := time.Now()
+	results := make(map[int]protocol.SampleResult)
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
+			return err
 		}
-		conflicts := map[string]bool{}
-		for _, id := range claim.Ids {
-			conflicts[id] = true
+		if err := applyHost(ctx, tx, host); err != nil {
+			return err
 		}
-		for _, i := range pending {
-			r := &rows[i]
-			if conflicts[r.entry.SampleID] {
-				r.result.Status = "rejected"
-				r.result.Reason = "sample_id_conflict"
-			}
-		}
-	}
-	if len(pending) > 0 {
-		// Shared lock ordering prevents cross-batch deadlocks for overlapping IDs.
-		sort.SliceStable(pending, func(i, j int) bool { return rows[pending[i]].entry.SampleID < rows[pending[j]].entry.SampleID })
-		started := time.Now()
-		results := make(map[int]protocol.SampleResult)
-		err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
+		// applyHost executes the logs_writer statement trigger, holding the
+		// transfer gate FOR SHARE until commit, including conflict-only batches.
+		if plan.online != nil {
+			epoch, err := transferEpoch(ctx, tx)
+			if err != nil {
 				return err
 			}
-			if err := applyHost(ctx, tx, host); err != nil {
-				return err
+			if epoch != *plan.online {
+				return errors.New("transfer changed during claim")
 			}
-			var deleted bool
-			if err := tx.QueryRow(ctx, "SELECT deleted FROM log_hosts WHERE hostid=$1 FOR SHARE", host.Hostid).Scan(&deleted); err != nil {
-				return err
-			}
-			for _, i := range pending {
-				r := rows[i]
-				if r.result.Status != "" {
-					continue
-				}
-				if deleted {
-					r.result.Status = "rejected"
-					r.result.Reason = "unknown_host"
-					results[i] = r.result
-					continue
-				}
-				if err := insert(ctx, tx, &r, source, host); err != nil {
+		}
+		var checked bool
+		var completed []string
+		var deleted bool
+		if err := tx.QueryRow(ctx, "SELECT deleted FROM log_hosts WHERE hostid=$1 FOR SHARE", host.Hostid).Scan(&deleted); err != nil {
+			return err
+		}
+		for _, item := range pending {
+			i := item.index
+			r := rows[i]
+			if item.source == cachedDecision && !checked {
+				if err := checkScope(ctx, tx, plan.key); err != nil {
 					return err
 				}
-				results[i] = r.result
+				checked = true
 			}
-			return nil
-		})
-		metrics.Add("commit_us", time.Since(started).Microseconds())
-		metrics.Add("commits_attempted", 1)
-		if err != nil {
-			metrics.Add("db_errors", 1)
-			markPending(rows, "retry", "storage_unavailable")
-		} else {
-			for i, r := range results {
-				rows[i].result = r
+			if item.reject {
+				r.result.Status = "rejected"
+				r.result.Reason = "sample_id_conflict"
+				results[i] = r.result
+				continue
+			}
+			if deleted {
+				r.result.Status = "rejected"
+				r.result.Reason = "unknown_host"
+				results[i] = r.result
+				continue
+			}
+			if err := insert(ctx, tx, &r, source, host); err != nil {
+				return err
+			}
+			results[i] = r.result
+			if r.result.Status == "stored" && r.entry.SampleID != "" {
+				completed = append(completed, r.entry.SampleID)
 			}
 		}
+		if len(completed) > 0 {
+			_, err := tx.Exec(ctx, "DELETE FROM log_claims WHERE sample_id=ANY($1)", completed)
+			return err
+		}
+		return nil
+	})
+	metrics.Add("commit_us", time.Since(started).Microseconds())
+	metrics.Add("commits_attempted", 1)
+	if err != nil {
+		metrics.Add("db_errors", 1)
+		markPending(rows, "retry", "storage_unavailable")
+	} else {
+		for i, r := range results {
+			rows[i].result = r
+		}
 	}
-	return finish(batch, rows), nil
 }
 
 type receipt struct {

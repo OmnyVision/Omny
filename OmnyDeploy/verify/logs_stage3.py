@@ -17,6 +17,7 @@ from urllib.request import urlopen
 
 from logs_stage1 import new_sql, port, request
 from logs_stage2 import model
+from logs_proxy_ack import assert_receipts, legacy_proxy_contract
 from stand import Project, ROOT, bootstrap, require, run, until
 
 
@@ -37,7 +38,11 @@ def line(target, body, tls=None):
 def process(folder, name, config):
     file = folder / (name + '.yaml')
     file.write_text(json.dumps(config))
-    with subprocess.Popen([folder / ('omny-' + name), '-config', file]) as child:
+    with contextlib.ExitStack() as stack:
+        stdout = None
+        if name == 'proxy' and (folder/'observe.json').exists():
+            stdout = stack.enter_context((folder/'proxy-acks').open('ab'))
+        child = stack.enter_context(subprocess.Popen([folder / ('omny-' + name), '-config', file], stdout=stdout))
         try:
             yield child
         finally:
@@ -62,12 +67,11 @@ def block_log_commit(p, local=False):
             require(db.wait(timeout=10) == 0, 'release fixture lock')
 
 
-def stop_before_ack(p, child):
+def wait_for_insert(p):
     until(lambda: new_sql(p, "SELECT count(*) FROM pg_locks WHERE relation='vm_logs'::regclass AND NOT granted") != '0', 40)
-    child.send_signal(signal.SIGSTOP)
 
 
-def agent_replay(p, folder, direct_address=None):
+def agent_replay(p, folder, direct_address=None, replacement=None):
     fixture = folder / 'source.log'
     fixture.touch()
     cert = folder / 'agent'
@@ -97,10 +101,23 @@ def agent_replay(p, folder, direct_address=None):
             fixture.write_text('agent-replay\n')
             until(lambda: any(r[2]=='log data' for r in rows('queue')))
             p.sql("UPDATE logs_route SET mode='forward'")
-            stop_before_ack(p, child)
+            wait_for_insert(p)
+            if replacement:
+                # The first send is already in flight. The next record must survive
+                # upgrade without ever having reached the receiver.
+                with fixture.open('a') as log:
+                    log.write('agent-pending\n')
+                until(lambda: sum(r[2] == 'log data' for r in rows('queue')) == 2, 8)
+            child.send_signal(signal.SIGSTOP)
         until(lambda: log_count() == '1')
     require(any(r[2]=='log data' for r in rows('queue')), 'agent consumed lost ACK')
     pending=sum(len(row[3]) for row in rows('queue') if row[2]=='log data')
+    queued = {json.loads(row[3])['message']: row[1] for row in rows('queue') if row[2] == 'log data'}
+    if replacement:
+        require(set(queued) == {'agent-replay', 'agent-pending'}, 'unexpected outbox before upgrade')
+        require(new_sql(p, "SELECT count(*) FROM vm_logs WHERE message='agent-pending'") == '0',
+                'pending agent log committed early')
+        (replacement / 'omny-agent').replace(folder / 'omny-agent')
     started=time.monotonic()
     with process(folder, 'agent', config):
         until(lambda: not any(r[2]=='log data' for r in rows('queue')))
@@ -117,10 +134,14 @@ def agent_replay(p, folder, direct_address=None):
             until(lambda: new_sql(p,"SELECT count(*) FROM vm_logs WHERE message='waiting-for-log-ack'") == '1')
 
     require(log_count() == '1' and not rows('rejected'), 'agent replay duplicated or rejected')
+    if direct_address:
+        actual = new_sql(p, "SELECT message,sample_id FROM vm_logs WHERE message IN ('agent-replay','agent-pending') ORDER BY 1")
+        require(actual.splitlines() == [k+'|'+queued[k] for k in sorted(queued)], 'outbox IDs changed')
+        assert_receipts(p, {key: 'vm_log' for key in queued.values()})
     print('Agent outbox replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)
 
 
-def proxy_replay(p, folder, outage_host_id=None):
+def proxy_replay(p, folder, outage_host_id=None, replacement=None, check_ownership=False):
     tcp, health = free_port(), free_port()
     cert = folder/'proxy'
     cfg = dict(name='stage2-proxy', server=f'127.0.0.1:{p.port(9090)}',
@@ -136,7 +157,7 @@ def proxy_replay(p, folder, outage_host_id=None):
         except OSError:
             return {}
 
-    if outage_host_id is not None:
+    def verify_outage():
         # Seal a log-only segment while Logs is down, then admit a later metric.
         run(*p.command, 'stop', 'omny-logs')
         require(not subprocess.check_output([*p.command, 'ps', '-q', '--status', 'running', 'omny-logs']).strip(),
@@ -171,6 +192,9 @@ def proxy_replay(p, folder, outage_host_id=None):
                          "AND source='is31' AND message='outage replay'") == '1', 'unexpected log identity')
         print('IS-31 proxy outage OK: later metric committed during outage, one log after restart', flush=True)
 
+    if outage_host_id is not None and not replacement:
+        verify_outage()
+
     with process(folder,'proxy',cfg) as child:
         until(lambda: status().get('config_id'))
         with block_log_commit(p):
@@ -181,16 +205,40 @@ def proxy_replay(p, folder, outage_host_id=None):
                 ack = line(tcp,dict(request=kind,host='stage1-main',batch_id='sender',data=[record]))
                 require(ack['results'][0]['status']=='stored', str(ack))
             pending=status()['unconfirmed_bytes']
-            stop_before_ack(p, child)
+            wait_for_insert(p)
+            if check_ownership:
+                lost = dict(sample_id='proxy-lost', clock=int(time.time()), source='test', message='test')
+                # Drop the TCP answer and observe the queued item before killing the old process.
+                before = status()['queue']
+                with socket.create_connection(('127.0.0.1', tcp), timeout=5) as conn:
+                    body = dict(request='log data', host='stage1-main', batch_id='lost', data=[lost])
+                    conn.sendall(json.dumps(body).encode() + b'\n')
+                    until(lambda: status()['queue'] > before, 5)
+            child.send_signal(signal.SIGSTOP)
         until(lambda: new_sql(p,"SELECT count(*) FROM vm_logs WHERE source='spool'") == '2')
         require(p.sql("SELECT count(*) FROM history_uint WHERE sample_id LIKE 'spool-%'")=='2','mixed metric commit')
+    if replacement:
+        require(new_sql(p, "SELECT count(*) FROM log_receipts WHERE sample_id='proxy-lost'") == '0',
+                'pending proxy log committed early')
+        (replacement / 'omny-proxy').replace(folder / 'omny-proxy')
     started=time.monotonic()
-    with process(folder,'proxy',cfg):
+    with process(folder, 'proxy',cfg):
         until(lambda: status().get('last_success',0)>0 and status().get('queue')==0)
         require(status()['rejected']==0,'spool rejected replay')
+        expected = {'spool-'+str(i): 'metric' if i%2 else 'vm_log' for i in range(4)}
+        if check_ownership:
+            expected['proxy-lost'] = 'vm_log'
+        assert_receipts(p, expected)
+        if check_ownership:
+            legacy_proxy_contract(p, folder, tcp, status, line, lost)
     require(new_sql(p,"SELECT count(*) FROM vm_logs WHERE source='spool'")=='2','duplicate logs')
     require(p.sql("SELECT count(*) FROM history_uint WHERE sample_id LIKE 'spool-%'")=='2','duplicate metrics')
     print('Mixed proxy spool replay OK',dict(pending_bytes=pending,drain_seconds=round(time.monotonic()-started,3)),flush=True)
+    if outage_host_id is not None and replacement:
+        # Exercise the upgraded proxy with an independent spool. Keep the
+        # collision journal intact for diagnostics until the stand exits.
+        cfg['spool']['path'] = str(folder/'outage.dat')
+        verify_outage()
 
 
 def verify(p,folder):
