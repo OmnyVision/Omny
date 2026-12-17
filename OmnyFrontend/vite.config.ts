@@ -29,11 +29,11 @@ function guardLogs({ middlewares }: ViteDevServer | PreviewServer) {
   middlewares.use((req, res, next) => {
     const url = req.url ?? ''
     const end = url.indexOf('?')
-    // Decode letters and digits once for matching only. Keep separators and query bytes intact.
+    // Match the proxy's slash normalization without changing the query or decoding separators.
     const path = url.slice(0, end < 0 ? url.length : end).replace(/%([a-f0-9]{2})/gi, (escape, hex: string) => {
       const char = String.fromCharCode(parseInt(hex, 16))
       return /[a-z0-9]/i.test(char) ? char : escape
-    })
+    }).replace(/\/{2,}/g, '/')
     if (path !== logsPath && path !== logsPath + '/') return next()
     if (target) {
       req.url = logsPath + (end < 0 ? '' : url.slice(end))

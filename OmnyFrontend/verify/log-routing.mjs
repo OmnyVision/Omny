@@ -110,6 +110,10 @@ async function check(base, receivers, mode) {
     ['/api/v1/log%73/?hostid=1', path + '?hostid=1'],
     ['/api/v%31/l%6fgs/' + repeated, path + repeated],
     ['/%61pi/v1/logs', path],
+    ['/api/v1//logs?hostid=1', path + '?hostid=1'],
+    ['/api/v1/logs//?hostid=1', path + '?hostid=1'],
+    ['/api//v1///%6cogs//' + repeated, path + repeated],
+    ['/api/v1//logs?source=a//b&source=x%2Fy', path + '?source=a//b&source=x%2Fy'],
   ]) {
     await probe(url, valid ? 'logs' : null, 200, expected)
   }
