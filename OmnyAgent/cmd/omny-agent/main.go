@@ -142,7 +142,7 @@ func statusHandler(store *outbox.Store, sched *agent.Scheduler) http.HandlerFunc
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(struct {
 			outbox.Status
-			Delivery string `json:"delivery"`
-		}{st, sched.DeliveryState()})
+			agent.DeliveryStatus
+		}{st, sched.DeliveryStatus()})
 	}
 }

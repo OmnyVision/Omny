@@ -77,7 +77,7 @@ func TestReviewLogsLeaveRoomForMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || st.Lost != 0 || st.Logs == 0 || st.Skips != 0 {
-		t.Fatalf("pending metrics=%d, pending logs=%d, bytes=%d, lost=%d, delivery=%q", len(rows), st.Logs, st.Bytes, st.Lost, s.DeliveryState())
+		t.Fatalf("pending metrics=%d, pending logs=%d, bytes=%d, lost=%d, delivery=%q", len(rows), st.Logs, st.Bytes, st.Lost, s.DeliveryStatus().Delivery)
 	}
 	var ping protocol.AgentData
 	if err := json.Unmarshal(rows[0].Payload, &ping); err != nil || ping.Key != "agent.ping" || ping.Value != "1" || ping.SampleID != rows[0].ID {
