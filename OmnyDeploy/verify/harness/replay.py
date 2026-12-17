@@ -41,7 +41,8 @@ def agent_replay(project, folder, direct_address=None, replacement=None):
                 # upgrade without ever having reached the receiver.
                 with fixture.open("a") as log:
                     log.write("agent-pending\n")
-                until(lambda: len(agent.queued_logs()) == 2, 8)
+                # Stop the sender before the first in-flight request times out.
+                until(lambda: len(agent.queued_logs()) == 2, 8, interval=0.05)
             child.send_signal(signal.SIGSTOP)
         until(lambda: log_count() == "1")
     records = agent.queued_logs()

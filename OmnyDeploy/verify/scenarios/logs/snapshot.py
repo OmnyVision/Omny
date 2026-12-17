@@ -122,12 +122,15 @@ def upgrade(project):
         timeout=180,
     )
     print(tests.stdout, flush=True)
-    for case in ("PublishRaceAndRestore", "TransferFence", "TransferWaitsForWriter"):
-        require(
-            tests.returncode == 0
-            and tests.stdout.count("--- PASS: TestAccessSnapshot" + case + " ") == 10,
-            case,
-        )
+    tests.check_returncode()
+    require("--- SKIP:" not in tests.stdout, "skipped snapshot test")
+    for case in (
+        "TestAccessSnapshotPublishRaceAndRestore",
+        "TestAccessSnapshotTransferFence",
+        "TestAccessSnapshotTransferWaitsForWriter",
+        "TestRestoreRejectsPartialState",
+    ):
+        require(tests.stdout.count(f"--- PASS: {case} ") == 10, case)
 
 
 def check(project, folder, phase):

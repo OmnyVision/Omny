@@ -72,6 +72,7 @@ def main():
             project.compose("stop", "omny-logs", "logs-secondary")
             output = tests.run(
                 "./internal/ingest",
+                "TestOwnershipFence",
                 "TestClaimOnlyOutage",
                 "TestMixedOwnershipBatch",
                 "TestLegacyResolutionRecovery",

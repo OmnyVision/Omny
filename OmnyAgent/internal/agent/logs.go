@@ -94,10 +94,11 @@ func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, cloc
 				return err
 			}
 		}
-		id := sampleID()
+		generateID := sampleID
 		if c.scheduler != nil {
-			id = c.scheduler.logID()
+			generateID = c.scheduler.logID
 		}
+		id := generateID()
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
 		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
 		if !deferred && (errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota)) {

@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	"omny.dev/logs/internal/snapshot"
 	"omny.dev/pkg/protocol"
+	"omny.dev/proto/access"
 	pb "omny.dev/proto/logs/v1"
 )
 
@@ -138,7 +139,7 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 		}
 		host = &pb.Host{Hostid: permit.HostID, Deleted: permit.Deleted}
 		var stop context.CancelFunc
-		ctx, stop = context.WithDeadline(ctx, permit.Until.Add(-2*time.Second))
+		ctx, stop = context.WithDeadline(ctx, permit.Until.Add(-access.Skew))
 		defer stop()
 	} else {
 		host, err = s.Control.Resolve(ctx, source)
@@ -217,8 +218,12 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 		var checked bool
 		var completed []string
 		var deleted bool
-		if err := tx.QueryRow(ctx, "SELECT deleted FROM log_hosts WHERE hostid=$1 FOR SHARE", host.Hostid).Scan(&deleted); err != nil {
+		var revision int64
+		if err := tx.QueryRow(ctx, "SELECT deleted,revision FROM log_hosts WHERE hostid=$1 FOR SHARE", host.Hostid).Scan(&deleted, &revision); err != nil {
 			return err
+		}
+		if s.autonomous && (deleted != permit.Deleted || revision != permit.HostRevision) {
+			return errors.New("catalogue disagrees with snapshot")
 		}
 		for _, item := range pending {
 			i := item.index

@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"omny.dev/pkg/protocol"
+	"omny.dev/proto/access"
 	pb "omny.dev/proto/logs/v1"
 	px "omny.dev/proto/proxy/v1"
 )
@@ -422,4 +424,34 @@ func concurrentOwnership(t *testing.T, s *Service, src *pb.Source, row protocol.
 		t.Fatal(ctx.Err())
 	}
 	t.Log("metric rejected, neighbor stored, log stored after commit")
+}
+
+func TestOwnershipFence(t *testing.T) {
+	_, _, _, server := ownershipFixture(t)
+	ctx := t.Context()
+	tx, err := server.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var p proof
+	if err := tx.QueryRow(ctx, "SELECT installation_id::text FROM logs_route").Scan(&p.Scope.Origin); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnershipFence(ctx, tx, &p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `ALTER TABLE sample_owners DROP CONSTRAINT owner_legacy_id,
+ ADD CONSTRAINT owner_legacy_id CHECK(octet_length(sample_id) BETWEEN 1 AND 134)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnershipFence(ctx, tx, &p); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal("accepted changed owner limit", err)
+	}
+}
+
+func TestPermitWindow(t *testing.T) {
+	if protocol.LogPermitTTL != access.TTL || protocol.LogPermitSkew != access.Skew {
+		t.Fatal("agent and snapshot clocks disagree")
+	}
 }

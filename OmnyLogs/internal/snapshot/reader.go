@@ -34,6 +34,10 @@ type Reader struct {
 
 func New(db *pgxpool.Pool) *Reader { return &Reader{db: db, now: time.Now} }
 
+// CatalogueVerified allows retention to use tombstones only after a complete
+// local catalogue has been matched against a verified snapshot.
+func (r *Reader) CatalogueVerified() bool { return r.active.Load() != nil }
+
 func valid(h *pb.AccessHeader, now, until time.Time) bool {
 	issued := time.UnixMilli(h.IssuedMs)
 	expires := time.UnixMilli(h.ExpiresMs)
@@ -104,6 +108,13 @@ func (r *Reader) publish(ctx context.Context, frames []*pb.AccessFrame, until ti
 	err = pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
 			return err
+		}
+		// A failed Restore leaves no active lease. A new generation alone
+		// cannot repair a missing row at an already consumed revision.
+		if old := r.active.Load(); r.disk != nil && (old == nil || !bytes.Equal(old.head.ContentHash, h.ContentHash)) {
+			if err := verifyCatalogue(ctx, tx, l); err != nil {
+				return err
+			}
 		}
 		// UPDATE takes the transfer gate before locking the singleton. Recheck
 		// clock_timestamp after lock waits and roll back if the lease ran out.

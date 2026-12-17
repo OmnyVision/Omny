@@ -300,9 +300,30 @@ type Record struct {
 // Pending copies one bounded prefix and releases the read cursor before network I/O.
 // budget excludes the caller's encoded request wrapper and newline.
 func (s *Store) Pending(ctx context.Context, kind string, budget int) ([]Record, error) {
+	return s.pending(ctx, kind, budget, "", false)
+}
+
+// PendingLogs excludes non-routable namespaces before both the row and byte limits.
+func (s *Store) PendingLogs(ctx context.Context, budget int, prefix string) ([]Record, error) {
+	return s.pending(ctx, "log data", budget, prefix, true)
+}
+
+// HasExtendedLogs includes rows waiting for a retry deadline.
+func (s *Store) HasExtendedLogs(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.conn.QueryContext(ctx, "SELECT id,payload FROM queue WHERE kind=? AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.id=queue.id AND due>?) ORDER BY seq LIMIT 256", kind, time.Now().UnixMilli())
+	var found bool
+	err := s.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue WHERE kind='log data' AND length(id)=134 AND id GLOB 'ol1:*')").Scan(&found)
+	return found, err
+}
+
+func (s *Store) pending(ctx context.Context, kind string, budget int, prefix string, filter bool) ([]Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.conn.QueryContext(ctx, `SELECT id,payload FROM queue WHERE kind=?
+ AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.id=queue.id AND due>?)
+ AND (NOT ? OR length(CAST(id AS BLOB))<=128 OR (?<>'' AND length(id)=134 AND substr(id,1,length(?))=? AND substr(id,-64) NOT GLOB '*[^0-9a-f]*'))
+ ORDER BY seq LIMIT 256`, kind, time.Now().UnixMilli(), filter, prefix, prefix, prefix)
 	if err != nil {
 		return nil, err
 	}

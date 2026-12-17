@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"omny.dev/proto/access"
+	pb "omny.dev/proto/logs/v1"
 )
 
 func TestRestoreLeaseBounds(t *testing.T) {
@@ -82,6 +83,26 @@ func TestRestoreRejectsPartialState(t *testing.T) {
 	}
 	if err := restore(); err != nil {
 		t.Fatal(err)
+	}
+	generation := int64(2)
+	stream := &fixtureStream{build: func(challenge []byte) []*pb.AccessFrame {
+		generation++
+		return fixtureImage(t, generation, 1, 77, originX, "a", time.Now().Truncate(time.Millisecond), challenge)
+	}}
+	for _, damage := range []string{"DELETE FROM log_hosts", "UPDATE log_hosts SET deleted=true", "UPDATE log_hosts SET revision=0"} {
+		exec(damage)
+		r := New(a.db)
+		r.disk = a.disk
+		if r.Restore(ctx) == nil {
+			t.Fatal("restored", damage)
+		}
+		if r.Refresh(ctx, stream) == nil || r.LookupLocal(ctx, 1).Category != Unknown {
+			t.Fatal("renewal opened partial catalogue", damage)
+		}
+		exec("INSERT INTO log_hosts VALUES(1,false,1) ON CONFLICT(hostid) DO UPDATE SET deleted=false,revision=1")
+		if err := r.Refresh(ctx, stream); err != nil || r.LookupLocal(ctx, 1).Category != Known {
+			t.Fatal("repair", damage, err)
+		}
 	}
 	exec("UPDATE logs_access SET digest=decode('00','hex')")
 	if err := restore(); err == nil {

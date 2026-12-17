@@ -20,12 +20,13 @@ const (
 )
 
 type Decision struct {
-	Category   Category
-	Reason     string
-	HostID     int64
-	Deleted    bool
-	Generation int64
-	Until      time.Time
+	Category     Category
+	Reason       string
+	HostID       int64
+	HostRevision int64
+	Deleted      bool
+	Generation   int64
+	Until        time.Time
 }
 
 // Identity must come from the verified source transport. Delegation without
@@ -120,6 +121,7 @@ func (d Decision) host(h *pb.AccessRow) Decision {
 	d.Category = Known
 	d.Reason = "active"
 	d.HostID = h.GetHostid()
+	d.HostRevision = h.GetRevision()
 	d.Deleted = h == nil || h.Deleted
 	if d.Deleted {
 		d.Reason = "deleted"

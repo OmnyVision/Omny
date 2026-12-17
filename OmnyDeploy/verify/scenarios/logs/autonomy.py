@@ -3,17 +3,17 @@
 import json
 import os
 import secrets
-import ssl
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from verify.harness.catalogue import CatalogueChecks, DirectLogs, lease, metrics, wait_for_lease
 from verify.harness.clients import (
     AgentFixture,
     block_log_commit,
-    send_record,
     wait_for_insert,
 )
-from verify.harness.fixtures import logs_model, logs_port
+from verify.harness.fixtures import identities, logs_model, logs_port
+from verify.harness.gotest import LogsTests
 from verify.harness.project import (
     DEPLOY,
     RELEASE_020,
@@ -79,7 +79,13 @@ def check_compose_dependencies() -> None:
             capture_output=True,
             text=True,
         )
-        dependencies = json.loads(rendered.stdout)["services"]["omny-logs"]["depends_on"]
+        services = json.loads(rendered.stdout)["services"]
+        for name in ("omny-server", "omny-logs", "logs-migrate"):
+            expected = os.environ[
+                "STAND_SERVER_IMAGE" if name == "omny-server" else "STAND_LOGS_IMAGE"
+            ]
+            require(services[name]["image"] == expected, f"{files}: wrong {name} image")
+        dependencies = services["omny-logs"]["depends_on"]
         require(
             "omny-server" not in dependencies and "logs-writer-role" in dependencies,
             "Compose dependency",
@@ -91,7 +97,9 @@ def configure_network(config, name, folder):
     services = config["services"]
     agent_address = f"127.0.0.1:{logs_port()}"
     path = folder / "server.yaml"
-    source = path.read_text()
+    source = path.read_text().replace(
+        "[stage1-main, stage1-other]", "[stage1-main, stage1-other, stage1-delete]", 1
+    )
     tls = source.split("\ntls:\n", 1)[1].split("logs_control_fingerprint:")[0]
     path.write_text(
         source
@@ -130,12 +138,13 @@ def configure_network(config, name, folder):
         )
         logs["healthcheck"]["test"][-1] = "http://127.0.0.1:8080/healthz"
         logs["ports"] = ["127.0.0.1::8080"]
-        config["volumes"][key] = {}
-        logs["volumes"].append(key + ":/state")
+        volume = "logs_witness" if key == "omny-logs" else key
+        config["volumes"][volume] = {}
+        logs["volumes"].append(volume + ":/state")
         init = key + "-init"
         services[init] = {
             "image": "postgres:16-alpine",
-            "volumes": [key + ":/state"],
+            "volumes": [volume + ":/state"],
             "entrypoint": ["sh", "-ec", "chmod 700 /state && chown 65534 /state"],
         }
         logs["depends_on"][init] = {"condition": "service_completed_successfully"}
@@ -145,45 +154,9 @@ def configure_network(config, name, folder):
     return agent_address
 
 
-def metrics(url):
-    return request(url, "/metrics")[1]["ingest"]
-
-
-def lease(url):
-    return metrics(url)["snapshot"]["lease"]
-
-
-class DirectLogs:
-    def __init__(self, project: Project, address: str, host: int, cert: Path):
-        self.project = project
-        self.address = address
-        self.host = host
-        self.tls = ssl.create_default_context(cafile=str(cert / "ca.crt"))
-        self.tls.load_cert_chain(cert / "tls.crt", cert / "tls.key")
-
-    def page(self, url):
-        return request(url, f"/api/v1/logs?hostid={self.host}", self.project.token)
-
-    def send_batch(self, rows, target=None):
-        target = target or self.address
-        batch = secrets.token_hex(8)
-        body = {"request": "log data", "batch_id": batch, "host": "stage1-other", "data": rows}
-        ack = send_record(
-            int(target.rsplit(":", 1)[1]), body, self.tls, server_name="omny-logs", timeout=20
-        )
-        require(ack["batch_id"] == batch, "wrong batch")
-        require(
-            [entry["sample_id"] for entry in ack["results"]] == [row["sample_id"] for row in rows],
-            "missing or reordered result",
-        )
-        return ack
-
-    def send(self, row):
-        return self.send_batch([row])["results"][0]
-
-
 class AutonomyScenario:
-    def __init__(self, project: Project, folder: Path, address: str):
+    def __init__(self, project: Project, folder: Path, address: str, fingerprints: dict[str, str]):
+        self.fingerprints = fingerprints
         self.project = project
         self.folder = folder
         self.address = address
@@ -202,7 +175,7 @@ class AutonomyScenario:
             env["SNAPSHOT_ADDR"] = f"127.0.0.1:{project.port(9090)}"
         else:
             env["STAGE2_RPC"] = project.address("omny-logs", 9090)
-        run(folder / "verify", "-test.v", "-test.run=^TestOfflineIdentityAndAssignment$", env=env)
+        LogsTests(env).run_binary(folder / "verify", "TestOfflineIdentityAndAssignment")
 
     def activate(self):
         project = self.project
@@ -210,6 +183,7 @@ class AutonomyScenario:
         project.up("omny-server")
         project.bootstrap(secrets.token_hex(16))
         host, _ = project.host_item("stage1-other", "agent.ping", 7)
+        self.disposable, _ = project.host_item("stage1-delete", "agent.ping", 7)
         self.proxied, _ = project.host_item("stage1-main", "stage1-metric", 7)
         project.sql(f"UPDATE hosts SET proxyid=77 WHERE hostid={self.proxied}")
         project.compose("restart", "omny-server")
@@ -242,29 +216,70 @@ class AutonomyScenario:
 
     def run(self):
         env = self.activate()
-        self.verify_outages()
-        # A second audit must accept the namespace it previously installed.
-        folder = self.folder
-        run(folder / "omny-logs-activate", env=env)
-        run(
-            "go",
-            "test",
-            "-race",
-            "-count=1",
-            "-v",
-            "-run",
-            "^TestRestoreRejectsPartialState$",
-            "./internal/snapshot",
-            cwd=ROOT / "OmnyLogs",
-            env=dict(os.environ, SNAPSHOT_FIXTURE_DSN=env["LOGS_ADMIN_DSN"]),
+        original = self.verify_outages()
+        checks = CatalogueChecks(
+            self.project, self.folder, self.logs, self.disposable, original, self.fingerprints
         )
+        checks.verify_catalogue_repair()
+        checks.verify_host_reuse()
+        checks.verify_policy_change(env)
+        LogsTests(dict(os.environ, SNAPSHOT_FIXTURE_DSN=env["LOGS_ADMIN_DSN"])).run(
+            "./internal/snapshot", "TestRestoreRejectsPartialState"
+        )
+
+    def verify_stock_restart(self):
+        # Reuse the primary's two volumes with the unmodified local Compose files.
+        project = self.project
+        primary = project.url("omny-logs", 8080)
+        until(lambda: lease(primary).get("remaining_ms", 0) > 49000)
+        project.compose("stop", "omny-server", "omny-logs", "logs-secondary", "relay")
+        files = (
+            "docker-compose.yml",
+            "docker-compose.logs.yml",
+            "docker-compose.logs-ingest.yml",
+            "docker-compose.logs-autonomy.yml",
+        )
+        args = [part for file in files for part in ("-f", DEPLOY / file)]
+        env = dict(
+            os.environ,
+            OMNY_SERVER_IMAGE=os.environ["STAND_SERVER_IMAGE"],
+            OMNY_LOGS_IMAGE=os.environ["STAND_LOGS_IMAGE"],
+            LOGS_CONTROL_ADDR="omny-server:9091",
+            LOGS_PORT="0",
+            LOGS_TRAPPER_PORT="0",
+            LOGS_RPC_PORT="0",
+        )
+        run(
+            "docker",
+            "compose",
+            "-p",
+            project.name,
+            *args,
+            "up",
+            "-d",
+            "--wait",
+            "--no-build",
+            "omny-logs",
+            env=env,
+        )
+        require(
+            not output(*project.command, "ps", "-q", "omny-server"),
+            "stock Compose restarted Server",
+        )
+        url = project.url("omny-logs", 8080)
+        wait_for_lease(url)
+        require(
+            metrics(url)["snapshot"]["restored"] == 1 and self.logs.page(url)[0] == 200,
+            "stock volume restore",
+        )
+        print("Stock Compose offline startup PASS", flush=True)
 
     def verify_outages(self):
         project = self.project
         primary = project.url("omny-logs", 8080)
         secondary = project.url("logs-secondary", 8080)
         for url in (primary, secondary):
-            until(lambda url=url: lease(url)["trusted"])
+            wait_for_lease(url)
         self.check_proxy("reserve")
         until(
             lambda: (
@@ -276,15 +291,16 @@ class AutonomyScenario:
             until(lambda: metrics(primary).get("namespace_issued", 0) > 0)
 
             row = self.cut_control(primary, secondary)
-            self.check_concurrent_delivery(row)
+            race_id = self.check_concurrent_delivery(row)
             self.check_control_counters(primary, secondary)
-            primary = self.restart_offline(primary, row)
+            primary = self.restart_offline(primary, row, race_id)
             self.expire_during_insert(primary, row)
         project.up("omny-server")
         until(lambda: self.logs.page(primary)[0] == 200)
         print("Expiry and background recovery PASS", flush=True)
 
         self.check_agent_recovery(primary)
+        return row
 
     def cut_control(self, primary, secondary):
         project = self.project
@@ -347,6 +363,7 @@ class AutonomyScenario:
             project.logs_sql("SELECT count(*) FROM log_claims WHERE sample_id='offline'") == "1",
             "missing claim",
         )
+        return fresh["sample_id"]
 
     @staticmethod
     def check_control_counters(primary, secondary):
@@ -367,7 +384,39 @@ class AutonomyScenario:
             "Isolated control, first Agent ol1, two readers, replay and conflict PASS", flush=True
         )
 
-    def restart_offline(self, primary, row):
+    def verify_offline_receipts(self, original, race_id):
+        project = self.project
+        after = project.logs_sql("SELECT sample_id FROM vm_logs WHERE message='after-restart'")
+        require(after.startswith("ol1:") and len(after) == 134, "missing restart ID")
+        expected = {
+            original: self.logs.host,
+            race_id: self.logs.host,
+            after: self.logs.host,
+            "offline": self.logs.host,
+            "proxy-reserved": self.proxied,
+        }
+        actual = project.logs_sql("""SELECT sample_id,l.hostid,r.source_address->>'HostID'
+            FROM log_receipts r FULL JOIN vm_logs l USING(sample_id)""")
+        require(
+            len(expected) == 5
+            and sorted(actual.splitlines())
+            == sorted(f"{key}|{host}|{host}" for key, host in expected.items()),
+            "offline receipt IDs or hosts differ",
+        )
+        owners = project.sql("""SELECT sample_id,kind FROM sample_owners
+            WHERE sample_id IN ('offline','proxy-reserved') OR sample_id LIKE 'ol1:%' ORDER BY 1""")
+        require(
+            owners.splitlines() == ["offline|vm_log", "proxy-reserved|vm_log"],
+            "invalid Server reservations",
+        )
+        require(
+            project.sql("""SELECT count(*) FROM ingest_receipts
+            WHERE sample_id IN ('offline','proxy-reserved') OR sample_id LIKE 'ol1:%'""")
+            == "0",
+            "metric conflict",
+        )
+
+    def restart_offline(self, primary, row, race_id):
         project = self.project
         source = self.agent.source
         project.up("relay")
@@ -377,12 +426,8 @@ class AutonomyScenario:
         before = lease(primary)["remaining_ms"]
         project.compose("restart", "omny-logs")
         primary = project.url("omny-logs", 8080)
-        until(lambda: project.logs_sql("SELECT 1") == "1")
-        after = lease(primary)["remaining_ms"]
+        after = wait_for_lease(primary, previous_ms=before)["remaining_ms"]
         require(metrics(primary)["request_control_attempts"] == 0, "restart RPC")
-        require(
-            0 < after < before and metrics(primary)["snapshot"]["restored"] == 1, "lease extended"
-        )
         require(not output(*project.command, "ps", "-q", "omny-server"), "Server restarted")
         status, page = self.logs.page(primary)
         require(
@@ -399,15 +444,8 @@ class AutonomyScenario:
             ),
             25,
         )
-        require(
-            project.sql("SELECT count(*) FROM ingest_receipts WHERE sample_id LIKE 'ol1:%'") == "0",
-            "metric conflict",
-        )
-        require(
-            project.logs_sql("SELECT count(*) FROM log_receipts JOIN vm_logs USING(sample_id)")
-            == "5",
-            "receipt mismatch",
-        )
+        self.verify_offline_receipts(row["sample_id"], race_id)
+        require(metrics(primary)["request_control_attempts"] == 0, "offline read/write RPC")
         print("Server stopped, remaining_ms", before, after, "5 receipts and rows PASS", flush=True)
 
         return primary
@@ -464,6 +502,14 @@ class AutonomyScenario:
             == key,
             "lost queued identity",
         )
+        require(
+            project.logs_sql(f"SELECT count(*) FROM log_receipts WHERE sample_id='{key}'") == "1",
+            "pending log receipt missing",
+        )
+        require(
+            project.sql(f"SELECT count(*) FROM ingest_receipts WHERE sample_id='{key}'") == "0",
+            "queued log owned by metric",
+        )
         print("Both Logs stopped, independent metrics and Agent restart PASS", flush=True)
 
 
@@ -471,11 +517,14 @@ def verify():
     with workspace() as folder:
         build_clients(folder)
         name = "omny-autonomy-" + secrets.token_hex(4)
-        config = logs_model(folder, name)
+        fingerprints = identities(folder, ("replacement",))
+        config = logs_model(folder, name, fingerprints)
         check_compose_dependencies()
         address = configure_network(config, name, folder)
         with Project(name, folder, config) as project:
-            AutonomyScenario(project, folder, address).run()
+            scenario = AutonomyScenario(project, folder, address, fingerprints)
+            scenario.run()
+            scenario.verify_stock_restart()
 
 
 if __name__ == "__main__":

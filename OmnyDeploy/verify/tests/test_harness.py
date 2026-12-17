@@ -5,7 +5,9 @@ import os
 import subprocess
 import unittest
 from unittest.mock import Mock, call, patch
+from urllib.error import URLError
 
+from verify.harness import catalogue
 from verify.harness.gotest import LogsTests
 from verify.harness.project import Project, workspace
 from verify.scenarios.logs.transfer import AdapterClient
@@ -108,19 +110,72 @@ class AdapterClientTest(unittest.TestCase):
             self.client.send_after_restart("log data", self.row)
 
 
+class StartupTest(unittest.TestCase):
+    def setUp(self):
+        self.request = self.enterContext(patch.object(catalogue, "request"))
+        self.enterContext(patch.object(catalogue.time, "sleep"))
+
+    def test_waits_for_http_metrics_and_readiness(self):
+        state = {"trusted": True, "remaining_ms": 8000}
+        metrics = (200, {"ingest": {"snapshot": {"lease": state, "restored": 1}}})
+        self.request.side_effect = [
+            URLError("starting"),
+            (200, {}),
+            (200, {"ingest": {}}),
+            (200, {}),
+            metrics,
+            (503, {}),
+            (200, {}),
+            metrics,
+            (200, {}),
+        ]
+        self.assertEqual(catalogue.wait_for_lease("receiver", previous_ms=9000), state)
+
+    def test_deadline_includes_last_response(self):
+        self.request.return_value = (503, {})
+        with (
+            patch.object(catalogue.time, "monotonic", side_effect=[0, 0, 0, 1, 1]),
+            self.assertRaisesRegex(TimeoutError, "healthz=503"),
+        ):
+            catalogue.wait_for_lease("receiver", timeout=1)
+
+    def test_bad_json_is_fatal(self):
+        self.request.side_effect = json.JSONDecodeError("broken", "", 0)
+        with self.assertRaises(json.JSONDecodeError):
+            catalogue.wait_for_lease("receiver")
+
+    def test_restore_failure_and_extended_lease_are_fatal(self):
+        for ingest in [{"restore_unavailable": 1}, {"snapshot": {"lease": {"remaining_ms": 9000}}}]:
+            self.request.side_effect = [(200, {}), (200, {"ingest": ingest})]
+            with self.assertRaises(RuntimeError):
+                catalogue.wait_for_lease("receiver", previous_ms=9000)
+
+
 class GoSelectionTest(unittest.TestCase):
     @patch("builtins.print")
     @patch("verify.harness.gotest.subprocess.run")
     def test_zero_exit_is_insufficient_without_one_pass_per_case(self, run, _print):
         passed = "--- PASS: TestDelivery (0.01s)\n"
         suite = LogsTests({})
-        for stdout in ("PASS\n", passed * 2, passed + "--- SKIP: TestDelivery/network (0.00s)\n"):
-            with self.subTest(stdout=stdout):
-                run.return_value = subprocess.CompletedProcess([], 0, stdout)
-                with self.assertRaises(RuntimeError):
-                    suite.run("./verify", "TestDelivery")
-        run.return_value = subprocess.CompletedProcess([], 0, passed)
-        self.assertEqual(suite.run("./verify", "TestDelivery"), passed)
+        for invoke in (
+            lambda: suite.run("./verify", "TestDelivery"),
+            lambda: suite.run_binary("verify", "TestDelivery"),
+        ):
+            for stdout in (
+                "PASS\n",
+                passed * 2,
+                passed + "--- SKIP: TestDelivery/network (0.00s)\n",
+                passed + "--- FAIL: TestDelivery\n",
+            ):
+                with self.subTest(stdout=stdout):
+                    run.return_value = subprocess.CompletedProcess([], 0, stdout)
+                    with self.assertRaises(RuntimeError):
+                        invoke()
+            run.return_value = subprocess.CompletedProcess([], 1, passed)
+            with self.assertRaises(subprocess.CalledProcessError):
+                invoke()
+            run.return_value = subprocess.CompletedProcess([], 0, passed)
+            self.assertEqual(invoke(), passed)
 
 
 if __name__ == "__main__":

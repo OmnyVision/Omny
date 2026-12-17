@@ -110,8 +110,8 @@ func (s *Scheduler) Run(ctx context.Context) {
 			}
 		})
 	}
-	if s.autonomous && s.exchangeLogs != nil {
-		loop(5*time.Second, s.refreshPermit)
+	if s.exchangeLogs != nil {
+		loop(5*time.Second, func() { s.renewForDelivery(ctx) })
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
 	loop(time.Second, func() { s.collect(ctx) })
@@ -284,30 +284,24 @@ func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, va
 	return store.Append(ctx, kind, id, b, pos, end)
 }
 func (s *Scheduler) deliver(ctx context.Context, kind string) error {
-	if s.transport(kind) == nil {
+	transport, allowed := s.transport(kind)
+	if transport == nil {
 		return nil
 	}
 	d, budget := envelope(s.hostname, kind, sampleID())
-	rows, err := s.store.Pending(ctx, kind, budget)
+	var rows []outbox.Record
+	var err error
+	if kind == "log data" {
+		rows, err = s.store.PendingLogs(ctx, budget, allowed)
+	} else {
+		rows, err = s.store.Pending(ctx, kind, budget)
+	}
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	// Admission after Pending pins this batch to its transport across refreshes.
-	exchange := s.transport(kind)
-	if kind == "log data" {
-		for _, row := range rows {
-			if ns, ok := protocol.ParseLogID(row.ID); ok && ns.Installation != "" {
-				s.mu.Lock()
-				direct := s.state.LogRoute == routeDirect && s.permit.Namespace == ns && permitValid(s.permit, time.Now())
-				s.mu.Unlock()
-				if !direct {
-					return nil
-				}
-				exchange = s.exchangeLogs
-			}
-		}
-	}
-	if exchange == nil {
+	// Recheck admission after SQLite I/O and pin the selected transport through Apply.
+	exchange, current := s.transport(kind)
+	if exchange == nil || allowed != "" && current != allowed {
 		return nil
 	}
 	if err = s.store.Attempt(ctx, rows); err != nil {

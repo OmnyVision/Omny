@@ -1,10 +1,15 @@
 # Apply last, after logs-ingest or prod-logs. One private volume per receiver.
 services:
+  omny-server:
+    image: ${OMNY_SERVER_IMAGE:?set compatible OmnyServer image}
+  logs-migrate:
+    image: ${OMNY_LOGS_IMAGE:?set compatible OmnyLogs image}
   logs-state-init:
     image: postgres:16-alpine
     entrypoint: ["sh", "-ec", "chmod 700 /state && chown 65534:65534 /state"]
     volumes: [logs_witness:/state]
   omny-logs:
+    image: ${OMNY_LOGS_IMAGE:?set compatible OmnyLogs image}
     depends_on: !override
       logs-writer-role: {condition: service_completed_successfully}
       logs-state-init: {condition: service_completed_successfully}

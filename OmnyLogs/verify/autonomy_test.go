@@ -23,6 +23,9 @@ func TestOfflineIdentityAndAssignment(t *testing.T) {
 	file := os.Getenv("AUTONOMY_ASSIGNMENT")
 	if phase == "configure" {
 		id := proxyConfig(t, ctx, "proxy", "stage2-proxy")
+		if err := os.WriteFile(file+".clock", []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(file, []byte(id), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -36,9 +39,17 @@ func TestOfflineIdentityAndAssignment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw, err := os.ReadFile(file + ".clock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
 	send := func(who, config string, want px.SampleResult_Status) {
 		c := pb.NewLogsServiceClient(client(t, "STAGE2_RPC", who, "omny-logs"))
-		row := &px.ProxyLog{SampleId: "proxy-reserved", Source: "fixture", Message: "reserved", Clock: time.Now().Unix()}
+		row := &px.ProxyLog{SampleId: "proxy-reserved", Source: "fixture", Message: "reserved", Clock: clock}
 		response, err := c.WriteProxy(ctx, &px.ProxyData{Host: "stage1-main", Hostid: host, ConfigId: config, BatchId: "legacy", Logs: []*px.ProxyLog{row}})
 		if err != nil || response.BatchId != "legacy" || len(response.Results) != 1 || response.Results[0].Status != want {
 			t.Fatalf("%s %s: %v %v", phase, who, response, err)

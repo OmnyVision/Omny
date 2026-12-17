@@ -69,6 +69,7 @@ def wait_for_insert(project):
             != "0"
         ),
         40,
+        interval=0.15,
     )
 
 

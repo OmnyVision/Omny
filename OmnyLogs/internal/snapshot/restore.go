@@ -131,11 +131,14 @@ func (r *Reader) Restore(ctx context.Context) error {
 	if r.now().Before(l.confirmed) {
 		return errTime
 	}
-	if err = r.verifyShared(ctx, l); err != nil {
-		return err
-	}
-	l.confirmed = r.now()
-	if err = r.check(ctx, r.db, l, false); err != nil {
+	err = pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := verifyShared(ctx, tx, l); err != nil {
+			return err
+		}
+		l.confirmed = r.now()
+		return r.check(ctx, tx, l, false)
+	})
+	if err != nil {
 		return err
 	}
 	if !r.active.CompareAndSwap(nil, l) {
@@ -199,10 +202,10 @@ func (r *Reader) check(ctx context.Context, q querier, l *lease, lock bool) erro
 // Validate the currently published SQL image too. A peer can have renewed
 // identical content while this process was offline. Its digest and issuance
 // time then differ, but its decisions must match the private witness.
-func (r *Reader) verifyShared(ctx context.Context, l *lease) error {
+func verifyShared(ctx context.Context, tx pgx.Tx, l *lease) error {
 	var image, digest []byte
 	var generation, issued, expires int64
-	if err := r.db.QueryRow(ctx, `SELECT image,digest,generation,issued_ms,expires_ms FROM logs_access
+	if err := tx.QueryRow(ctx, `SELECT image,digest,generation,issued_ms,expires_ms FROM logs_access
  WHERE singleton AND octet_length(image)<=$1 AND octet_length(digest)=32`, access.MaxBytes).Scan(&image, &digest, &generation, &issued, &expires); err != nil {
 		return err
 	}
@@ -218,7 +221,20 @@ func (r *Reader) verifyShared(ctx context.Context, l *lease) error {
 	if f.Generation == l.generation && !proto.Equal(f.Header, l.head) {
 		return errFence
 	}
-	rows, err := r.db.Query(ctx, "SELECT hostid,revision,deleted FROM log_hosts")
+	return verifyCatalogue(ctx, tx, l)
+}
+
+// A high-water cursor cannot prove that a restored catalogue contains every
+// host and tombstone. Compare the rows and cursor under the same MVCC snapshot.
+func verifyCatalogue(ctx context.Context, tx pgx.Tx, l *lease) error {
+	var cursor int64
+	if err := tx.QueryRow(ctx, "SELECT revision FROM logs_sync WHERE singleton").Scan(&cursor); err != nil {
+		return err
+	}
+	if cursor != l.head.Revision {
+		return errFence
+	}
+	rows, err := tx.Query(ctx, "SELECT hostid,revision,deleted FROM log_hosts")
 	if err != nil {
 		return err
 	}

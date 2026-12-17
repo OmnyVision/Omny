@@ -1,6 +1,9 @@
 package agent
 
-import "omny.dev/pkg/protocol"
+import (
+	"omny.dev/pkg/protocol"
+	"time"
+)
 
 const (
 	waitingForSchedule = "waiting_for_schedule"
@@ -46,20 +49,26 @@ func (s *Scheduler) DeliveryStatus() DeliveryStatus {
 	return s.state
 }
 
-func (s *Scheduler) transport(kind string) func(any, any) error {
-	state := s.DeliveryStatus()
+// Read the transport and permitted namespace under the same schedule lock.
+// An empty prefix admits only ordinary IDs.
+func (s *Scheduler) transport(kind string) (func(any, any) error, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch kind {
 	case "agent data":
-		if state.Delivery == deliveryReady {
-			return s.exchange
+		if s.state.Delivery == deliveryReady {
+			return s.exchange, ""
 		}
 	case "log data":
-		switch state.LogRoute {
+		switch s.state.LogRoute {
 		case routeDirect:
-			return s.exchangeLogs
+			if permitValid(s.permit, time.Now()) {
+				return s.exchangeLogs, prefix(s.permit.Namespace)
+			}
+			return s.exchangeLogs, ""
 		case routeProxy:
-			return s.exchange
+			return s.exchange, ""
 		}
 	}
-	return nil
+	return nil, ""
 }

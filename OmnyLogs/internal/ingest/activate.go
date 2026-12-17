@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"omny.dev/pkg/protocol"
+	"omny.dev/proto/access"
 )
 
 var errHistoricalID = errors.New("historical extended log ID")
@@ -22,6 +24,31 @@ func Activate(ctx context.Context, server, logs *pgxpool.Pool) error {
 	_, err := inspectPair(ctx, server, logs, true)
 	return err
 }
+
+// PostgreSQL pg_trigger.tgtype bits. Absence of ROW means FOR EACH STATEMENT.
+const (
+	triggerRow      = 1
+	triggerBefore   = 2
+	triggerDelete   = 8
+	triggerUpdate   = 16
+	triggerTruncate = 32
+)
+
+func verifyOwnershipFence(ctx context.Context, tx pgx.Tx, p *proof) error {
+	// Migration 37 deliberately uses NOT VALID for history. PostgreSQL still
+	// enforces new writes. inspectPair audits the old rows under table locks.
+	// Reject unknown PostgreSQL 16 expressions rather than guessing equivalence.
+	const bounds = "((octet_length(sample_id) >= 1) AND (octet_length(sample_id) <= 128))"
+	return tx.QueryRow(ctx, `SELECT replace(installation_id::text,'-',''),replace(ownership_generation::text,'-','')
+ FROM logs_route WHERE installation_id::text=$1 AND
+ EXISTS(SELECT FROM schema_migrations WHERE version='00037_log_id_ownership') AND
+ EXISTS(SELECT FROM pg_constraint WHERE conrelid='sample_owners'::regclass AND conname='owner_legacy_id' AND contype='c' AND pg_get_expr(conbin,conrelid)=$2) AND
+ EXISTS(SELECT FROM pg_constraint WHERE conrelid='ingest_receipts'::regclass AND conname='receipt_legacy_id' AND contype='c' AND pg_get_expr(conbin,conrelid)=$2) AND
+ EXISTS(SELECT FROM pg_trigger WHERE tgrelid='sample_owners'::regclass AND tgname='owner_permanent' AND tgfoid='immutable_sample_owner()'::regprocedure AND tgtype=$3 AND tgenabled IN ('O','A')) AND
+ EXISTS(SELECT FROM pg_trigger WHERE tgrelid='ingest_receipts'::regclass AND tgname='receipt_identity' AND tgfoid='immutable_sample_owner()'::regprocedure AND tgtype=$4 AND tgenabled IN ('O','A'))`,
+		p.Scope.Origin, bounds, triggerBefore|triggerUpdate|triggerDelete|triggerTruncate, triggerBefore|triggerUpdate|triggerRow).Scan(&p.Namespace.Installation, &p.Namespace.Generation)
+}
+
 func inspectPair(ctx context.Context, server, logs *pgxpool.Pool, install bool) (*proof, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -51,26 +78,19 @@ func inspectPair(ctx context.Context, server, logs *pgxpool.Pool, install bool) 
 	if err = b.QueryRow(ctx, "SELECT origin,epoch,transfer_epoch FROM log_claim_scope").Scan(&p.Scope.Origin, &p.Scope.Authority, &p.Scope.Transfer); err != nil {
 		return nil, err
 	}
-	if err = a.QueryRow(ctx, `SELECT replace(installation_id::text,'-',''),replace(ownership_generation::text,'-','')
- FROM logs_route WHERE installation_id::text=$1 AND
- EXISTS(SELECT FROM schema_migrations WHERE version='00037_log_id_ownership') AND
- EXISTS(SELECT FROM pg_constraint WHERE conrelid='sample_owners'::regclass AND conname='owner_legacy_id' AND pg_get_expr(conbin,conrelid)='((octet_length(sample_id) >= 1) AND (octet_length(sample_id) <= 128))') AND
- EXISTS(SELECT FROM pg_constraint WHERE conrelid='ingest_receipts'::regclass AND conname='receipt_legacy_id' AND pg_get_expr(conbin,conrelid)='((octet_length(sample_id) >= 1) AND (octet_length(sample_id) <= 128))') AND
- EXISTS(SELECT FROM pg_trigger WHERE tgrelid='sample_owners'::regclass AND tgname='owner_permanent' AND tgfoid='immutable_sample_owner()'::regprocedure AND tgtype=58 AND tgenabled IN ('O','A'))`, p.Scope.Origin).Scan(&p.Namespace.Installation, &p.Namespace.Generation); err != nil {
+	if err = verifyOwnershipFence(ctx, a, &p); err != nil {
 		return nil, fmt.Errorf("unverified fence: %w", err)
 	}
 	var repeat bool
 	var policy []byte
 	if install {
-		if err = a.QueryRow(ctx, `SELECT policy_hash FROM logs_access_authority WHERE singleton AND epoch=$1
-  AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid='ingest_receipts'::regclass AND tgname='receipt_identity'
-  AND tgfoid='immutable_sample_owner()'::regprocedure AND tgenabled IN ('O','A'))`, p.Scope.Authority).Scan(&policy); err != nil {
+		if err = a.QueryRow(ctx, `SELECT policy_hash FROM logs_access_authority WHERE singleton AND epoch=$1`, p.Scope.Authority).Scan(&policy); err != nil {
 			return nil, err
 		}
 		if err = b.QueryRow(ctx, `SELECT EXISTS(SELECT FROM logs_permit WHERE origin=$1 AND namespace=$2::uuid)
   FROM logs_access WHERE singleton AND policy=$3 AND generation>invalid_through AND barrier=content
-  AND expires_ms>extract(epoch FROM clock_timestamp())*1000+2000 AND (SELECT max(version) FROM logs_schema_version)=7`,
-			p.Scope.Origin, p.Namespace.Generation, policy).Scan(&repeat); err != nil {
+  AND expires_ms>extract(epoch FROM clock_timestamp())*1000+$4::bigint AND (SELECT max(version) FROM logs_schema_version)=7`,
+			p.Scope.Origin, p.Namespace.Generation, policy, access.Skew.Milliseconds()).Scan(&repeat); err != nil {
 			return nil, err
 		}
 	}

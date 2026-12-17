@@ -664,3 +664,88 @@ func TestLogRouteRecovery(t *testing.T) {
 		t.Fatal(calls, st, err)
 	}
 }
+
+func TestBlockedNamespaceDoesNotStarveUUID(t *testing.T) {
+	for _, count := range []int{1, 256} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("count=%d/restart=%t", count, restart), func(t *testing.T) {
+				cfg := routeConfig()
+				cfg.Logs.Address = logsA
+				cfg.Logs.TLS, _ = routeCertificates(t)
+				cfg.Logs.Autonomous = true
+				path := filepath.Join(t.TempDir(), "agent.db")
+				s, closeQ := routeScheduler(t, path, cfg)
+				defer func() { closeQ() }()
+				checkSchedule(t, s, routeSchedule(logsA), false)
+				permit := protocol.LogPermit{Namespace: protocol.LogNamespace{Installation: fmt.Sprintf("%032x", 1), Generation: fmt.Sprintf("%032x", 2)}, Until: time.Now().Add(time.Minute).UnixMilli()}
+				s.permit = permit
+				expected := map[string]bool{}
+				for range count {
+					id := s.logID()
+					expected[id] = true
+					if err := enqueue(t.Context(), s.store, s.hostname, "log data", id, protocol.LogEntry{SampleID: id, Message: "pending"}, nil, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if restart {
+					closeQ()
+					cfg.Logs.Autonomous = false
+					s, closeQ = routeScheduler(t, path, cfg)
+				}
+				checkSchedule(t, s, routeSchedule(""), false)
+				ordinary := queueLog(t, s)
+				var previous protocol.InfoResponse
+				s.exchange = func(req, reply any) error {
+					if err := stored(req, reply); err != nil {
+						return err
+					}
+					previous = *reply.(*protocol.InfoResponse)
+					if len(previous.Results) != 1 || previous.Results[0].SampleID != ordinary.SampleID {
+						t.Fatal("proxy got extended ID")
+					}
+					checkSchedule(t, s, routeSchedule(logsA), false)
+					return nil
+				}
+				sendBatch(t, s, "log data")
+				rows, err := s.store.Pending(t.Context(), "log data", 1<<20)
+				if err != nil || len(rows) != count {
+					t.Fatal(len(rows), err)
+				}
+				if s.store.Apply(t.Context(), previous.BatchID, rows, previous) == nil {
+					t.Fatal("accepted foreign ACK")
+				}
+				s.exchangeLogs = func(req, reply any) error {
+					if p, ok := reply.(*protocol.LogPermit); ok {
+						*p = permit
+						return nil
+					}
+					if err := stored(req, reply); err != nil {
+						return err
+					}
+					for _, r := range reply.(*protocol.InfoResponse).Results {
+						if !expected[r.SampleID] {
+							t.Fatal("unexpected replay", r.SampleID)
+						}
+						delete(expected, r.SampleID)
+					}
+					return nil
+				}
+				s.permit = permit
+				s.permit.Namespace.Generation = fmt.Sprintf("%032x", 3)
+				sendBatch(t, s, "log data")
+				if len(expected) != count {
+					t.Fatal("foreign namespace")
+				}
+				s.renewForDelivery(t.Context())
+				if restart && !protocol.ValidSampleID(s.logID()) {
+					t.Fatal("issued ID with issuance disabled")
+				}
+				sendBatch(t, s, "log data")
+				sendBatch(t, s, "log data")
+				if pending, err := s.store.HasExtendedLogs(t.Context()); err != nil || pending || len(expected) != 0 {
+					t.Fatal(pending, err, len(expected))
+				}
+			})
+		}
+	}
+}

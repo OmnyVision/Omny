@@ -28,20 +28,20 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def until(check, timeout=90, *, description=None):
+def until(check, timeout=90, *, description=None, interval=1):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
-        time.sleep(1)
+        time.sleep(interval)
     raise TimeoutError(description or check.__name__)
 
 
-def request(origin, path, token=""):
+def request(origin, path, token="", *, timeout=10):
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
-        with urlopen(Request(origin + path, headers=headers), timeout=10) as r:
+        with urlopen(Request(origin + path, headers=headers), timeout=timeout) as r:
             return r.status, json.load(r)
     except HTTPError as e:
         return e.code, json.load(e)
