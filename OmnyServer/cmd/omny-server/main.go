@@ -17,7 +17,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"omny.dev/pkg/health"
-	logsv1 "omny.dev/proto/logs/v1"
 	proxyv1 "omny.dev/proto/proxy/v1"
 	"omny.dev/server/internal/alerter"
 	"omny.dev/server/internal/alerting"
@@ -325,7 +324,7 @@ func run(configPath string) error {
 					if len(cfg.ProxyBindings) > 0 {
 						proxyv1.RegisterProxyServiceServer(control, proxyReceiver)
 					}
-					logsv1.RegisterLogsControlServer(control, &grpcapi.LogsControl{DB: pg, Config: &cfg})
+					grpcapi.RegisterLogsControl(control, pg, &cfg)
 					go func() {
 						if err := control.Serve(listener); err != nil {
 							log.Error().Err(err).Msg("logs control server failed")
@@ -333,7 +332,7 @@ func run(configPath string) error {
 						}
 					}()
 				} else {
-					logsv1.RegisterLogsControlServer(control, &grpcapi.LogsControl{DB: pg, Config: &cfg})
+					grpcapi.RegisterLogsControl(control, pg, &cfg)
 				}
 			}
 		}
