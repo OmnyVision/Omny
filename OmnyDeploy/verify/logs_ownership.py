@@ -78,7 +78,9 @@ def main():
             for after_claim in (False, True):
                 process_crash(p, folder, after_claim)
             run(*p.command, 'stop', 'omny-logs', 'logs-secondary')
-            test('./internal/ingest', 'TestClaimOnlyOutage', 'TestMixedOwnershipBatch', 'TestLegacyResolutionRecovery', 'TestStaleResolution')
+            test('./internal/ingest', 'TestClaimOnlyOutage', 'TestMixedOwnershipBatch',
+                 'TestLegacyResolutionRecovery', 'TestStaleResolution',
+                 'TestSynchronousClaimAcrossTransfer', 'TestClaimQueueQuota')
             p.up('omny-logs', 'logs-secondary')
             env.update(STAGE2_TCP=address('omny-logs', 10051), STAGE2_HTTP=port(p, 'omny-logs', 8080),
                        STAGE2_RPC=address('omny-logs', 9090))

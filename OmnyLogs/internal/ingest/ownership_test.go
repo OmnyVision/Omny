@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,6 +144,8 @@ func TestClaimOnlyOutage(t *testing.T) {
 	}
 }
 
+var errHistoricalID = errors.New("historical extended log ID")
+
 // This is the only issuer. Run once on a disposable pair before any ol1
 // issuance. Locks cover both snapshots. Stream receipt IDs in bounded pages.
 func auditPair(ctx context.Context, server, logs *pgxpool.Pool) (*proof, error) {
@@ -206,6 +209,9 @@ func auditPair(ctx context.Context, server, logs *pgxpool.Pool) (*proof, error) 
 		if err := rs.Scan(&id); err != nil {
 			return nil, err
 		}
+		if len(id) > 128 {
+			return nil, errHistoricalID
+		}
 		ids = append(ids, id)
 		if len(ids) == 1000 {
 			if err := check(ids); err != nil {
@@ -268,8 +274,8 @@ func TestMixedOwnershipBatch(t *testing.T) {
 	}
 	// An installation with existing extended receipts cannot be treated
 	// as a clean, pre-issuance installation on a later audit.
-	if _, err := auditPair(t.Context(), server, s.DB); err == nil {
-		t.Fatal("historical collision ignored")
+	if _, err := auditPair(t.Context(), server, s.DB); !errors.Is(err, errHistoricalID) {
+		t.Fatal("expected historical collision", err)
 	}
 	s.ownership = nil
 	c.calls = nil
@@ -368,7 +374,7 @@ func TestClaimValidation(t *testing.T) {
 	} {
 		s := Service{Control: claimReply{response: tc.response}}
 		got, err := s.claim(t.Context(), []string{"x"})
-		if (err == nil) != tc.valid || got["x"] != tc.conflict {
+		if (err == nil) != tc.valid || (got["x"] == metricOwner) != tc.conflict {
 			t.Fatal(got, err)
 		}
 	}
@@ -395,6 +401,19 @@ func TestStaleResolution(t *testing.T) {
 	}
 	if writeRows(t, s, src, a).Results[0].Status != "retry" {
 		t.Fatal("stale lease trusted")
+	}
+	c.after = nil
+	if _, err := s.DB.Exec(ctx, observeGate); err != nil {
+		t.Fatal(err)
+	}
+	if writeRows(t, s, src, a).Results[0].Status != "retry" {
+		t.Fatal("old decision reused")
+	}
+	if err := s.resolveClaims(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if writeRows(t, s, src, a).processed != 1 {
+		t.Fatal("replay after transfer")
 	}
 }
 
@@ -441,8 +460,12 @@ func concurrentOwnership(t *testing.T, s *Service, src *pb.Source, row protocol.
 	if _, err = tx.Exec(ctx, "LOCK TABLE vm_logs IN SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan report, 1)
-	go func() { r, _ := s.write(ctx, src, "cross-type", []protocol.LogEntry{row}); done <- r }()
+	type outcome struct {
+		report
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() { r, err := s.write(ctx, src, "cross-type", []protocol.LogEntry{row}); done <- outcome{r, err} }()
 	for {
 		var blocked bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_locks WHERE relation='vm_logs'::regclass AND NOT granted)").Scan(&blocked); err != nil {
@@ -453,7 +476,7 @@ func concurrentOwnership(t *testing.T, s *Service, src *pb.Source, row protocol.
 		}
 		select {
 		case r := <-done:
-			t.Fatal("premature", r)
+			t.Fatal("premature", r.report, r.err)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -477,8 +500,8 @@ func concurrentOwnership(t *testing.T, s *Service, src *pb.Source, row protocol.
 	}
 	select {
 	case r := <-done:
-		if r.processed != 1 {
-			t.Fatal(r)
+		if r.err != nil || r.processed != 1 {
+			t.Fatal(r.report, r.err)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())

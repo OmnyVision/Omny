@@ -244,6 +244,9 @@ func TestNetworkIngest(t *testing.T) {
 	res := tcp(t, protocol.Line, host, []protocol.LogEntry{row("race")}, false)
 	m := <-ch
 	must(t, m.ack, m.err)
+	if m.ack == nil || len(m.ack.Results) != 1 || m.ack.Results[0] == nil || len(res.Results) != 1 {
+		t.Fatalf("incomplete ACKs: metric=%+v log=%+v", m.ack, res)
+	}
 	t.Logf("race metric=%s log=%s", m.ack.Results[0].Status, res.Results[0].Status)
 	if m.ack.Results[0].Status == px.SampleResult_stored {
 		expect(t, res, "rejected")

@@ -96,10 +96,15 @@ func TestHistoricalIDCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrationCheck(t, p, "SELECT count(*)=2 AND max(octet_length(sample_id))=134 FROM sample_owners")
-	if _, err := p.pool.Exec(ctx, "ALTER TABLE sample_owners VALIDATE CONSTRAINT owner_legacy_id"); err == nil {
-		t.Fatal("historical collision accepted")
+	expectFence := func(err error) {
+		t.Helper()
+		var e *pgconn.PgError
+		if !errors.As(err, &e) || e.Code != "23514" || e.ConstraintName != "owner_legacy_id" {
+			t.Fatalf("expected owner_legacy_id violation, got %v", err)
+		}
 	}
-	if _, err := p.pool.CopyFrom(ctx, pgx.Identifier{"sample_owners"}, []string{"sample_id", "kind"}, pgx.CopyFromRows([][]any{{strings.Repeat("я", 65), "metric"}})); err == nil {
-		t.Fatal("COPY bypassed limit")
-	}
+	_, err = p.pool.Exec(ctx, "ALTER TABLE sample_owners VALIDATE CONSTRAINT owner_legacy_id")
+	expectFence(err)
+	_, err = p.pool.CopyFrom(ctx, pgx.Identifier{"sample_owners"}, []string{"sample_id", "kind"}, pgx.CopyFromRows([][]any{{strings.Repeat("я", 65), "metric"}}))
+	expectFence(err)
 }

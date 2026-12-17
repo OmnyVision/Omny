@@ -4,14 +4,30 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
+import socket
 import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from logs_stage1 import new_sql, port, request
 from logs_stage2 import model
+from logs_proxy_ack import observe_proxy
 from logs_stage3 import agent_replay, proxy_replay, free_port, process
 from stand import Project, ROOT, bootstrap, require, run, until
+
+
+def logs_port():
+    # Keep the advertised address stable through container restarts. Stay
+    # below the ephemeral range used by Docker and outgoing test clients.
+    for _ in range(100):
+        port = 18000 + secrets.randbelow(12000)
+        with socket.socket() as sock:
+            try:
+                sock.bind(('127.0.0.1', port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError('no free test port for Logs')
 
 
 def ready(address):
@@ -102,12 +118,13 @@ def main(clients=ROOT, receivers=None, upgrade=False, after_replay=None):
             run('go', 'build', '-o', folder / ('omny-' + service), './cmd/omny-' + service,
                 cwd=clients / ('Omny' + service.title()))
             if replacement:
-                run('go', 'build', '-o', replacement / ('omny-' + service), './cmd/omny-' + service,
+                observer = observe_proxy(folder) if service == 'proxy' else []
+                run('go', 'build', *observer, '-o', replacement / ('omny-' + service), './cmd/omny-' + service,
                     cwd=ROOT / ('Omny' + service.title()))
         config = model(folder, name)
-        agent_port, proxy_port = free_port(), free_port()
+        agent_port, proxy_port = logs_port(), logs_port()
         while proxy_port == agent_port:
-            proxy_port = free_port()
+            proxy_port = logs_port()
         agent_address = f'127.0.0.1:{agent_port}'
         services = config['services']
         services['omny-frontend']['image'] = os.getenv('STAND_FRONTEND_IMAGE', 'omny-frontend:logs-stage1')
@@ -121,6 +138,7 @@ def main(clients=ROOT, receivers=None, upgrade=False, after_replay=None):
         if receivers:
             server['image'], logs['image'] = receivers
             services['logs-migrate']['image'] = logs['image']
+        server['healthcheck']['start_period'] = '60s'
         server['ports'].append('127.0.0.1::10051')
         path = folder / 'server.yaml'
         source = path.read_text().replace('name: stage2-proxy}', f'name: stage2-proxy, logs_address: "127.0.0.1:{proxy_port}"}}')
@@ -138,7 +156,8 @@ def main(clients=ROOT, receivers=None, upgrade=False, after_replay=None):
             p.up('omny-server', 'omny-logs')
             p.sql("UPDATE logs_route SET mode='paused'")
             agent_replay(p, folder, agent_address, replacement)
-            proxy_replay(p, folder, outage_host_id=None if mixed else host, replacement=replacement, check_ownership=upgrade)
+            proxy_replay(p, folder, outage_host_id=None if receivers else host,
+                         replacement=replacement, check_ownership=upgrade)
             if after_replay:
                 after_replay(p, folder, config)
             if mixed:

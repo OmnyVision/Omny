@@ -173,11 +173,13 @@ func (s *Service) claimWorker(ctx context.Context) {
 
 func (s *Service) resolveClaims(ctx context.Context) error {
 	if _, err := s.DB.Exec(ctx, `DELETE FROM log_claims WHERE sample_id IN
- (SELECT sample_id FROM log_claims WHERE expires<=now() ORDER BY expires LIMIT 1000 FOR UPDATE SKIP LOCKED)`); err != nil {
+ (SELECT sample_id FROM log_claims c WHERE expires<=now() OR EXISTS (
+ SELECT FROM log_claim_scope s WHERE (c.origin,c.epoch,c.transfer_epoch)<>(s.origin,s.epoch,s.transfer_epoch))
+ ORDER BY expires LIMIT $1 FOR UPDATE SKIP LOCKED)`, MaxRows); err != nil {
 		return err
 	}
 	var waiting int64
-	if err := s.DB.QueryRow(ctx, "SELECT count(*) FROM log_claims WHERE conflict IS NULL").Scan(&waiting); err != nil {
+	if err := s.DB.QueryRow(ctx, "SELECT count(*) FROM log_claims JOIN log_claim_scope USING(origin,epoch,transfer_epoch) WHERE conflict IS NULL AND expires>now()").Scan(&waiting); err != nil {
 		return err
 	}
 	metrics.Set("claim_waiting", intValue(waiting))
@@ -188,17 +190,17 @@ func (s *Service) resolveClaims(ctx context.Context) error {
 	var lease string
 	err := s.DB.QueryRow(ctx, `WITH token AS (SELECT gen_random_uuid() AS id),
  picked AS (SELECT sample_id FROM log_claims JOIN log_claim_scope USING(origin,epoch,transfer_epoch)
- WHERE conflict IS NULL AND due<=now() AND expires>now() ORDER BY due LIMIT 1000 FOR UPDATE OF log_claims SKIP LOCKED),
+ WHERE conflict IS NULL AND due<=now() AND expires>now() ORDER BY due LIMIT $1 FOR UPDATE OF log_claims SKIP LOCKED),
  claimed AS (UPDATE log_claims c SET lease=token.id,due=now()+interval '15 seconds',attempts=attempts+1
  FROM picked,token WHERE c.sample_id=picked.sample_id RETURNING c.sample_id)
- SELECT id::text,ARRAY(SELECT sample_id FROM claimed) FROM token`).Scan(&lease, &ids)
+ SELECT id::text,ARRAY(SELECT sample_id FROM claimed) FROM token`, MaxRows).Scan(&lease, &ids)
 	if err != nil || len(ids) == 0 {
 		return err
 	}
 	result, rpcErr := s.claim(ctx, ids)
 	var conflicts []string
-	for id, other := range result {
-		if other {
+	for id, owner := range result {
+		if owner == metricOwner {
 			conflicts = append(conflicts, id)
 		}
 	}
