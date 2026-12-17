@@ -64,7 +64,7 @@ async function check(base, receivers, mode) {
   const offline = ['dns', 'closed'].includes(mode)
   const path = '/api/v1/logs'
   const query = '?hostid=1&source=app%2Btest%20x&offset=20&limit=20&from=10&till=90'
-  async function probe(url, destination, status = 200) {
+  async function probe(url, destination, status = 200, expectedPath = url) {
     const headers = { Authorization: 'Bearer ' + marker, 'X-Test-Status': String(status) }
     const abort = status === 'abort'
     if (abort) headers['X-Test-Status'] = 'hang'
@@ -82,7 +82,7 @@ async function check(base, receivers, mode) {
     if (call) {
       assert.equal(call.method, 'GET')
       assert.equal(call.auth, true)
-      assert.equal(call.path, url.replace('/logs/', '/logs'))
+      assert.equal(call.path, expectedPath)
     }
     if (abort) return assert.ok(!res && call.closed)
     assert.ok(!res.headers.has('location'))
@@ -102,9 +102,18 @@ async function check(base, receivers, mode) {
 
   assert.match(await ready(base + '/'), /id="root"/)
   for (const suffix of ['', '/', query, '/' + query, '/?source=a&source=b']) {
-    await probe(path + suffix, valid ? 'logs' : null)
+    await probe(path + suffix, valid ? 'logs' : null, 200, path + suffix.replace(/^\//, ''))
   }
-  for (const route of ['hosts', 'logs-other', 'logstash', 'history?itemids=1']) {
+  const repeated = '?source=a%2Bb&source=c%20d&offset=20&limit=20'
+  for (const [url, expected] of [
+    ['/api/v1/%6cogs?hostid=1', path + '?hostid=1'],
+    ['/api/v1/log%73/?hostid=1', path + '?hostid=1'],
+    ['/api/v%31/l%6fgs/' + repeated, path + repeated],
+    ['/%61pi/v1/logs', path],
+  ]) {
+    await probe(url, valid ? 'logs' : null, 200, expected)
+  }
+  for (const route of ['hosts', 'logs-other', 'logstash', '%6cogs-other', '%256cogs', 'history?itemids=1']) {
     await probe('/api/v1/' + route, 'server')
   }
   assert.deepEqual(await counts(), [[], []])
@@ -136,10 +145,15 @@ async function matrix(env) {
       return id
     }
     const receivers = []
+    let serverIP
     for (const name of ['is32-server', 'is32-logs']) {
       if (nginx) {
         const code = `(${receiver})(require('http').createServer,require('crypto').createHash,${JSON.stringify(marker)}).listen(8080)`
         const id = start('--network-alias', name, '-p', '127.0.0.1::8080', 'node:22.22.0-alpine', 'node', '-e', code)
+        if (name === 'is32-server') {
+          serverIP = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', id)
+          assert.match(serverIP, /^\d+\.\d+\.\d+\.\d+$/)
+        }
         receivers.push(address(id, '8080'))
       } else {
         const s = receiver(createServer, createHash, marker).listen(0, loopback)
@@ -152,16 +166,16 @@ async function matrix(env) {
     const [server, logs] = nginx ? ['is32-server:8080', 'is32-logs:8080'] : receivers
     const cases = { unset: undefined, empty: '', whitespace: '  ', same: server.toUpperCase(),
       invalid: nginx ? 'x:80"; return 200;' : logs + '/prefix',
-      ...(nginx ? { upstream: 'OMNY_API:8080', port: 'is32-logs:65536' } :
+      ...(nginx ? { ipv4: serverIP.replace('.', '.0') + ':8080', upstream: 'OMNY_API:8080', port: 'is32-logs:65536' } :
         { credentials: logs.replace('//', '//user@'), query: logs + '?x', fragment: logs + '#x', scheme: 'ftp://invalid' }),
       closed: nginx ? 'is32-logs:1' : 'http://127.0.0.1:1',
       dns: nginx ? 'missing.invalid:8080' : 'http://missing.invalid:8080',
       valid: nginx ? logs : ' ' + logs + '/ ' }
     for (const [mode, value] of Object.entries(cases)) {
-      if (env === 'preview' && !['unset', 'valid'].includes(mode)) continue
+      if (env === 'preview' && !['unset', 'empty', 'same', 'valid'].includes(mode)) continue
       try {
         if (nginx) {
-          const id = start('-p', '127.0.0.1::80', '-e', 'OMNY_SERVER_ADDRESS=' + server,
+          const id = start('-p', '127.0.0.1::80', '-e', 'OMNY_SERVER_ADDRESS=' + (mode === 'ipv4' ? serverIP + ':8080' : server),
             ...(value === undefined ? [] : ['-e', 'OMNY_LOGS_ADDRESS=' + value]),
             process.env.FRONTEND_IMAGE || 'omny-frontend:is32')
           const base = address(id, '80')
@@ -191,6 +205,23 @@ async function matrix(env) {
       try { close() } catch (error) { console.error(error.message); process.exitCode = 1 }
     }
   }
+}
+
+// Check both sides of the comparison independently of nginx's DNS resolver.
+for (const [server, logs, expected = ''] of [
+  ['127.0.0.1:8080', '127.000.000.001:8080'],
+  ['127.000.000.001:8080', '127.0.0.1:8080'],
+  ['127.0.0.1:8080', '127.0.0.256:8080'],
+  ['127.0.0.256:8080', '127.0.0.1:8080'],
+  ['127.0.0.1:08080', '127.0.0.1:8080'],
+  ['Server.:8080', 'SERVER:08080'],
+  ['127.0.0.1:8080', '127.0.0.1:8081', '127.0.0.1:8081'],
+  ['omny-server:8080', 'omny-logs:8080', 'omny-logs:8080'],
+]) {
+  const backend = execFileSync('sh', ['-ec', '. ./15-logs.envsh; echo "$OMNY_LOGS_BACKEND"'], {
+    cwd: root, encoding: 'utf8', env: { OMNY_SERVER_ADDRESS: server, OMNY_LOGS_ADDRESS: logs },
+  })
+  assert.equal(backend.trim(), expected, server + ' vs ' + logs)
 }
 
 for (const env of ['vite', 'preview', 'nginx']) await matrix(env)

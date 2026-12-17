@@ -105,6 +105,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (result == null ? [] : result) as T
 }
 
+function isLogEntry(value: unknown, hostid: number): value is LogEntry {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Partial<LogEntry>
+  return row.hostid === hostid && Number.isSafeInteger(row.hostid) && row.hostid > 0 &&
+    typeof row.message === 'string' && typeof row.source === 'string' && typeof row.severity === 'string' &&
+    typeof row.clock === 'number' && Number.isSafeInteger(row.clock) && Number.isFinite(new Date(row.clock * 1000).getTime()) &&
+    (row.logid === undefined || (Number.isSafeInteger(row.logid) && row.logid > 0)) &&
+    (row.ns === undefined || (Number.isInteger(row.ns) && row.ns >= 0 && row.ns < 1e9))
+}
+
 export const api = {
   login: (username: string, password: string) =>
     request<{ token: string; role: string }>('/auth/login', {
@@ -166,12 +176,12 @@ export const api = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json().catch(() => null)
     signal?.throwIfAborted()
-    const rows = data?.result === null ? [] : data?.result
+    const rows: unknown = data?.result === null ? [] : data?.result
     if (!Number.isSafeInteger(data?.total) || data.total < 0 || !Array.isArray(rows) ||
-        rows.some(row => typeof row?.message !== 'string' || typeof row.clock !== 'number')) {
+        !rows.every(row => isLogEntry(row, hostid))) {
       throw new Error('logs.unavailable')
     }
-    return { result: rows as LogEntry[], total: data.total as number }
+    return { result: rows, total: data.total as number }
   },
 
   monitoringSummary: () => request<FleetSummary>('/monitoring/summary'),

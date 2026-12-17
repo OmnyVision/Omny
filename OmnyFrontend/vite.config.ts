@@ -2,7 +2,7 @@ import { defineConfig, type PreviewServer, type ProxyOptions, type ViteDevServer
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-const logsPath = /^\/api\/v1\/logs\/?(?=\?|$)/
+const logsPath = '/api/v1/logs'
 
 function origin(value = '') {
   const raw = value.trim()
@@ -26,9 +26,20 @@ const endpoint = (url: URL) =>
 const target = logs && endpoint(logs) !== endpoint(server) ? logs.origin : undefined
 
 function guardLogs({ middlewares }: ViteDevServer | PreviewServer) {
-  if (target) return
   middlewares.use((req, res, next) => {
-    if (!logsPath.test(req.url ?? '')) return next()
+    const url = req.url ?? ''
+    const end = url.indexOf('?')
+    // Decode letters and digits once for matching only. Keep separators and query bytes intact.
+    const path = url.slice(0, end < 0 ? url.length : end).replace(/%([a-f0-9]{2})/gi, (escape, hex: string) => {
+      const char = String.fromCharCode(parseInt(hex, 16))
+      return /[a-z0-9]/i.test(char) ? char : escape
+    })
+    if (path !== logsPath && path !== logsPath + '/') return next()
+    if (target) {
+      req.url = logsPath + (end < 0 ? '' : url.slice(end))
+      return next()
+    }
+
     res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end('{"error":{"code":"logs_unavailable","message":"Logs service unavailable"}}')
   })
@@ -43,9 +54,8 @@ export default defineConfig({
   server: {
     proxy: {
       ...(target && {
-        [logsPath.source]: {
+        [`^${logsPath}(?:\\?|$)`]: {
           target,
-          rewrite: path => path.replace(logsPath, '/api/v1/logs'),
           configure(proxy) {
             proxy.on('proxyReq', (outgoing, _req, res) => {
               const timer = setTimeout(() => outgoing.destroy(), 10000)

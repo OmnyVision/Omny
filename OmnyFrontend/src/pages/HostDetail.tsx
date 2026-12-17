@@ -167,6 +167,8 @@ function HostPage({ hostid }: { hostid: number }) {
             <LoadingState label={t('logs.loading')} />
           ) : logPage.error ? (
             <ErrorState message={logPage.error === 'logs.unavailable' ? t('logs.unavailable') : logPage.error} onRetry={logPage.retry} />
+          ) : logs.length === 0 && logsTotal > 0 ? (
+            <EmptyState title={t('logs.emptyPage')} />
           ) : logs.length === 0 ? (
             <EmptyState title={t('logs.noLogs')} description={t('logs.noLogsDescription')} />
           ) : (
@@ -181,8 +183,8 @@ function HostPage({ hostid }: { hostid: number }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {logs.map((log) => (
-                    <tr key={log.logid} className="border-b border-[#252c2f] last:border-0">
+                  {logs.map((log, index) => (
+                    <tr key={log.logid ?? `row-${logsOffset + index}`} className="border-b border-[#252c2f] last:border-0">
                       <td className="px-4 py-3 text-[#8b949e] whitespace-nowrap">
                         {new Date(log.clock * 1000).toLocaleString()}
                       </td>
@@ -213,7 +215,7 @@ function HostPage({ hostid }: { hostid: number }) {
           {/* Pagination */}
           <div className="mt-3 flex items-center justify-between">
             <span className="text-xs text-[#a8b4af]">
-              {!logPage.data ? '—' : logsTotal > 0 ? `${logsOffset + 1}–${Math.min(logsOffset + 20, logsTotal)} / ${logsTotal}` : '0 / 0'}
+              {!logPage.data ? '—' : logs.length ? `${logsOffset + 1}–${logsOffset + logs.length} / ${logsTotal}` : `0 / ${logsTotal}`}
             </span>
             <div className="flex items-center gap-2">
               <button

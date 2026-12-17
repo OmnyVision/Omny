@@ -3,7 +3,8 @@ import { api, getToken, setOnUnauthorized } from './client'
 
 const fetchPage = vi.fn<typeof fetch>()
 const logout = vi.fn()
-const page = { result: [{ logid: 1, clock: 10, message: 'line' }], total: 42 }
+const row = { logid: 1, hostid: 7, clock: 10, message: 'line', source: 'app', severity: 'INFO' }
+const page = { result: [row], total: 42 }
 
 beforeEach(() => {
   let token: string | null = 'fixture'
@@ -49,13 +50,33 @@ it.each([503, 502, 504, 'network', 'html', 'malformed', 'bad-row'])('recovers af
   else if (kind === 'malformed') fetchPage.mockResolvedValueOnce(Response.json({ total: 0 }))
   else if (kind === 503) fetchPage.mockResolvedValueOnce(Response.json({ error: { code: 'internal' } }, { status: 503 }))
   else fetchPage.mockResolvedValueOnce(new Response('<html>error</html>', { status: typeof kind === 'number' ? kind : 200 }))
+  await checkRecovery()
+})
+
+it.each([
+  { source: {} }, { severity: {} }, { message: {} }, { hostid: 8 }, { hostid: '7' },
+  { clock: 1.5 }, { clock: 9e12 }, { ns: -1 }, { ns: 1e9 }, { logid: '1' },
+])('rejects the entire page for invalid row %j', async invalid => {
+  const result = [row, { ...row, logid: 2, ...invalid }]
+  fetchPage.mockResolvedValueOnce(Response.json({ result, total: 2 }))
+  await checkRecovery()
+})
+
+it('allows omitted logid and ns and custom severity', async () => {
+  const result = [{ hostid: 7, clock: 10, message: 'line', source: '', severity: 'NOTICE' }]
+  fetchPage.mockResolvedValueOnce(Response.json({ result, total: 1 }))
+  expect(await api.listLogs(7, {})).toEqual({ result, total: 1 })
+  session()
+})
+
+async function checkRecovery() {
   await expect(api.listLogs(7, {})).rejects.toThrow('logs.unavailable')
   expect(fetchPage).toHaveBeenCalledTimes(1)
   session()
   fetchPage.mockResolvedValueOnce(Response.json(page))
   expect(await api.listLogs(7, {})).toEqual(page)
   session()
-})
+}
 
 it.each([400, 401, 403])('expires the session only for 401 (HTTP %i)', async status => {
   fetchPage.mockResolvedValueOnce(new Response(null, { status }))
