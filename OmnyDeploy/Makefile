@@ -39,4 +39,5 @@ verify-logs-ownership:
 
 .PHONY: verify-logs-versions
 verify-logs-versions:
+	python3 verify/test_logs_proxy_ack.py
 	python3 verify/logs_versions.py

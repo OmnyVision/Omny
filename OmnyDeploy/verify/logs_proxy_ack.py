@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 import time
+import uuid
 
 from logs_stage1 import new_sql
 from stand import ROOT, require, until
@@ -41,6 +42,42 @@ def assert_receipts(p, expected):
                 f'{table} identity mismatch')
 
 
+def wait_for_terminal_acks(journal, status, cases, reserved):
+    # ApplyResults releases the spool lock before the overlay prints the ACK.
+    # A drained queue alone cannot establish that the journal is complete.
+    terminal = {key: {} for key in cases}
+    kinds = {'true': 'vm_log', 'false': 'metric'}
+
+    def terminal_results():
+        if status().get('queue') != 0:
+            return None
+        try:
+            data = journal.read_bytes()
+        except FileNotFoundError:
+            return None
+        # Split before decoding so a partial UTF-8 character is safe too.
+        complete, _, tail = data.rpartition(b'\n')
+        for record in complete.splitlines():
+            if not record.startswith(b'IS34 '):
+                continue
+            _, key, is_log, state, reason = record.decode().split(' ', 4)
+            require(key != reserved, 'reserved ID forwarded')
+            if key not in cases or state == 'retry':
+                continue
+            kind = kinds[is_log]
+            prior = terminal[key].setdefault(kind, (state, reason))
+            require(prior == (state, reason), 'non-idempotent terminal response')
+        if not tail and all(len(results) == len(kinds) for results in terminal.values()):
+            return terminal
+        return None
+
+    try:
+        return until(terminal_results)
+    except TimeoutError as exc:
+        missing = [(key, kind) for key in cases for kind in kinds.values() if kind not in terminal[key]]
+        raise TimeoutError(f'proxy ACK journal incomplete, missing pairs {missing}') from exc
+
+
 def legacy_proxy_contract(p, folder, tcp, status, line, lost):
     """The legacy wire ACK accepts custody. Only a receiver can finalize a type."""
     log, metric = 'log data', 'agent data'
@@ -53,11 +90,12 @@ def legacy_proxy_contract(p, folder, tcp, status, line, lost):
         row = lost if key == 'proxy-lost' and kind == log else dict(sample_id=key, clock=int(time.time()), **fields)
         if barrier:
             barrier.wait(timeout=5)
-        ack = line(tcp, dict(request=kind, host='stage1-main', batch_id='check', data=[row]))
+        batch_id = uuid.uuid4().hex
+        ack = line(tcp, dict(request=kind, host='stage1-main', batch_id=batch_id, data=[row]))
         if key == reserved:
             require(ack.get('response') == 'failed' and not ack.get('results'), 'extended ID admitted')
             return 'failed'
-        require(ack.get('batch_id') == 'check' and ack.get('results') == [dict(sample_id=key, status='stored')],
+        require(ack.get('batch_id') == batch_id and ack.get('results') == [dict(sample_id=key, status='stored')],
                 f'legacy custody mismatch {key} {kind}: {ack}')
         return 'stored'
 
@@ -81,18 +119,7 @@ def legacy_proxy_contract(p, folder, tcp, status, line, lost):
             custody[second] = submit(key, second)
         print('Legacy spool custody', key, custody, flush=True)
 
-    until(lambda: status().get('queue') == 0)
-    terminal = {key: {} for key in cases}
-    for record in (folder/'proxy-acks').read_text().splitlines():
-        if not record.startswith('IS34 '):
-            continue
-        _, key, is_log, state, reason = record.split(' ', 4)
-        require(key != reserved, 'reserved ID forwarded')
-        if key not in cases or state == 'retry':
-            continue
-        kind = 'vm_log' if is_log == 'true' else 'metric'
-        prior = terminal[key].setdefault(kind, (state, reason))
-        require(prior == (state, reason), 'non-idempotent terminal response')
+    terminal = wait_for_terminal_acks(folder / 'proxy-acks', status, cases, reserved)
 
     rejected = {key: [] for key in cases}
     for path in (folder/'spool.dat.segments').glob('*.reject'):
