@@ -2,6 +2,33 @@
 
 Шлюз предоставляет gRPC `GatewayService` для опроса JMX и SNMP и принимает SNMP traps по UDP. Конфигурацию задают YAML-файлом через `-config`.
 
+## Запуск на стенде
+
+Порты и правила задаются в [omny-gateway.yaml](../OmnyDeploy/config/omny-gateway.yaml). Внутри сети Compose адрес gRPC — `omny-gateway:9091`. Для передачи ловушек на сервер настройте правила ниже. Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория
+
+```sh
+cd OmnyDeploy
+docker compose up -d --build omny-server omny-gateway
+docker compose ps omny-gateway
+```
+
+## Локальный запуск
+
+Из корня репозитория запустите шлюз с непривилегированным UDP-портом.
+
+```sh
+cd OmnyGateway
+mkdir -p "$HOME/.omny"
+cat > "$HOME/.omny/gateway.yaml" <<'EOF'
+grpc_listen: "127.0.0.1:9091"
+snmptrap_listen: "127.0.0.1:10162"
+health_listen: "127.0.0.1:9092"
+EOF
+go run ./cmd/omny-gateway -config "$HOME/.omny/gateway.yaml"
+```
+
+Проверьте `curl http://127.0.0.1:9092/readyz`. При готовности ожидается HTTP 200 и `{"status":"ready"}`. Запросы gRPC возвращают значение опрашиваемого атрибута или ошибку. Для UDP-ловушек проверяйте счётчики и историю элемента на сервере.
+
 ## Доставка traps
 
 На OmnyServer создайте хост и элемент типа trapper с подходящим типом данных. Укажите техническое имя хоста и ключ элемента в правиле. Пример для устройства с адресом 192.0.2.15 и беззнакового счётчика:

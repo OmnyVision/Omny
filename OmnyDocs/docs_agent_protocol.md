@@ -158,7 +158,7 @@ Zabbix Proxy общается с сервером похожим JSON-прото
 вариант для `omny-proxy` (см. [docs_proxy.md](docs_proxy.md)), но для совместимости
 может также понимать формат `proxy data` / `proxy config` от Zabbix Proxy.
 
-### Поштучный ответ Omny (контракт PROTO-01)
+### Поштучный ответ Omny
 
 OmnyServer принимает `agent data` и `sender data`. Для активного агента `supports_sample_results` в ответе на `active checks` разрешает доставку метрик по `ServerActive`. Для `log data` требуются оба признака — `supports_sample_results` и `supports_log_results`.
 
@@ -180,7 +180,7 @@ OmnyServer принимает `agent data` и `sender data`. Для активн
 }
 ```
 
-### Область действия подтверждения (IS-34)
+### Область действия подтверждения
 
 Значение `stored` зависит от получателя запроса.
 
@@ -276,7 +276,7 @@ python3 -m verify.scenarios.zabbix_clients --version 7.0.20 --host vm-test --tra
 
 Для отдельной проверки sender добавьте `--sender-only` к той же команде. Потребуются `zabbix_sender`, доступ к тестовой БД и ключ `omny.compat.sender`. Успех требует появления отправленного значения в истории указанного хоста.
 
-### Автономная доставка на прямом маршруте IS-35
+### Автономная доставка на прямом маршруте
 
 При Logs.Autonomous=true и согласованном прямом адресе Agent раз в пять секунд запрашивает по mTLS `{"request":"log namespace","host":"имя"}`. Logs возвращает namespace с Installation и Generation (по 32 строчных hex-символа) и until_ms, абсолютное время Unix в миллисекундах. Срок разрешения ограничен снимком и цепочкой клиента. При запасе не более двух секунд выдача прекращается.
 

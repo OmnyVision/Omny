@@ -161,3 +161,66 @@ func TestRepeatedGrantCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestChangingGrantCapacity(t *testing.T) {
+	for _, extra := range []int{0, 1} {
+		var b access.Builder
+		if extra != 0 {
+			if err := b.Add(&pb.AccessRow{Hostid: 1, Name: "vm-0", Revision: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h := grantHistory{shared: make(map[grantKey]string)}
+		for v := 0; v < 100; v++ {
+			c := &proxy.ProxyConfig{ConfigId: strconv.Itoa(v)}
+			for i := 0; i < 1000; i++ {
+				c.Hosts = append(c.Hosts, &proxy.ProxyHost{
+					Hostid: uint64(i + 1), Name: "vm-" + strconv.Itoa(i), AcceptsLogs: i != v,
+				})
+			}
+			raw, err := proto.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = h.add(&b, 77, c.ConfigId, raw)
+			if v == 99 && extra == 1 {
+				if !errors.Is(err, access.ErrLimit) {
+					t.Fatalf("expected ErrLimit, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("version %d: %v", v, err)
+			}
+		}
+		rows, size := b.Usage()
+		t.Logf("catalogue=%d rows=%d bytes=%d", extra, rows, size)
+		if extra == 0 {
+			frames, err := b.Build(1, &pb.AccessHeader{Schema: access.CompactSchema})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := access.Encode(frames)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("complete encoded_bytes=%d", len(data))
+		}
+		if rows != access.MaxRows {
+			t.Fatalf("unexpected rows %d", rows)
+		}
+	}
+}
+
+func TestGrantBodyLimit(t *testing.T) {
+	for _, delta := range []int{-1, 0, 1} {
+		c := &proxy.ProxyConfig{ConfigId: "a", LogsAddress: "x"}
+		c.LogsAddress = string(bytes.Repeat([]byte{'x'}, access.MaxBytes+delta-proto.Size(c)-2))
+		raw, err := proto.Marshal(c)
+		if err != nil || len(raw) != access.MaxBytes+delta {
+			t.Fatal(err, len(raw))
+		}
+		err = new(grantHistory).add(new(access.Builder), 77, "a", raw)
+		if delta <= 0 && err != nil || delta > 0 && !errors.Is(err, access.ErrLimit) {
+			t.Fatal(delta, err)
+		}
+	}
+}

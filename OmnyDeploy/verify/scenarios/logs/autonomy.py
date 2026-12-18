@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from verify.harness.catalogue import CatalogueChecks, DirectLogs, lease, metrics, wait_for_lease
@@ -151,6 +152,47 @@ def configure_network(
     return agent_address
 
 
+def remove_initializer(stock, env, *, expected):
+    service = "logs-state-init"
+    try:
+        cid = run(
+            *stock, "ps", "-aq", service, env=env, capture_output=True, text=True
+        ).stdout.strip()
+        if not cid:
+            require(not expected, "missing logs-state-init")
+            return
+        mounts = json.loads(output("docker", "inspect", "--format", "{{json .Mounts}}", cid))
+        volumes = {m["Destination"]: m["Name"] for m in mounts if m["Type"] == "volume"}
+        data = volumes["/var/lib/postgresql/data"]
+        witness = volumes["/state"]
+        print(
+            f"Initializer project={stock[3]} container={cid} data={data} witness={witness}",
+            flush=True,
+        )
+    finally:
+        run(*stock, "rm", "-sfv", service, env=env)
+    remaining = set(output("docker", "volume", "ls", "-q").splitlines())
+    require(data not in remaining, f"initializer volume leaked: {data}")
+    require(witness in remaining, "witness missing after initializer cleanup")
+
+
+@contextmanager
+def stock_restart(stock, env):
+    error = None
+    try:
+        yield
+    except BaseException as exc:
+        error = exc
+        raise
+    finally:
+        try:
+            remove_initializer(stock, env, expected=error is None)
+        except Exception as cleanup:
+            if error is None:
+                raise
+            error.add_note(f"Cleanup of logs-state-init failed: {cleanup}")
+
+
 class AutonomyScenario:
     def __init__(self, project: Project, folder: Path, address: str, fingerprints: dict[str, str]):
         self.fingerprints = fingerprints
@@ -232,6 +274,7 @@ class AutonomyScenario:
         project = self.project
         primary = project.url("omny-logs", 8080)
         until(lambda: lease(primary).get("remaining_ms", 0) > 49000)
+        previous = lease(primary)["remaining_ms"]
         project.compose("stop", "omny-server", "omny-logs", "logs-secondary", "relay")
         files = (
             "docker-compose.yml",
@@ -249,30 +292,23 @@ class AutonomyScenario:
             LOGS_TRAPPER_PORT="0",
             LOGS_RPC_PORT="0",
         )
-        run(
-            "docker",
-            "compose",
-            "-p",
-            project.name,
-            *args,
-            "up",
-            "-d",
-            "--wait",
-            "--no-build",
-            "omny-logs",
-            env=env,
+        stock = ("docker", "compose", "-p", project.name, *args)
+        with stock_restart(stock, env):
+            run(*stock, "up", "-d", "--wait", "--no-build", "omny-logs", env=env)
+            require(
+                not output(*project.command, "ps", "-q", "omny-server"),
+                "stock Compose restarted Server",
+            )
+            url = project.url("omny-logs", 8080)
+            state = wait_for_lease(url, previous_ms=previous)
+            require(
+                metrics(url)["snapshot"]["restored"] == 1 and self.logs.page(url)[0] == 200,
+                "stock volume restore",
+            )
+        print(
+            f"Stock Compose offline startup PASS server=off restored=1 GET=200 remaining_ms={previous}->{state['remaining_ms']}",
+            flush=True,
         )
-        require(
-            not output(*project.command, "ps", "-q", "omny-server"),
-            "stock Compose restarted Server",
-        )
-        url = project.url("omny-logs", 8080)
-        wait_for_lease(url)
-        require(
-            metrics(url)["snapshot"]["restored"] == 1 and self.logs.page(url)[0] == 200,
-            "stock volume restore",
-        )
-        print("Stock Compose offline startup PASS", flush=True)
 
     def verify_outages(self):
         project = self.project

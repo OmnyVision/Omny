@@ -7,12 +7,66 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 
 from verify.harness.catalogue import DirectLogs, lease, wait_for_lease
 from verify.harness.clients import AgentFixture
 from verify.harness.fixtures import NEW_HOST
 from verify.harness.project import Project, request, require, until
+
+_output_lock = Lock()
+
+
+def report_probe(*fields):
+    # Unbuffered print may issue a separate write for each field.
+    with _output_lock:
+        print(*fields, sep="\t", flush=True)
+
+
+@dataclass(frozen=True)
+class Probe:
+    ready_start: float
+    ready: int
+    get_start: float
+    status: int
+    get_end: float
+    reason: str | None = None
+    cursor: int | None = None
+    remaining_ms: int | None = None
+
+
+def availability(samples, end):
+    failures = 0
+    longest = 0.0
+    since = None
+    for sample in samples:
+        if 503 in (sample.ready, sample.status):
+            failures += 1
+            if since is None:
+                since = sample.ready_start
+        elif since is not None:
+            longest = max(longest, sample.ready_start - since)
+            since = None
+    if since is not None:
+        longest = max(longest, end - since)
+    return failures, longest
+
+
+def paired_gets(left, right):
+    """Match chronological GET starts once, allowing 100 ms of skew."""
+    i = j = pairs = joint = 0
+    while i < len(left) and j < len(right):
+        a, b = left[i], right[j]
+        if a.get_start + 0.1 < b.get_start:
+            i += 1
+        elif b.get_start + 0.1 < a.get_start:
+            j += 1
+        else:
+            pairs += 1
+            joint += a.status == b.status == 503
+            i += 1
+            j += 1
+    return pairs, joint, len(left) - pairs, len(right) - pairs
 
 
 @dataclass
@@ -75,41 +129,60 @@ class CatalogueChanges:
             )
         print("Catalogue lag manual and Agent replay PASS", flush=True)
 
-    def sample(self, url, done):
-        start = time.monotonic()
-        failures = total = 0
-        longest = 0
-        since = None
-        last = None
+    def sample(self, name, url, done):
+        samples = []
         while not done.is_set():
             tick = time.monotonic()
-            ready = request(url, "/readyz")[0]
-            status = self.logs.page(url)[0]
-            state = lease(url)
+            try:
+                ready = request(url, "/readyz")[0]
+                start = time.monotonic()
+                status = self.logs.page(url)[0]
+                end = time.monotonic()
+                state = lease(url)
+            except Exception as exc:
+                report_probe(f"Catalogue {name} tick={tick} error={type(exc).__name__}")
+                raise
+            probe = Probe(
+                tick,
+                ready,
+                start,
+                status,
+                end,
+                state.get("reason"),
+                state.get("cursor"),
+                state.get("remaining_ms"),
+            )
+            samples.append(probe)
+            report_probe(
+                "Probe",
+                name,
+                tick,
+                ready,
+                start,
+                status,
+                end,
+                probe.reason,
+                probe.cursor,
+                probe.remaining_ms,
+            )
             require(ready in (200, 503) and status in (200, 503), "unexpected catalogue response")
-            total += 1
-            if 503 in (ready, status):
-                failures += 1
-                since = since or tick
-                last = (state.get("reason"), state.get("cursor"), state.get("remaining_ms"))
-            elif since:
-                longest = max(longest, tick - since)
-                since = None
             done.wait(max(0, 0.2 - (time.monotonic() - tick)))
-        if since:
-            longest = max(longest, time.monotonic() - since)
-        print(
-            f"Catalogue B samples={total} unavailable={failures} longest={longest:.3f}s last_fence={last} elapsed={time.monotonic() - start:.1f}s",
-            flush=True,
+        failures, longest = availability(samples, time.monotonic())
+        total = len(samples)
+        refused = sum(s.status == 503 for s in samples)
+        report_probe(
+            f"Catalogue {name} samples={total} unavailable={failures} longest={longest:.3f}s GET503={refused}/{total}",
         )
         require(
             total >= 250 and longest < 5 and failures < total / 2,
             "catalogue convergence budget exceeded",
         )
+        return samples
 
     def measure(self):
         p = self.project
-        urls = [p.url(name, 8080) for name in ("omny-logs", "logs-secondary")]
+        names = ("omny-logs", "logs-secondary")
+        urls = [p.url(name, 8080) for name in names]
         for url in urls:
             wait_for_lease(url)
         done = Event()
@@ -119,16 +192,25 @@ class CatalogueChanges:
             p.sql("DELETE FROM hosts WHERE name='catalogue-churn'")
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            probes = [pool.submit(self.sample, url, done) for url in urls]
+            probes = [
+                pool.submit(self.sample, name, url, done)
+                for name, url in zip(names, urls, strict=True)
+            ]
             try:
                 end = time.monotonic() + 60
                 while time.monotonic() < end:
+                    tick = time.monotonic()
                     mutate()
-                    time.sleep(1)
+                    time.sleep(max(0, min(end, tick + 1) - time.monotonic()))
             finally:
                 done.set()
-            for probe in probes:
-                probe.result()
+            pairs, joint, left, right = paired_gets(*(probe.result() for probe in probes))
+            ratio = f"{joint / pairs:.2%}" if pairs else "N/A"
+            print(
+                f"Catalogue GET pairs={pairs} joint503={joint} ratio={ratio} unmatched={left}/{right}",
+                flush=True,
+            )
+            require(pairs > 0, "no comparable GET probes")
         for url in urls:
             wait_for_lease(url)
         # Hold issuance, but allow Changes to commit the new cursor first.
@@ -137,9 +219,16 @@ class CatalogueChanges:
             cursor = p.sql("SELECT revision FROM logs_catalog_version")
             until(lambda: p.logs_sql("SELECT revision FROM logs_sync") == cursor, 15)
             p.compose("stop", "relay")
-        for url in urls:
+        for name, url in zip(names, urls, strict=True):
+            state = lease(url)
+            ready = request(url, "/readyz")[0]
+            status = self.logs.page(url)[0]
+            print(
+                f"Relay cut {name} ready={ready} GET={status} cursor={state.get('cursor')} remaining_ms={state.get('remaining_ms')} reason={state.get('reason')}",
+                flush=True,
+            )
             require(
-                request(url, "/readyz")[0] == 503 and self.logs.page(url)[0] == 503,
+                ready == 503 and status == 503 and state.get("remaining_ms", 0) > 0,
                 "stale access after catalogue change",
             )
         start = time.monotonic()

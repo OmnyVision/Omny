@@ -1,57 +1,54 @@
 # OmnyServer
 
-Ядро Omny. Модуль: `omny.dev/server`.
+OmnyServer назначает проверки, принимает метрики, сохраняет историю в PostgreSQL с TimescaleDB и рассчитывает тренды. Триггеры создают события и проблемы. Сервер публикует события через NATS JetStream и отдаёт данные через REST API и WebSocket. Журналы ВМ принимает [OmnyLogs](../OmnyLogs/README.md).
 
-## Реализовано (ядро мониторинга)
+## Запуск на стенде
 
-- Загрузка YAML-конфигурации, zerolog, graceful shutdown, `/healthz`/`/readyz`.
-- Хранилище PostgreSQL + TimescaleDB (pgx) с встроенными goose-совместимыми миграциями.
-- Модели и CRUD: `hosts`, `items` (+ схема групп, интерфейсов, приложений, шаблонов, макросов).
-- Кэш конфигурации в памяти с инвалидацией после изменений через API.
-- Scheduler + poller: агенты (JSON + plain-fallback), **simple checks** (TCP-порт), **internal-элементы** (`omny[...]`).
-- Trapper (порт 10051): `active checks`, `agent data`, `sender data`.
-- **Тренды**: почасовая агрегация `history*` → `trends*`, `GET /trends`.
-- Preprocessor (multiplier, trim, regex с Zabbix-синтаксисом `\1`).
-- Запись истории (пакетная) в `history*`.
-- REST API `/api/v1`: hosts, items, history, trends, triggers, problems, events, templates, autoreg, discoveryrules, discoveredhosts, dashboards, services, users, auditlog.
-- **Аутентификация и RBAC**: JWT (login), роли admin/user/guest, bootstrap первого пользователя.
-- **Аудит**: запись изменений (create/update/delete) в `auditlog`.
-- **NATS JetStream**: шина событий (проблемы/события), at-least-once.
-- **gRPC ProxyService**: реальный `GetConfig` (конфигурация) и `SendData` (запись истории).
-- **Дашборды и виджеты** (CRUD), **IT-сервисы** (SLA-основа).
-- **WebSocket realtime**: вещание проблем/событий в каналы `problems`/`events`.
-- **Шаблоны**: CRUD + привязка к хостам.
-- **Авторегистрация** активных агентов (`host_metadata` → правило → хост + шаблон).
-- **Сетевое обнаружение**: диапазоны IP, TCP-проверки, обнаруженные хосты.
-- **Триггеры**: парсер/вычислитель выражений, функции (last/min/max/avg/sum/count/nodata/change/diff), trigger engine, события/проблемы (жизненный цикл OK→PROBLEM→OK).
-- WebSocket hub (`/ws`), gRPC `ProxyService` (заглушка), `/metrics`.
+Проверьте [omny-server.yaml](../OmnyDeploy/config/omny-server.yaml). Заполните `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` и `JWT_SECRET` в `.env`. Compose запустит PostgreSQL и NATS. Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория
 
-## Запуск
-
-```bash
-go build -o omny-server ./cmd/omny-server
-./omny-server -config /path/to/server.yaml
+```sh
+cd OmnyDeploy
+docker compose up -d --build omny-server
+docker compose ps omny-server
 ```
 
-Пример конфигурации — `../OmnyDeploy/compose/server.yml` (закомментирован) и `docs_server.md`.
+## Локальный запуск
 
-## Проверка
+Для запуска из исходников нужны Go 1.26 и доступ к PostgreSQL с TimescaleDB и NATS JetStream. Для новой установки в `OmnyDeploy/.env` используйте параметры из [инструкции](../OmnyDeploy/README.md#быстрый-старт). Если сервисы уже запущены в контейнерах, освободите порты 8080, 9090 и 10051 перед запуском локального процесса.
 
-```bash
-gofmt -l . && go vet ./... && go test ./...
+```sh
+cd OmnyDeploy
+docker compose up -d --wait postgres nats
+set -a
+. ./.env
+set +a
+mkdir -p "$HOME/.omny/poll"
+sed -e "s/@postgres:5432/@127.0.0.1:${POSTGRES_PORT:-5432}/" \
+    -e "s|nats://nats:4222|nats://127.0.0.1:${NATS_CLIENT_PORT:-4222}|" \
+    -e 's/omny-gateway:9091/127.0.0.1:9091/' \
+    config/omny-server.yaml > "$HOME/.omny/server.yaml"
+printf '\npoll_journal: "%s/.omny/poll"\n' "$HOME" >> "$HOME/.omny/server.yaml"
+cd ../OmnyServer
+go run ./cmd/omny-server -config "$HOME/.omny/server.yaml"
 ```
 
-## Что дальше (по задачам/фазам)
+Команда загрузки `.env` рассчитана на собственный файл с простыми присваиваниями в формате shell. Используйте отдельную БД для локального экземпляра. При старте сервер применяет миграции.
 
-TLS/mTLS для gRPC/REST, OpenTelemetry-трейсинг, HA/backup, горизонтальное
-масштабирование воркеров, LLD/импорт XML, действия/уведомления,
-расширенные типы элементов (SNMP/HTTP/JMX/…), TLS/PSK.
+## Запросы и ответы
 
-Статус: ядро реализовано.
+Проверьте готовность из другого терминала командой `curl -i http://127.0.0.1:8080/readyz`. При доступных зависимостях сервер возвращает HTTP 200 и `{"status":"ready"}`. При сбое HTTP 503 содержит результаты проверок зависимостей.
 
-## Фиксация входящих измерений (SRV-01)
+[Создайте администратора](../OmnyDeploy/README.md#первый-запуск) и получите токен. Для выборки хостов передайте его в заголовке запроса.
 
-Сначала обновите OmnyPkg и сервер с миграцией `00028_ingest`. После успешного старта проверьте `supports_sample_results` в `GetConfig` или ответе JSON на `active checks`. До включения надёжного отправителя старые запросы продолжают получать агрегированную статистику. У записей без ID дедупликация при потере ответа невозможна.
+```sh
+curl -fsS -H "Authorization: Bearer $OMNY_TOKEN" http://127.0.0.1:8080/api/v1/hosts
+```
+
+В поле `result` приходит список хостов. Для запросов истории и трендов используйте идентификаторы элементов данных. [Справочник API](../OmnyDocs/docs_api.md) содержит параметры, роли и форматы ошибок.
+
+## Приём и подтверждение измерений
+
+После успешного старта проверьте `supports_sample_results` в `GetConfig` или ответе JSON на `active checks`. До включения надёжного отправителя старые запросы продолжают получать агрегированную статистику. У записей без ID дедупликация при потере ответа невозможна.
 
 Для прямого и проксированного запроса передавайте один неизменный `sample_id` на измерение, исходные время, значение и поля лога. Один RPC содержит один `batch_id`. Для возобновляемого импорта `POST /api/v1/history/import` принимает `batch_id` на верхнем уровне и `sample_id` в каждом элементе `values`. Ответ содержит `result.imported`, `result.batch_id` и `result.results`. В обоих форматах каждое измерение требует положительный `clock` в секундах Unix. Недопустимое время в любой точке возвращает HTTP 400 для всей партии до записи. Импорт без идентификаторов возвращает `imported` и при повторе снова добавляет строки. В этом режиме вызывающая сторона отвечает за однократную отправку. Для безопасного повтора после потери ответа используйте формат с идентификаторами и сохраняйте исходные `sample_id` и данные.
 

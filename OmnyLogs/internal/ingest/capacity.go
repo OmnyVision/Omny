@@ -65,9 +65,13 @@ func checkSnapshotCapacity(ctx context.Context, server, logs pgx.Tx) error {
 		return fmt.Errorf("missing proxy history")
 	}
 	log := slog.Info
-	if rows >= access.MaxRows*8/10 || len(image) >= access.MaxBytes*8/10 || source >= access.MaxSourceBytes*8/10 {
+	if nearSnapshotCapacity(rows, len(image), source) {
 		log = slog.Warn
 	}
 	log("activation snapshot capacity", "rows", rows, "encoded_bytes", len(image), "source_bytes", source)
 	return nil
+}
+
+func nearSnapshotCapacity(rows, encoded int, source int64) bool {
+	return rows >= access.MaxRows*8/10 || encoded >= access.MaxBytes*8/10 || source >= access.MaxSourceBytes*8/10
 }

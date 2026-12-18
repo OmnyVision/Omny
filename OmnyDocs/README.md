@@ -170,16 +170,12 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 - [OmnyFrontend](settings/08_OmnyFrontend.md)
 - [Развёртывание на ВМ](settings/09_OmnyDeploy_VM.md)
 - [Алертинг и шаблоны](settings/10_Alerting_Templates.md)
-
-### Релизы и задачи
-
-- [Актуальные выпуски Omny](https://github.com/OmnyVision/Omny/releases)
-- [Задачи проекта](https://github.com/OmnyVision/Omny/issues)
+- [OmnyLogs](settings/11_OmnyLogs.md)
 
 ---
 
 ## Быстрый старт
 
-Из корня монорепозитория выполните [инструкцию запуска](../README.md#локальный-запуск). Перед запуском задайте собственные `POSTGRES_PASSWORD` и `JWT_SECRET`. Затем [создайте администратора](../OmnyDeploy/README.md#первый-запуск).
+Выберите [локальный запуск](../README.md#локальный-запуск) или [установку на стенде](../OmnyDeploy/README.md#запуск-на-стенде). Перед запуском задайте собственные `POSTGRES_PASSWORD` и `JWT_SECRET`. Затем [создайте администратора](../OmnyDeploy/README.md#первый-запуск).
 
 Для установки на нескольких машинах см. [развёртывание на ВМ](settings/09_OmnyDeploy_VM.md).

@@ -1,6 +1,6 @@
 # OmnyDeploy
 
-Оркестрация развёртывания всех сервисов Omny в Docker (production-стек).
+Оркестрация развёртывания всех сервисов Omny в Docker.
 
 ## Состав
 
@@ -16,8 +16,7 @@
 
 ## Скрипты настройки мониторинга (`scripts/`)
 
-Идемпотентные runbook-скрипты, накатывающие мониторинг на список ВМ через REST API.
-Запускать на vm-1 (или с машины, откуда доступен `omny-server`).
+Скрипты настраивают мониторинг ВМ через REST API. Запускайте их из каталога `OmnyDeploy` на машине с доступом к OmnyServer.
 
 | Скрипт | Назначение |
 |--------|-----------|
@@ -59,12 +58,44 @@ cd Omny
 
 ## Быстрый старт
 
-```bash
+Для локального запуска нужны Docker и Compose v2. В корне репозитория создайте файл окружения для новой установки.
+
+```sh
 cd OmnyDeploy
-cp .env.example .env
-# отредактируйте .env: задайте POSTGRES_PASSWORD и JWT_SECRET
-docker compose up -d --build
+cp -n .env.example .env
 ```
+
+Заполните `.env`. Имена пользователя и БД должны совпадать с параметрами PostgreSQL. Для стенда с сетевым доступом сгенерируйте собственные секреты до первого запуска.
+
+```dotenv
+POSTGRES_USER=omny
+POSTGRES_DB=omny
+POSTGRES_PASSWORD=Lake71Pine42
+JWT_SECRET=68b7ad19c4f207ed57903baea8d19b54c124e3d593e192ac0857b8bfa1d290cf
+FRONTEND_PORT=808
+```
+
+В каталоге `OmnyDeploy` выполните
+
+```sh
+docker compose up -d --build --wait
+docker compose ps
+curl -i http://127.0.0.1:8080/readyz
+```
+
+Готовый сервер возвращает HTTP 200 и `{"status":"ready"}`. Если вернулся HTTP 503, проверьте поле `checks` и вывод `docker compose logs omny-server postgres nats`. В базовой конфигурации агент получает доступ на чтение к `/var/log` хоста. Сбор журналов в настройках агента по умолчанию выключен.
+
+## Запуск на стенде
+
+Для установки из готовых образов подготовьте тот же файл `.env` и конфигурации в `config/`. Убедитесь, что все образы из списка доступны на машине стенда. В каталоге `OmnyDeploy` выполните
+
+```sh
+docker compose -f docker-compose.prod.yml config --images
+docker compose -f docker-compose.prod.yml up -d --wait
+docker compose -f docker-compose.prod.yml ps
+```
+
+Откройте веб-интерфейс по адресу `http://monitor.example.org:808`, указав имя своего сервера. Для журналов подключите [отдельное хранилище OmnyLogs](../OmnyLogs/README.md#запуск-на-стенде).
 
 ## Обязательные секреты
 
@@ -91,19 +122,34 @@ docker compose up -d --build
 | omny-gateway | 10162/udp | SNMP traps |
 | omny-proxy | 10052 | trapper прокси |
 | omny-agent | 10050 | пассивный режим агента |
+| omny-agent | 10055 | готовность и состояние очереди |
+| omny-proxy | 10053 | готовность и состояние очереди |
+| omny-gateway | 9092 | готовность и метрики |
+| omny-logs | 8083 | чтение журналов при подключённом локальном хранилище |
 | postgres | 5432 | БД |
 | nats | 4222/8222 | Шина событий |
 
 ## Первый запуск
 
-1. Откройте `http://localhost:808`.
-2. Создайте первого пользователя (bootstrap):
-   ```bash
-   curl -X POST http://localhost:8080/api/v1/users \
-     -H 'Content-Type: application/json' \
-     -d '{"username":"admin","password":"<password>","role":"admin"}'
-   ```
-3. Войдите в UI (admin / пароль).
+В новой установке создайте администратора до открытия доступа к API по сети. Для последующих запросов создания пользователей требуется токен администратора.
+
+```sh
+curl -fsS http://127.0.0.1:8080/api/v1/users \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"Birch!63River","role":"admin"}'
+```
+
+Откройте `http://localhost:808` и войдите с указанными данными. Для работы через API сохраните поле `result.token` из ответа на запрос входа. Пример использует `jq`.
+
+```sh
+OMNY_TOKEN=$(curl -fsS http://127.0.0.1:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"Birch!63River"}' | jq -er '.result.token')
+export OMNY_TOKEN
+curl -fsS -H "Authorization: Bearer $OMNY_TOKEN" http://127.0.0.1:8080/api/v1/hosts
+```
+
+Ответ содержит список хостов в поле `result`. На новой установке он может быть пустым. Для создания хостов используйте [скрипты настройки мониторинга](#использование).
 
 ## Helm-чарт
 
@@ -112,25 +158,24 @@ postgres, nats, omny-server и omny-frontend. Секреты задаются ч
 Kubernetes Secrets, не в `values.yaml`.
 
 ```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -hex 32)"
 helm install omny ./helm/omny \
-  --set postgres.password=<secret> \
-  --set server.jwtSecret=<secret>
+  --set postgres.password="$POSTGRES_PASSWORD" \
+  --set server.jwtSecret="$JWT_SECRET"
 ```
 
 Параметры тома JetStream, перенос действующего релиза и команды проверки описаны в [инструкции по хранилищу NATS](helm/omny/jetstream.md).
 Для HA/TLS/mTLS и остальных сервисов (proxy/gateway/webservice) chart нужно расширять.
 
-## Production-замечания
+## Мониторинг внешних хостов
 
 - Агент в контейнере — self-monitoring (мониторит сам стек Omny). Для мониторинга
   внешних хостов устанавливайте `omny-agent` на них отдельно.
 
 ## Остановка
 
-```bash
-docker compose down          # остановить (сохранить данные)
-docker compose down -v       # остановить и удалить данные
-```
+Для базовой локальной установки выполните `docker compose down`, для стенда из готовых образов — `docker compose -f docker-compose.prod.yml down`. Если подключали OmnyLogs, перечислите те же файлы `-f` в том же порядке, что при запуске. Именованные тома с данными сохранятся.
 
 ## Проверки развёртывания
 
@@ -138,7 +183,7 @@ docker compose down -v       # остановить и удалить данны
 
 Для OmnyLogs имя цели соответствует имени модуля. Например, `make verify-logs-ingest` запускает `verify.scenarios.logs.ingest`. Для проверки доставки через исторический адаптер с совместимым прокси используйте `python3 -m verify.scenarios.logs.adapter --legacy-proxy`.
 
-## Проверка чистой сборки и восстановления (DEP-02)
+## Проверка чистой сборки и восстановления
 
 На Linux клонируйте репозиторий целиком. Для прогона нужны Git, Go 1.26, Node.js 22, Python 3.11 или новее и Docker с Compose v2. Команды из каталога `OmnyDeploy`:
 
@@ -153,4 +198,4 @@ Smoke собирает модули, фронтенд и образы, пров�
 
 В `verify-results/report.json` сохраняются версия стека, результаты, время восстановления и RPO по контрольной точке. Для каждого шарда отчёт содержит времена фактических опросов и пропуски или дополнительные опросы по пятисекундным интервалам относительно последней точки до остановки. Логи и состояния healthcheck сохраняются перед удалением временных проектов и их томов.
 
-Поставка OmnyLogs с выделенной БД включается дополнительным файлом docker-compose.prod-logs.yml или параметром Helm logs.enabled. Чистая сборка использует make build-logs-release. Репетиция переноса и восстановления запускается через make verify-logs-transfer. [Этап 4 и эксплуатационные команды](backup/logs-cutover.md)
+Поставка OmnyLogs с выделенной БД включается дополнительным файлом docker-compose.prod-logs.yml или параметром Helm logs.enabled. Чистая сборка использует make build-logs-release. Репетиция переноса и восстановления запускается через make verify-logs-transfer. [Перенос и восстановление журналов](backup/logs-cutover.md)
