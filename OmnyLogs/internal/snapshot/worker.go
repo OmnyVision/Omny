@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"omny.dev/proto/access"
@@ -29,6 +30,7 @@ func (r *Reader) Refresh(parent context.Context, c pb.AccessSnapshotsClient) err
 	}
 	req := &pb.AccessRequest{Challenge: make([]byte, 32)}
 	rand.Read(req.Challenge)
+	ctx = metadata.AppendToOutgoingContext(ctx, access.CompactMetadata, "1")
 	stream, err := c.Fetch(ctx, req, grpc.MaxCallRecvMsgSize(access.PageBytes))
 	if err != nil {
 		return err
@@ -79,13 +81,63 @@ func reason(err error) string {
 	}
 }
 
+// Notify on every successful sync, including when a peer advanced the cursor.
+func (r *Reader) CatalogueChanged(cursor int64) {
+	if r.disk == nil {
+		return
+	}
+	if l := r.active.Load(); l != nil && l.head.Revision == cursor {
+		return
+	}
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// A peer may commit Sync between two one-second Changes polls. Read only the
+// local singleton here. Client requests never trigger control traffic.
+func (r *Reader) waitRefresh(ctx context.Context, delay time.Duration) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	var tick <-chan time.Time
+	if r.disk != nil && r.active.Load() != nil {
+		poll := time.NewTicker(200 * time.Millisecond)
+		defer poll.Stop()
+		tick = poll.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		case <-tick:
+			job, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+			var cursor int64
+			err := r.db.QueryRow(job, "SELECT revision FROM logs_sync WHERE singleton").Scan(&cursor)
+			cancel()
+			if err == nil {
+				r.CatalogueChanged(cursor)
+			}
+		case <-r.wake:
+			stats.Add("catalogue_refresh", 1)
+			select {
+			case <-ctx.Done():
+			case <-time.After(jitter.N(40 * time.Millisecond)):
+			}
+			return
+		}
+	}
+}
+
 func (r *Reader) Run(ctx context.Context, c pb.AccessSnapshotsClient) {
 	stats.Set("lease", expvar.Func(func() any {
 		job, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		l := r.active.Load()
 		if l == nil {
-			return map[string]any{"trusted": false}
+			return map[string]any{"trusted": false, "reason": "unconfirmed"}
 		}
 		x, d := r.current(job)
 		now := r.now()
@@ -101,7 +153,8 @@ func (r *Reader) Run(ctx context.Context, c pb.AccessSnapshotsClient) {
 	// Keep replicas started together from colliding on every repeatable-read cut.
 	for ctx.Err() == nil {
 		started := time.Now()
-		if err := r.Refresh(ctx, c); err != nil {
+		err := r.Refresh(ctx, c)
+		if err != nil {
 			stats.Add("failures", 1)
 			stats.Add(reason(err), 1)
 		} else {
@@ -110,10 +163,12 @@ func (r *Reader) Run(ctx context.Context, c pb.AccessSnapshotsClient) {
 			stats.Set("last_success", v)
 		}
 		interval := 15*time.Second - jitter.N(time.Second)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(max(time.Second, interval-time.Since(started))):
+		if err != nil && r.disk != nil {
+			interval = time.Second + jitter.N(500*time.Millisecond)
+			if errors.Is(err, errFence) && r.active.Load() != nil {
+				interval = 150*time.Millisecond + jitter.N(100*time.Millisecond)
+			}
 		}
+		r.waitRefresh(ctx, max(100*time.Millisecond, interval-time.Since(started)))
 	}
 }

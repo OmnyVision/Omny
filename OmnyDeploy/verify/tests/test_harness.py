@@ -8,9 +8,39 @@ from unittest.mock import Mock, call, patch
 from urllib.error import URLError
 
 from verify.harness import catalogue
+from verify.harness.fixtures import AUTONOMY_HOSTS, NEW_HOST, LogServer
 from verify.harness.gotest import LogsTests
 from verify.harness.project import Project, workspace
 from verify.scenarios.logs.transfer import AdapterClient
+
+
+class ServerFixtureTest(unittest.TestCase):
+    def test_autonomous_policy_replacement_preserves_routes(self):
+        identities = {"agent": "A", "replacement": "B", "proxy": "P", "omny-logs": "L"}
+        with workspace() as folder:
+            for epoch, name in enumerate(("agent", "replacement"), start=1):
+                LogServer(
+                    identities,
+                    agent=name,
+                    hosts=AUTONOMY_HOSTS,
+                    agent_address="127.0.0.1:12345",
+                    separate=True,
+                    epoch=epoch,
+                ).write(folder)
+                config = (folder / "server.yaml").read_text()
+                self.assertIn(f'  "{identities[name]}": [{", ".join(AUTONOMY_HOSTS)}]', config)
+                self.assertIn(f'  {NEW_HOST}: "127.0.0.1:12345"', config)
+                self.assertIn(f"logs_access_epoch: {epoch}", config)
+                self.assertIn('  "P": [stage1-main, stage1-other]', config)
+            self.assertNotIn('  "A":', config)
+
+    def test_revoking_proxy_removes_both_binding_and_grants(self):
+        identities = {"agent": "A", "proxy": "P", "proxy-q": "Q", "omny-logs": "L"}
+        with workspace() as folder:
+            LogServer(identities, proxy=False, second_proxy=True, epoch=4).write(folder)
+            config = (folder / "server.yaml").read_text()
+            self.assertNotIn('  "P":', config)
+            self.assertEqual(config.count('  "Q":'), 2)
 
 
 class WorkspaceTest(unittest.TestCase):

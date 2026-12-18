@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"strconv"
 	"testing"
@@ -21,7 +22,7 @@ func TestAccessSnapshotProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b access.Builder
-	if project(&b, 77, "C", raw) != nil || project(&b, 77, "other", raw) == nil || project(&b, 77, "C", []byte{255}) == nil {
+	if new(grantHistory).add(&b, 77, "C", raw) != nil || new(grantHistory).add(&b, 77, "other", raw) == nil || new(grantHistory).add(&b, 77, "C", []byte{255}) == nil {
 		t.Fatal("history")
 	}
 	frames, err := b.Build(1, &pb.AccessHeader{})
@@ -34,7 +35,7 @@ func TestAccessSnapshotProjection(t *testing.T) {
 	}
 	c.Hosts = append(c.Hosts, c.Hosts[0])
 	raw, _ = proto.Marshal(c)
-	if project(&b, 77, "C", raw) == nil {
+	if new(grantHistory).add(&b, 77, "C", raw) == nil {
 		t.Fatal("duplicate id")
 	}
 }
@@ -115,5 +116,48 @@ func TestAccessSnapshotConsistentCut(t *testing.T) {
 	}
 	if _, err = db.AccessCut(ctx, f[0].Header, new(access.Builder), time.Now().Add(time.Hour)); err == nil {
 		t.Fatal("stale policy")
+	}
+}
+
+func TestRepeatedGrantCapacity(t *testing.T) {
+	var c proxy.ProxyConfig
+	for i := 1; i <= 1000; i++ {
+		c.Hosts = append(c.Hosts, &proxy.ProxyHost{Hostid: uint64(i), Name: "host-" + strconv.Itoa(i), AcceptsLogs: true})
+	}
+	var compact, legacy access.Builder
+	var old grantHistory
+	current := grantHistory{shared: make(map[grantKey]string)}
+	for i := range 100 {
+		c.ConfigId = strconv.Itoa(i)
+		raw, err := proto.Marshal(&c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := current.add(&compact, 77, c.ConfigId, raw); err != nil {
+			t.Fatal(err)
+		}
+		err = old.add(&legacy, 77, c.ConfigId, raw)
+		if i < 99 && err != nil || i == 99 && !errors.Is(err, access.ErrLimit) {
+			t.Fatal(i, err)
+		}
+	}
+	if rows, _ := compact.Usage(); rows != 1100 {
+		t.Fatal(rows)
+	}
+	c.Hosts[0].Name = "changed"
+	c.ConfigId = "changed"
+	raw, _ := proto.Marshal(&c)
+	if err := current.add(&compact, 77, c.ConfigId, raw); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := compact.Usage(); rows != 2101 {
+		t.Fatal(rows)
+	}
+	for _, delta := range []int{-1, 0, 1} {
+		g := grantHistory{bytes: access.MaxSourceBytes - len(raw) + delta}
+		err := g.add(new(access.Builder), 77, c.ConfigId, raw)
+		if delta <= 0 && err != nil || delta > 0 && !errors.Is(err, access.ErrLimit) {
+			t.Fatal(delta, err)
+		}
 	}
 }

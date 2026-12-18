@@ -12,8 +12,6 @@ import (
 	tmpl "omny.dev/server/internal/template"
 )
 
-// --- Effective config ---
-
 func (s *Server) getTemplateEffective(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -30,8 +28,6 @@ func (s *Server) getTemplateEffective(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": cfg})
 }
-
-// --- Template versions ---
 
 func (s *Server) listTemplateVersions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -137,8 +133,6 @@ func (s *Server) transitionTemplateVersion(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"templateid": id, "version": version, "status": status}})
 }
 
-// --- Template macros ---
-
 func (s *Server) listTemplateMacros(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -182,8 +176,6 @@ func (s *Server) setTemplateMacro(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "set", "template_macro", nil, body.Macro)
 	writeJSON(w, http.StatusOK, map[string]any{"result": map[string]any{"templateid": id, "macro": body.Macro, "value": body.Value}})
 }
-
-// --- Template inheritance links ---
 
 func (s *Server) linkParentTemplate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {

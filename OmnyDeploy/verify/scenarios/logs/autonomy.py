@@ -7,12 +7,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from verify.harness.catalogue import CatalogueChecks, DirectLogs, lease, metrics, wait_for_lease
+from verify.harness.catalogue_changes import CatalogueChanges
 from verify.harness.clients import (
     AgentFixture,
     block_log_commit,
     wait_for_insert,
 )
-from verify.harness.fixtures import identities, logs_model, logs_port
+from verify.harness.fixtures import AUTONOMY_HOSTS, LogServer, identities, logs_model, logs_port
 from verify.harness.gotest import LogsTests
 from verify.harness.project import (
     DEPLOY,
@@ -92,25 +93,21 @@ def check_compose_dependencies() -> None:
         )
 
 
-def configure_network(config, name, folder):
+def configure_network(
+    config, name, folder, *, hosts=("stage1-main", "stage1-other", "stage1-delete")
+):
     """The relay is the only route to Server from both receivers."""
     services = config["services"]
     agent_address = f"127.0.0.1:{logs_port()}"
-    path = folder / "server.yaml"
-    source = path.read_text().replace(
-        "[stage1-main, stage1-other]", "[stage1-main, stage1-other, stage1-delete]", 1
-    )
-    tls = source.split("\ntls:\n", 1)[1].split("logs_control_fingerprint:")[0]
-    path.write_text(
-        source
-        + '\nlogs_control_listen: ":9091"\nlogs_tls:\n'
-        + tls
-        + f'\nagent_logs_addresses:\n  stage1-other: "{agent_address}"\n'
-        "agent_tls:\n  accept:\n    mode: cert\n    cert_file: /etc/omny/tls/tls.crt\n"
-        "    key_file: /etc/omny/tls/tls.key\n    ca_file: /etc/omny/tls/ca.crt\n"
-    )
+    LogServer.from_certificates(
+        folder,
+        hosts=hosts,
+        agent_address=agent_address,
+        separate=True,
+    ).write(folder)
     server = services["omny-server"]
     server["image"] = os.environ["STAND_SERVER_IMAGE"]
+    server["healthcheck"]["start_period"] = "60s"
     server_port = logs_port()
     while agent_address.endswith(f":{server_port}"):
         server_port = logs_port()
@@ -220,6 +217,9 @@ class AutonomyScenario:
         checks = CatalogueChecks(
             self.project, self.folder, self.logs, self.disposable, original, self.fingerprints
         )
+        changes = CatalogueChanges(self.project, self.folder, self.logs)
+        changes.first_delivery()
+        changes.measure()
         checks.verify_catalogue_repair()
         checks.verify_host_reuse()
         checks.verify_policy_change(env)
@@ -520,7 +520,7 @@ def verify():
         fingerprints = identities(folder, ("replacement",))
         config = logs_model(folder, name, fingerprints)
         check_compose_dependencies()
-        address = configure_network(config, name, folder)
+        address = configure_network(config, name, folder, hosts=AUTONOMY_HOSTS)
         with Project(name, folder, config) as project:
             scenario = AutonomyScenario(project, folder, address, fingerprints)
             scenario.run()

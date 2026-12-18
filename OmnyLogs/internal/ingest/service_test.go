@@ -29,7 +29,7 @@ func TestSourceFailureClassification(t *testing.T) {
 		{codes.Unavailable, "retry"},         // missing snapshot or unavailable control
 		{codes.PermissionDenied, "rejected"}, // unauthorised originating client
 	} {
-		s := Service{Control: unavailableControl{code: tc.code}}
+		s := Service{control: unavailableControl{code: tc.code}}
 		a, err := s.write(t.Context(), &pb.Source{Name: "vm"}, "batch", []protocol.LogEntry{{SampleID: "id"}})
 		if err != nil || len(a.Results) != 1 || a.Results[0].Status != tc.want {
 			t.Fatalf("%v: %+v %v", tc.code, a, err)

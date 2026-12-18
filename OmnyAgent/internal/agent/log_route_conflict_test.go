@@ -10,24 +10,18 @@ import (
 	"testing"
 
 	"github.com/rs/zerolog"
-	"omny.dev/agent/internal/config"
 	"omny.dev/agent/internal/plugin"
-	shared "omny.dev/pkg/config"
 	"omny.dev/pkg/protocol"
 )
 
-func TestReviewDirectLogsDoNotFallBackToMetrics(t *testing.T) {
+func TestDirectLogRouteConflictKeepsMetricsWorking(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "agent.db")
 	q, closeQ := openQueue(t, path)
 	defer closeQ()
 
-	cfg := config.Default()
-	cfg.Hostname = "vm"
-	cfg.ServerActive = "server.test:10051"
-	cfg.Logs.Enabled = true
+	cfg := logTestConfig()
 	cfg.Logs.Address = ""
-	cfg.Logs.Sources = []shared.LogSource{{Name: "app", Path: "app.log"}}
 	if err := q.Bind(ctx, cfg.ServerActive, cfg.Hostname, false); err != nil {
 		t.Fatal(err)
 	}

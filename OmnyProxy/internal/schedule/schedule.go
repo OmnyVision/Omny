@@ -83,6 +83,9 @@ func (s *Schedule) Apply(cfg *pb.ProxyConfig, now time.Time) error { return s.ap
 func (s *Schedule) apply(cfg *pb.ProxyConfig, now time.Time, save bool) error {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
+	if addr := cfg.GetLogsAddress(); addr != "" && !protocol.ValidLogAddress(addr) {
+		return errors.New("invalid log receiver address")
+	}
 	hosts, err := json.Marshal(cfg.GetHosts())
 	if err != nil {
 		return err

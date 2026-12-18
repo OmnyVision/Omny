@@ -22,11 +22,29 @@ import (
 )
 
 // Обмен снимками и подтверждениями с сервером.
-type serverClient interface {
+type configClient interface {
 	GetConfig(context.Context, *pb.ProxyConfigRequest) (*pb.ProxyConfig, error)
+}
+type logClient interface {
 	SendLogs(context.Context, string, string, []model.Entry) (*pb.SendDataResponse, error)
-	SendEntries(context.Context, string, []model.Entry) (*pb.SendDataResponse, error)
+}
+type metricClient interface {
+	SendMetrics(context.Context, string, []model.Metric) (*pb.SendDataResponse, error)
+}
+
+type serverClient interface {
+	configClient
+	metricClient
+	logClient
 	Close()
+}
+
+func sendMetrics(ctx context.Context, client metricClient, part *spool.Batch) (*pb.SendDataResponse, error) {
+	metrics, err := model.Metrics(part.Entries)
+	if err != nil {
+		return nil, err
+	}
+	return client.SendMetrics(ctx, part.ID, metrics)
 }
 
 const (
@@ -193,7 +211,7 @@ func (p *Proxy) flush(ctx context.Context) error {
 				queuedLogs = true
 				continue
 			}
-			ack, err := p.sender.SendEntries(ctx, part.ID, part.Entries)
+			ack, err := sendMetrics(ctx, p.sender, part)
 			if err != nil {
 				deliveryErr = err
 				continue

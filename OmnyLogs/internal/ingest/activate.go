@@ -84,6 +84,9 @@ func inspectPair(ctx context.Context, server, logs *pgxpool.Pool, install bool) 
 	var repeat bool
 	var policy []byte
 	if install {
+		if err := checkSnapshotCapacity(ctx, a, b); err != nil {
+			return nil, fmt.Errorf("activation requires a complete current snapshot: %w", err)
+		}
 		if err = a.QueryRow(ctx, `SELECT policy_hash FROM logs_access_authority WHERE singleton AND epoch=$1`, p.Scope.Authority).Scan(&policy); err != nil {
 			return nil, err
 		}

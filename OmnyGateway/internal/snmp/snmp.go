@@ -1,4 +1,3 @@
-// Package snmp реализует SNMP polling (GET/WALK/BULK, v1/v2c/v3).
 package snmp
 
 import (

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 from verify.harness.clients import send_record
+from verify.harness.fixtures import AUTONOMY_HOSTS, LogServer
 from verify.harness.project import Project, request, require, run, until
 
 
@@ -244,11 +245,15 @@ class CatalogueChecks:
 
     def verify_policy_change(self, env):
         project = self.project
-        path = self.folder / "server.yaml"
-        source = path.read_text().replace(
-            self.fingerprints["agent"], self.fingerprints["replacement"]
-        )
-        path.write_text(source + "\nlogs_access_epoch: 2\n")
+
+        LogServer(
+            self.fingerprints,
+            agent="replacement",
+            hosts=AUTONOMY_HOSTS,
+            agent_address=self.logs.address,
+            separate=True,
+            epoch=2,
+        ).write(self.folder)
         project.compose("restart", "omny-server")
         project.up("omny-server")
         until(

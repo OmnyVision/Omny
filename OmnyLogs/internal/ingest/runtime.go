@@ -47,7 +47,7 @@ func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 		return nil, nil, err
 	}
 	closeAll := func() { db.Close(); conn.Close() }
-	s := &Service{DB: db, Local: snapshot.New(db), snapshots: pb.NewAccessSnapshotsClient(conn), Control: pb.NewLogsControlClient(conn), Adapter: c.Adapter, Slots: make(chan struct{}, 16)}
+	s := &Service{db: db, local: snapshot.New(db), snapshots: pb.NewAccessSnapshotsClient(conn), control: pb.NewLogsControlClient(conn), adapter: c.Adapter, slots: make(chan struct{}, 16)}
 	if err := store.Ready(ctx, db); err != nil {
 		closeAll()
 		return nil, nil, err
@@ -75,17 +75,17 @@ func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 		} else {
 			metrics.Add("activation_blocked", 1)
 		}
-		if err := s.Local.Enable(c.StateDir, permit, c.Control, c.CA, c.Cert, c.Key); err != nil {
+		if err := s.local.Enable(c.StateDir, permit, c.Control, c.CA, c.Cert, c.Key); err != nil {
 			closeAll()
 			return nil, nil, err
 		}
 		control := backgroundControl{conn}
 		metrics.Add("request_control_attempts", 0)
-		s.Control = pb.NewLogsControlClient(control)
+		s.control = pb.NewLogsControlClient(control)
 		s.snapshots = pb.NewAccessSnapshotsClient(control)
 		s.autonomous = true
 		s.deferClaims = true
-		if err := s.Local.Restore(ctx); err != nil {
+		if err := s.local.Restore(ctx); err != nil {
 			metrics.Add("restore_unavailable", 1)
 		}
 		return s, closeAll, nil
@@ -121,7 +121,7 @@ func (s *Service) Run(ctx context.Context, c config.Config) error {
 	group, ctx := errgroup.WithContext(ctx)
 	metrics.Set("snapshot", expvar.Get("log_snapshot"))
 	workers := context.WithValue(ctx, workerContext{}, true)
-	group.Go(func() error { s.Local.Run(workers, s.snapshots); return nil })
+	group.Go(func() error { s.local.Run(workers, s.snapshots); return nil })
 	group.Go(func() error { s.claimWorker(workers); return nil })
 	group.Go(func() error { s.Workers(workers, c.RetentionDays); return nil })
 	group.Go(func() error { return s.ServeTCP(ctx, tcp) })

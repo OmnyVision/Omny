@@ -10,8 +10,10 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"log/slog"
 	"omny.dev/proto/access"
 	pb "omny.dev/proto/logs/v1"
 	"omny.dev/server/internal/config"
@@ -84,6 +86,9 @@ func (s *publisher) Fetch(req *pb.AccessRequest, stream grpc.ServerStreamingServ
 		return status.Error(codes.ResourceExhausted, "snapshot busy")
 	}
 	h := &pb.AccessHeader{Schema: 1, Challenge: req.Challenge}
+	if slices.Contains(metadata.ValueFromIncomingContext(ctx, access.CompactMetadata), "1") {
+		h.Schema = access.CompactSchema
+	}
 	var b access.Builder
 	var gen int64
 	var frames []*pb.AccessFrame
@@ -95,9 +100,14 @@ func (s *publisher) Fetch(req *pb.AccessRequest, stream grpc.ServerStreamingServ
 	}
 	switch {
 	case errors.Is(err, access.ErrLimit):
-		return status.Error(codes.ResourceExhausted, "snapshot limit")
+		rows, size := b.Usage()
+		slog.Error("access snapshot capacity exceeded", "rows", rows, "estimated_bytes", size, "error", err)
+		return status.Error(codes.ResourceExhausted, "snapshot capacity exceeded")
 	case err != nil:
 		return status.Error(codes.Unavailable, "snapshot cut unavailable")
+	}
+	if rows, size := b.Usage(); rows >= access.MaxRows*8/10 || size >= access.MaxBytes*8/10 {
+		slog.Warn("access snapshot at 80% capacity or higher", "rows", rows, "estimated_bytes", size)
 	}
 	for _, frame := range frames {
 		if frame.Seal != nil && !s.control.DB.AccessCurrent(ctx, h) {

@@ -17,8 +17,6 @@ func (s *Server) createdBy(r *http.Request) *uint64 {
 	return nil
 }
 
-// --- Media types ---
-
 func (s *Server) listMediaTypes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -101,8 +99,6 @@ func (s *Server) deleteMediaType(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// --- Actions ---
 
 func (s *Server) listActions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -201,8 +197,6 @@ func (s *Server) deleteAction(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- Alerts ---
-
 func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -268,8 +262,6 @@ func (s *Server) listAlertDeliveries(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": out})
 }
-
-// --- Time periods ---
 
 func (s *Server) listTimePeriods(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -353,8 +345,6 @@ func (s *Server) deleteTimePeriod(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- Maintenance windows ---
-
 func (s *Server) listMaintenanceWindows(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -421,8 +411,6 @@ func (s *Server) deleteMaintenanceWindow(w http.ResponseWriter, r *http.Request)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// --- Suppressions ---
 
 func (s *Server) listEventSuppressions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -506,8 +494,6 @@ func (s *Server) deleteEventSuppression(w http.ResponseWriter, r *http.Request) 
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// --- Correlations ---
 
 func (s *Server) listEventCorrelations(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -608,8 +594,6 @@ func (s *Server) listEventCorrelationLinks(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": links})
 }
-
-// --- Escalations ---
 
 func (s *Server) listEscalations(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -754,8 +738,6 @@ func (s *Server) listAlertEscalations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"result": deliveries})
 }
 
-// --- Notification templates ---
-
 func (s *Server) listNotificationTemplates(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -800,8 +782,6 @@ func (s *Server) deleteNotificationTemplate(w http.ResponseWriter, r *http.Reque
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// --- User media ---
 
 func (s *Server) listUserMedia(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {

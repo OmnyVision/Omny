@@ -2,7 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,7 +65,10 @@ func (p *Postgres) AccessCut(ctx context.Context, h *pb.AccessHeader, b *access.
 			return err
 		}
 		defer rows.Close()
-		budget := 64 << 20
+		history := grantHistory{}
+		if h.Schema == access.CompactSchema {
+			history.shared = make(map[grantKey]string)
+		}
 		for rows.Next() {
 			var id int64
 			var key string
@@ -68,27 +76,37 @@ func (p *Postgres) AccessCut(ctx context.Context, h *pb.AccessHeader, b *access.
 			if err = rows.Scan(&id, &key, &raw); err != nil {
 				return err
 			}
-			budget -= len(raw)
-			if raw == nil || budget < 0 {
-				return access.ErrLimit
-			}
-			if err = project(b, id, key, raw); err != nil {
+			if err = history.add(b, id, key, raw); err != nil {
 				return err
 			}
+		}
+		if history.bytes >= access.MaxSourceBytes*8/10 {
+			slog.Warn("snapshot source at 80% capacity or higher", "bytes", history.bytes)
 		}
 		return rows.Err()
 	})
 	return gen, err
 }
 
-func project(b *access.Builder, id int64, key string, raw []byte) error {
+type grantKey struct {
+	proxy int64
+	hash  [32]byte
+}
+type grantHistory struct {
+	shared map[grantKey]string
+	bytes  int
+}
+
+func (g *grantHistory) add(b *access.Builder, id int64, key string, raw []byte) error {
+	if raw == nil || len(raw) > access.MaxBytes || len(raw) > access.MaxSourceBytes-g.bytes {
+		return fmt.Errorf("%w: proxy snapshot source bytes (16 MiB per body, 64 MiB total)", access.ErrLimit)
+	}
+	g.bytes += len(raw)
 	var c proxy.ProxyConfig
 	if id <= 0 || key == "" || proto.Unmarshal(raw, &c) != nil || c.ConfigId != key {
 		return access.ErrInvalid
 	}
-	if err := b.Add(&pb.AccessRow{Kind: pb.AccessRow_ASSIGNMENT, ProxyId: id, ConfigId: key}); err != nil {
-		return err
-	}
+	var grants []*proxy.ProxyHost
 	seen := map[uint64]bool{}
 	for _, host := range c.Hosts {
 		if host.Hostid == 0 || host.Hostid > math.MaxInt64 || seen[host.Hostid] || host.Name == "" {
@@ -96,9 +114,40 @@ func project(b *access.Builder, id int64, key string, raw []byte) error {
 		}
 		seen[host.Hostid] = true
 		if host.AcceptsLogs {
-			if err := b.Add(&pb.AccessRow{Kind: pb.AccessRow_GRANT, ProxyId: id, ConfigId: key, Hostid: int64(host.Hostid), Name: host.Name}); err != nil {
-				return err
+			grants = append(grants, host)
+		}
+	}
+	row := &pb.AccessRow{Kind: pb.AccessRow_ASSIGNMENT, ProxyId: id, ConfigId: key}
+	if g.shared != nil && len(grants) > 0 {
+		slices.SortFunc(grants, func(a, b *proxy.ProxyHost) int {
+			if a.Hostid < b.Hostid {
+				return -1
 			}
+			if a.Hostid > b.Hostid {
+				return 1
+			}
+			return 0
+		})
+		digest := sha256.New()
+		for _, host := range grants {
+			digest.Write(binary.BigEndian.AppendUint64(nil, host.Hostid))
+			digest.Write(binary.BigEndian.AppendUint64(nil, uint64(len(host.Name))))
+			digest.Write([]byte(host.Name))
+		}
+		k := grantKey{id, [32]byte(digest.Sum(nil))}
+		if ref := g.shared[k]; ref != "" {
+			// Schema 2 ASSIGNMENT.Name refers to an earlier config of this proxy.
+			row.Name = ref
+			return b.Add(row)
+		}
+		g.shared[k] = key
+	}
+	if err := b.Add(row); err != nil {
+		return err
+	}
+	for _, host := range grants {
+		if err := b.Add(&pb.AccessRow{Kind: pb.AccessRow_GRANT, ProxyId: id, ConfigId: key, Hostid: int64(host.Hostid), Name: host.Name}); err != nil {
+			return err
 		}
 	}
 	return nil

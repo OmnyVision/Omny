@@ -9,8 +9,6 @@ import (
 	"omny.dev/proxy/internal/model"
 )
 
-// Run from OmnyProxy with go test -race -count=1 -run '^TestMetricReserveAfterLargeACKs$' -v ./internal/proxy
-// Uses the IS-31 routeProxy fixture. No network or external storage required.
 func TestMetricReserveAfterLargeACKs(t *testing.T) {
 	original, snapshot, _ := routeProxy(t, "logs.test:9090")
 	profile := original.cfg

@@ -4,15 +4,19 @@ import copy
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 from verify.harness.project import (
     DEPLOY,
     output,
+    require,
     run,
 )
 
@@ -91,18 +95,69 @@ def identities(directory, extra=()):
     return fingerprints
 
 
+NEW_HOST = "catalogue-arrival"
+AUTONOMY_HOSTS = ("stage1-main", "stage1-other", "stage1-delete", NEW_HOST)
+
+
+@dataclass(frozen=True)
+class LogServer:
+    ids: dict[str, str]
+    agent: str = "agent"
+    hosts: tuple[str, ...] = ("stage1-main", "stage1-other")
+    proxy: bool = True
+    second_proxy: bool = False
+    proxy_address: str = ""
+    agent_address: str = ""
+    epoch: int = 0
+    separate: bool = False
+
+    @classmethod
+    def from_certificates(cls, folder, **options):
+        def fingerprint(name):
+            pem = (folder / name / "tls.crt").read_text()
+            return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+        return cls({name: fingerprint(name) for name in ("omny-logs", "agent", "proxy")}, **options)
+
+    def write(self, folder):
+        tls = "  mode: cert\n  cert_file: /etc/omny/tls/tls.crt\n  key_file: /etc/omny/tls/tls.key\n  ca_file: /etc/omny/tls/ca.crt\n"
+        source = (DEPLOY / "config/omny-server.yaml").read_text() + "\ntls:\n" + tls
+        source += f'logs_control_fingerprint: "{self.ids["omny-logs"]}"\n'
+        bindings = []
+        if self.proxy:
+            suffix = f', logs_address: "{self.proxy_address}"' if self.proxy_address else ""
+            bindings.append(f'  "{self.ids["proxy"]}": {{id: 77, name: stage2-proxy{suffix}}}\n')
+        if self.second_proxy:
+            bindings.append(f'  "{self.ids["proxy-q"]}": {{id: 88, name: proxy-q}}\n')
+        if bindings:
+            source += "proxy_bindings:\n" + "".join(bindings)
+        require(
+            all(re.fullmatch("[a-z0-9-]+", name) for name in self.hosts), "invalid fixture host"
+        )
+        source += f'ingest_sources:\n  "{self.ids[self.agent]}": [{", ".join(self.hosts)}]\n'
+        for enabled, key in ((self.proxy, "proxy"), (self.second_proxy, "proxy-q")):
+            if enabled:
+                source += f'  "{self.ids[key]}": [stage1-main, stage1-other]\n'
+        if self.epoch:
+            source += f"logs_access_epoch: {self.epoch}\n"
+        if self.separate:
+            source += 'logs_control_listen: ":9091"\nlogs_tls:\n' + tls
+        if self.agent_address:
+            source += "agent_logs_addresses:\n"
+            for name in self.hosts:
+                if name not in ("stage1-main", "stage1-delete"):
+                    source += f'  {name}: "{self.agent_address}"\n'
+            source += "agent_tls:\n  accept:\n" + "".join(
+                f"  {line}\n" for line in tls.splitlines()
+            )
+        (folder / "server.yaml").write_text(source)
+
+
 def logs_model(directory, name, ids=None):
     if ids is None:
         ids = identities(directory)
-    source = (DEPLOY / "config/omny-server.yaml").read_text()
-    source += "\ntls:\n  mode: cert\n  cert_file: /etc/omny/tls/tls.crt\n  key_file: /etc/omny/tls/tls.key\n  ca_file: /etc/omny/tls/ca.crt\n"
-    source += f'logs_control_fingerprint: "{ids["omny-logs"]}"\n'
-    source += f'proxy_bindings:\n  "{ids["proxy"]}": {{id: 77, name: stage2-proxy}}\n'
-    source += "ingest_sources:\n"
-    for who in ("agent", "proxy"):
-        source += f'  "{ids[who]}": [stage1-main, stage1-other]\n'
+    LogServer(ids).write(directory)
     config = directory / "server.yaml"
-    config.write_text(source)
     os.environ.update(
         LOGS_SERVER_CONFIG=str(config),
         LOGS_SERVER_TLS_DIR=str(directory / "omny-server"),

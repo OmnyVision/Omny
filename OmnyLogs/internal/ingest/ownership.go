@@ -75,7 +75,7 @@ func decide(id string, p *proof, reserved claims) decision {
 func (s *Service) claim(ctx context.Context, ids []string) (claims, error) {
 	ctx, cancel := context.WithTimeout(ctx, claimTimeout)
 	defer cancel()
-	resp, err := s.Control.ClaimLogIDs(ctx, &pb.IDs{Ids: ids})
+	resp, err := s.control.ClaimLogIDs(ctx, &pb.IDs{Ids: ids})
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *Service) claim(ctx context.Context, ids []string) (claims, error) {
 
 func (s *Service) reservations(ctx context.Context, ids []string) (scope, claims, error) {
 	var key scope
-	rs, err := s.DB.Query(ctx, `SELECT s.origin,s.epoch,s.transfer_epoch,coalesce(c.sample_id,''),coalesce(c.conflict,false)
+	rs, err := s.db.Query(ctx, `SELECT s.origin,s.epoch,s.transfer_epoch,coalesce(c.sample_id,''),coalesce(c.conflict,false)
  FROM log_claim_scope s LEFT JOIN log_claims c ON (c.origin,c.epoch,c.transfer_epoch)=(s.origin,s.epoch,s.transfer_epoch)
  AND c.sample_id=ANY($1) AND c.conflict IS NOT NULL AND c.expires>now()`, ids)
 	if err != nil {
@@ -145,7 +145,7 @@ func (s *Service) enqueue(ctx context.Context, ids []string, key scope) error {
 	ctx, cancel := context.WithTimeout(ctx, queueTimeout)
 	defer cancel()
 	var refused int64
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(684551016)"); err != nil {
 			return err
 		}
@@ -287,7 +287,7 @@ func (s *Service) resolveLegacy(ctx context.Context, ids []string, key scope) (c
 	claimBy, enqueueBy := claimDeadlines(time.Now(), deadline)
 	remote, stop := context.WithDeadline(ctx, claimBy)
 	defer stop()
-	epoch, err := transferEpoch(remote, s.DB)
+	epoch, err := transferEpoch(remote, s.db)
 	if err != nil {
 		metrics.Add("claim_errors", 1)
 		return nil, nil

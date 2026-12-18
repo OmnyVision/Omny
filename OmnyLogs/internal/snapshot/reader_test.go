@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"omny.dev/logs/internal/store"
 	"omny.dev/proto/access"
 	pb "omny.dev/proto/logs/v1"
@@ -257,5 +259,36 @@ func TestAccessSnapshotTransferWaitsForWriter(t *testing.T) {
 	}
 	if err = <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+type fullHistory struct{ pb.AccessSnapshotsClient }
+
+func (fullHistory) Fetch(context.Context, *pb.AccessRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.AccessFrame], error) {
+	return nil, status.Error(codes.ResourceExhausted, "snapshot capacity exceeded")
+}
+
+func TestCapacityFailureDoesNotRenewLease(t *testing.T) {
+	r, _, _ := fixtureReaders(t)
+	ctx := t.Context()
+	start := time.Now().Truncate(time.Millisecond)
+	until := start.Add(access.TTL)
+	frames := image(t, 1, 1, "A", start)
+	if err := r.observe(ctx, frames[0], until, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.publish(ctx, frames, until); err != nil {
+		t.Fatal(err)
+	}
+	before := r.active.Load()
+	if err := r.Refresh(ctx, fullHistory{}); reason(err) != "capacity" {
+		t.Fatal(err)
+	}
+	if r.active.Load() != before || r.LookupLocal(ctx, 1).Category != Known {
+		t.Fatal("changed published generation")
+	}
+	r.now = func() time.Time { return until }
+	if d := r.LookupLocal(ctx, 1); d.Category != Unknown {
+		t.Fatal("expired generation served", d)
 	}
 }

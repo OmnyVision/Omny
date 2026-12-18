@@ -1,4 +1,3 @@
-// Package snapshot implements the local decision API. It does not own log I/O.
 package snapshot
 
 import (
@@ -52,6 +51,7 @@ type assignment struct {
 
 type index struct {
 	hosts         map[int64]*pb.AccessRow
+	deleted       map[string]*pb.AccessRow
 	names         map[string]*pb.AccessRow
 	ingest, agent map[rule]bool
 	bindings      map[string]int64
@@ -67,6 +67,7 @@ func makeIndex(frames []*pb.AccessFrame) (*index, error) {
 	if h.RestrictIngest {
 		x.ingest = map[rule]bool{}
 	}
+	aliases := map[assignment]bool{}
 	var latest int64
 	for _, p := range frames {
 		for _, r := range p.Rows {
@@ -78,7 +79,14 @@ func makeIndex(frames []*pb.AccessFrame) (*index, error) {
 				}
 				latest = max(latest, r.Revision)
 				x.hosts[r.Hostid] = r
-				if !r.Deleted {
+				if r.Deleted {
+					if x.deleted == nil {
+						x.deleted = make(map[string]*pb.AccessRow)
+					}
+					if r.Revision > x.deleted[r.Name].GetRevision() {
+						x.deleted[r.Name] = r
+					}
+				} else {
 					x.names[r.Name] = r
 				}
 			case pb.AccessRow_INGEST, pb.AccessRow_AGENT:
@@ -100,9 +108,18 @@ func makeIndex(frames []*pb.AccessFrame) (*index, error) {
 				if k.id <= 0 || k.config == "" || x.history[k] != nil {
 					return nil, access.ErrInvalid
 				}
-				x.history[k] = map[int64]string{}
+				if r.Name != "" {
+					ref := assignment{k.id, r.Name}
+					if h.Schema != access.CompactSchema || x.history[ref] == nil || aliases[ref] {
+						return nil, access.ErrInvalid
+					}
+					aliases[k] = true
+					x.history[k] = x.history[ref]
+				} else {
+					x.history[k] = map[int64]string{}
+				}
 			case pb.AccessRow_GRANT:
-				if x.history[k] == nil || r.Hostid <= 0 || r.Name == "" || x.history[k][r.Hostid] != "" {
+				if aliases[k] || x.history[k] == nil || r.Hostid <= 0 || r.Name == "" || x.history[k][r.Hostid] != "" {
 					return nil, access.ErrInvalid
 				}
 				x.history[k][r.Hostid] = r.Name
@@ -156,6 +173,13 @@ func (x *index) resolve(d Decision, s *pb.Source) Decision {
 		return d
 	}
 	h := x.names[s.Name]
+	if h == nil {
+		if tombstone := x.deleted[s.Name]; tombstone != nil {
+			return d.host(tombstone)
+		}
+		d.Category, d.Reason = Unknown, "host_unconfirmed"
+		return d
+	}
 	if h.GetReused() {
 		d.Category = Unknown
 		d.Reason = "incarnation_unconfirmed"

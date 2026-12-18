@@ -14,16 +14,16 @@ import (
 	"omny.dev/proxy/internal/model"
 )
 
-type reviewReceiver struct {
+type logSenderStub struct {
 	*routeSender
 	logs func(context.Context, string, string, []model.Entry) (*pb.SendDataResponse, error)
 }
 
-func (s reviewReceiver) SendLogs(ctx context.Context, address, batch string, entries []model.Entry) (*pb.SendDataResponse, error) {
+func (s logSenderStub) SendLogs(ctx context.Context, address, batch string, entries []model.Entry) (*pb.SendDataResponse, error) {
 	return s.logs(ctx, address, batch, entries)
 }
 
-func TestReview36RetryDoesNotStarveOtherAssignments(t *testing.T) {
+func TestLogRetryDoesNotStarveOtherAssignments(t *testing.T) {
 	for _, omitted := range []bool{false, true} {
 		t.Run(fmt.Sprint("omitted=", omitted), func(t *testing.T) {
 			p, cfg, remote := routeProxy(t, "logs.test:9090")
@@ -37,7 +37,7 @@ func TestReview36RetryDoesNotStarveOtherAssignments(t *testing.T) {
 				t.Fatal(err)
 			}
 			old, healthy := 0, 0
-			p.sender = reviewReceiver{remote, func(_ context.Context, address, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+			p.sender = logSenderStub{remote, func(_ context.Context, address, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
 				ack := routeAck(id, entries)
 				if entries[0].ConfigID == "old" && address == "logs.test:9090" {
 					old++
@@ -87,7 +87,7 @@ func TestReview36RetryDoesNotStarveOtherAssignments(t *testing.T) {
 	}
 }
 
-func TestReview36MetricReserveIsReusable(t *testing.T) {
+func TestMetricReserveIsReusable(t *testing.T) {
 	p, cfg, _ := routeProxy(t, "")
 	var remote *routeSender
 	profile := p.cfg
@@ -139,7 +139,7 @@ func TestReview36MetricReserveIsReusable(t *testing.T) {
 	}
 }
 
-func TestReview36RecoveredDiskWithMissingRoute(t *testing.T) {
+func TestMetricsResumeAfterSpoolRecoveryWithoutLogRoute(t *testing.T) {
 	p, cfg, remote := routeProxy(t, "")
 	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
 	b, err := p.spool.NextUnseen(nil)
@@ -168,7 +168,7 @@ func TestReview36RecoveredDiskWithMissingRoute(t *testing.T) {
 	}
 }
 
-func TestReview36MeasureMetricDelay(t *testing.T) {
+func TestFlushSendsMetricsBeforeLogBacklog(t *testing.T) {
 	p, cfg, remote := routeProxy(t, "logs.test:9090")
 	for i := range 10 {
 		appendRouteEntry(t, p, fmt.Sprint("config", i), fmt.Sprint("L", i), true)
@@ -181,7 +181,7 @@ func TestReview36MeasureMetricDelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	var delay time.Duration
-	p.sender = reviewReceiver{remote, func(_ context.Context, _ string, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+	p.sender = logSenderStub{remote, func(_ context.Context, _ string, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
 		if len(remote.metrics) == 0 {
 			delay += 1500 * time.Millisecond
 		}
@@ -206,7 +206,7 @@ func TestLogPhaseBudgetResumesUnsentAssignments(t *testing.T) {
 	}
 	appendRouteEntry(t, p, cfg.ConfigId, "M2", false)
 	var sent []string
-	p.sender = reviewReceiver{remote, func(ctx context.Context, _, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+	p.sender = logSenderStub{remote, func(ctx context.Context, _, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
 		if len(remote.metrics) != 1 {
 			t.Fatal("log phase started before metrics were confirmed")
 		}

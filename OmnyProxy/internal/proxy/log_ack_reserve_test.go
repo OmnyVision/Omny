@@ -27,7 +27,6 @@ func (s partialLogReceiver) SendLogs(_ context.Context, _ string, batch string, 
 	return ack, nil
 }
 
-// From OmnyProxy run go test -race -v -count=1 -run '^TestLogACKKeepsMetricReserve$' ./internal/proxy
 func TestLogACKKeepsMetricReserve(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

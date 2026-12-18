@@ -86,3 +86,31 @@ func BenchmarkSnapshot(b *testing.B) {
 		}
 	}
 }
+
+func TestSnapshotCapacityEdges(t *testing.T) {
+	var b Builder
+	for n := 1; n <= MaxRows+1; n++ {
+		err := b.Add(&pb.AccessRow{Hostid: int64(n)})
+		if n <= MaxRows && err != nil || n > MaxRows && err != ErrLimit {
+			t.Fatal(n, err)
+		}
+	}
+	// Fill exactly MaxBytes with 64 length-prefixed frames, then vary the final byte.
+	page := &pb.AccessFrame{Header: &pb.AccessHeader{Challenge: make([]byte, PageBytes-12)}}
+	if proto.Size(page)+4 != PageBytes {
+		t.Fatal(proto.Size(page))
+	}
+	frames := make([]*pb.AccessFrame, MaxBytes/PageBytes)
+	for i := range frames {
+		frames[i] = page
+	}
+	for _, delta := range []int{-1, 0, 1} {
+		last := proto.Clone(page).(*pb.AccessFrame)
+		last.Header.Challenge = make([]byte, PageBytes-12+delta)
+		frames[len(frames)-1] = last
+		data, err := Encode(frames)
+		if delta <= 0 && (err != nil || len(data) != MaxBytes+delta) || delta > 0 && err != ErrLimit {
+			t.Fatal(delta, len(data), err)
+		}
+	}
+}

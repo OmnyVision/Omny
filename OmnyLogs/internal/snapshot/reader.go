@@ -30,9 +30,12 @@ type Reader struct {
 	db     *pgxpool.Pool
 	now    func() time.Time
 	active atomic.Pointer[lease]
+	wake   chan struct{}
 }
 
-func New(db *pgxpool.Pool) *Reader { return &Reader{db: db, now: time.Now} }
+func New(db *pgxpool.Pool) *Reader {
+	return &Reader{db: db, now: time.Now, wake: make(chan struct{}, 1)}
+}
 
 // CatalogueVerified allows retention to use tombstones only after a complete
 // local catalogue has been matched against a verified snapshot.

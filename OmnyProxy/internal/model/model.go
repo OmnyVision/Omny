@@ -2,6 +2,7 @@ package model
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 
 	"omny.dev/pkg/protocol"
@@ -32,6 +33,24 @@ type Entry struct {
 	Value    Value              `json:"sample"`
 }
 
+type Metric struct {
+	Host     string
+	HostID   uint64
+	ConfigID string
+	Value    Value
+}
+
+func Metrics(entries []Entry) ([]Metric, error) {
+	rows := make([]Metric, len(entries))
+	for i, e := range entries {
+		if e.Log != nil {
+			return nil, errors.New("VM logs require the OmnyLogs route")
+		}
+		rows[i] = Metric{Host: e.Host, HostID: e.HostID, ConfigID: e.ConfigID, Value: e.Value}
+	}
+	return rows, nil
+}
+
 func UUID(b [16]byte) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
@@ -48,6 +67,10 @@ func (e Entry) Fragment(batch string) *pb.ProxyData {
 	if l := e.Log; l != nil {
 		return &pb.ProxyData{Host: e.Host, Hostid: e.HostID, ConfigId: e.ConfigID, BatchId: batch, Logs: []*pb.ProxyLog{{SampleId: l.SampleID, Clock: l.Clock, Ns: l.NS, Source: l.Source, Severity: l.Severity, Message: l.Message}}}
 	}
+	return Metric{Host: e.Host, HostID: e.HostID, ConfigID: e.ConfigID, Value: e.Value}.Fragment(batch)
+}
+
+func (e Metric) Fragment(batch string) *pb.ProxyData {
 	v := e.Value
 	value := &pb.ProxyValue{
 		Itemid: v.ItemID, SampleId: v.SampleID, Key: v.Key, Value: v.Value,

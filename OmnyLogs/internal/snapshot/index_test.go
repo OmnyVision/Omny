@@ -29,6 +29,9 @@ func TestResolveLocalParity(t *testing.T) {
 				if i == 0 && ingest != 1 && agent != 1 || i == 5 && ingest == 0 || (i == 1 || i == 2) && ingest == 0 && agent == 0 {
 					want = Known
 				}
+				if i == 2 && want == Known {
+					want = Unknown
+				}
 				if d.Category != want || want == Known && (d.Deleted != (i == 2) || !d.Deleted && d.HostID != 1) {
 					t.Fatalf("maps %d %d case %d: %+v", ingest, agent, i, d)
 				}
@@ -98,5 +101,47 @@ func TestAccessSnapshotTrustWindow(t *testing.T) {
 	h.ExpiresMs++
 	if valid(h, now, now.Add(time.Minute)) {
 		t.Fatal("long TTL")
+	}
+}
+
+func TestHistoricalGrantReference(t *testing.T) {
+	h := &pb.AccessHeader{Schema: access.CompactSchema, Revision: 1, Epoch: 1, Installation: "site", PolicyHash: make([]byte, 32), Challenge: make([]byte, 32)}
+	var b access.Builder
+	for _, row := range []*pb.AccessRow{
+		{Hostid: 1, Name: "vm", Revision: 1},
+		{Kind: pb.AccessRow_BINDING, ProxyId: 7, Fingerprint: "proxy"},
+		{Kind: pb.AccessRow_ASSIGNMENT, ProxyId: 7, ConfigId: "a"},
+		{Kind: pb.AccessRow_GRANT, ProxyId: 7, ConfigId: "a", Hostid: 1, Name: "vm"},
+		{Kind: pb.AccessRow_ASSIGNMENT, ProxyId: 7, ConfigId: "b", Name: "a"},
+	} {
+		if err := b.Add(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames, err := b.Build(1, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := access.Encode(frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err = access.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := makeIndex(frames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		d := x.resolve(Decision{}, &pb.Source{Proxied: true, Fingerprint: "proxy", Name: "vm", ConfigId: id, Hostid: 1})
+		if d.Category != Known || d.HostID != 1 {
+			t.Fatal(d)
+		}
+	}
+	frames[1].Rows[4].ProxyId = 8
+	if _, err := makeIndex(frames); err == nil {
+		t.Fatal("cross-proxy grant")
 	}
 }

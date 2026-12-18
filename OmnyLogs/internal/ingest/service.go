@@ -29,15 +29,16 @@ var metrics = expvar.NewMap("log_ingest")
 
 type Service struct {
 	pb.UnimplementedLogsServiceServer
-	DB          *pgxpool.Pool
-	Control     pb.LogsControlClient
-	Local       *snapshot.Reader
+	db          *pgxpool.Pool
+	control     pb.LogsControlClient
+	local       *snapshot.Reader
 	snapshots   pb.AccessSnapshotsClient
-	Adapter     string
-	Slots       chan struct{}
+	adapter     string
+	slots       chan struct{}
 	ownership   *proof
 	deferClaims bool
 	autonomous  bool
+	missing     absentHosts
 }
 type sample struct {
 	entry  protocol.LogEntry
@@ -128,21 +129,23 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 	var permit snapshot.Decision
 	identity, _ := ctx.Value(transportIdentity{}).(snapshot.Identity)
 	if s.autonomous {
-		permit = s.Local.ResolveLocal(ctx, source, identity)
+		permit = s.local.ResolveLocal(ctx, source, identity)
 		switch permit.Category {
 		case snapshot.Denied:
 			markPending(rows, "rejected", "source_mismatch")
 			return finish(batch, rows), nil
 		case snapshot.Unknown:
-			markPending(rows, "retry", permit.Reason)
-			return finish(batch, rows), nil
+			if permit.Reason != "host_unconfirmed" {
+				markPending(rows, "retry", permit.Reason)
+				return finish(batch, rows), nil
+			}
 		}
-		host = &pb.Host{Hostid: permit.HostID, Deleted: permit.Deleted}
+		host = &pb.Host{Hostid: permit.HostID, Deleted: permit.Deleted || permit.Category == snapshot.Unknown}
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, permit.Until.Add(-access.Skew))
 		defer stop()
 	} else {
-		host, err = s.Control.Resolve(ctx, source)
+		host, err = s.control.Resolve(ctx, source)
 	}
 	if err != nil {
 		state, reason := "retry", "assignment_unavailable"
@@ -161,15 +164,27 @@ func (s *Service) write(ctx context.Context, source *pb.Source, batch string, en
 			ids = append(ids, r.entry.SampleID)
 		}
 	}
-	known, err := readReceipts(ctx, s.DB, ids)
+	known, err := readReceipts(ctx, s.db, ids)
 	if err != nil {
 		metrics.Add("db_errors", 1)
 		markPending(rows, "retry", "storage_unavailable")
 		return finish(batch, rows), nil
 	}
+	if permit.Reason == "host_unconfirmed" {
+		for i := range rows {
+			row := &rows[i]
+			id := row.entry.SampleID
+			if _, exists := known[id]; exists || row.result.Status != "" {
+				continue
+			}
+			if !s.missing.confirmed([32]byte(row.hash), id, permit.Generation, time.Now()) {
+				row.result.Status, row.result.Reason = "retry", permit.Reason
+			}
+		}
+	}
 	plan := s.planWrites(ctx, source, host, rows, ids, known)
 	s.commitPlan(ctx, source, host, rows, plan, permit)
-	if s.autonomous && (ctx.Err() != nil || s.Local.ResolveLocal(ctx, source, identity) != permit) {
+	if s.autonomous && (ctx.Err() != nil || s.local.ResolveLocal(ctx, source, identity) != permit) {
 		for i := range rows {
 			rows[i].result.Status = "retry"
 			rows[i].result.Reason = "authorization_changed"
@@ -189,7 +204,7 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 	})
 	started := time.Now()
 	results := make(map[int]protocol.SampleResult)
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL synchronous_commit=on"); err != nil {
 			return err
 		}
@@ -198,7 +213,7 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 			if _, err := tx.Exec(ctx, "UPDATE log_hosts SET deleted=deleted WHERE false"); err != nil {
 				return err
 			}
-			if err := s.Local.CheckTx(ctx, tx, permit); err != nil {
+			if err := s.local.CheckTx(ctx, tx, permit); err != nil {
 				return err
 			}
 		} else if err := applyHost(ctx, tx, host); err != nil {
@@ -261,7 +276,7 @@ func (s *Service) commitPlan(ctx context.Context, source *pb.Source, host *pb.Ho
 			}
 		}
 		if s.autonomous {
-			return s.Local.CheckTx(ctx, tx, permit)
+			return s.local.CheckTx(ctx, tx, permit)
 		}
 		return nil
 	})
@@ -350,13 +365,13 @@ func (s *Service) Exists(ctx context.Context, id uint64) (bool, error) {
 		return false, nil
 	}
 	if s.autonomous {
-		d := s.Local.LookupLocal(ctx, int64(id))
+		d := s.local.LookupLocal(ctx, int64(id))
 		if d.Category != snapshot.Known {
 			return false, errors.New("untrusted catalogue")
 		}
 		return !d.Deleted && d.HostID == int64(id), nil
 	}
-	h, err := s.Control.Lookup(ctx, &pb.HostKey{Hostid: int64(id)})
+	h, err := s.control.Lookup(ctx, &pb.HostKey{Hostid: int64(id)})
 	if err != nil {
 		metrics.Add("control_errors", 1)
 		return false, err

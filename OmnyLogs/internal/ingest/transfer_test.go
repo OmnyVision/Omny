@@ -54,8 +54,8 @@ func TestSynchronousClaimAcrossTransfer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, c, src, server := ownershipFixture(t)
-			writer, exec, scalar := transferFixture(t, s.DB)
-			s.DB = writer
+			writer, exec, scalar := transferFixture(t, s.db)
+			s.db = writer
 			exec(observeGate)
 			if tc.cold {
 				exec("UPDATE logs_access SET observed_transfer=NULL")
@@ -126,8 +126,8 @@ func TestSynchronousClaimAcrossTransfer(t *testing.T) {
 
 func TestClaimQueueQuota(t *testing.T) {
 	s, c, _, _ := ownershipFixture(t)
-	writer, exec, scalar := transferFixture(t, s.DB)
-	s.DB = writer
+	writer, exec, scalar := transferFixture(t, s.db)
+	s.db = writer
 	ctx := t.Context()
 	exec(observeGate)
 	exec("DELETE FROM log_claims")
@@ -179,7 +179,7 @@ func TestClaimQueueQuota(t *testing.T) {
 	c.after = nil
 	c.calls = nil
 	s2, c2, _, _ := ownershipFixture(t)
-	s2.DB = writer
+	s2.db = writer
 	var wg sync.WaitGroup
 	for _, replica := range []*Service{s, s2} {
 		wg.Go(func() {

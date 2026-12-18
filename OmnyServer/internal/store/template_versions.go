@@ -9,8 +9,6 @@ import (
 	"omny.dev/server/internal/model"
 )
 
-// --- Template versions ---
-
 func scanTemplateVersion(row pgx.Row) (model.TemplateVersion, error) {
 	var v model.TemplateVersion
 	var cfg []byte
@@ -98,8 +96,6 @@ func (p *Postgres) ArchiveTemplateVersions(ctx context.Context, templateID uint6
 	return err
 }
 
-// --- Template macros ---
-
 func (p *Postgres) ListTemplateMacros(ctx context.Context, templateID uint64) ([]model.TemplateMacro, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT templatemacroid, templateid, macro, value
@@ -139,8 +135,6 @@ func (p *Postgres) DeleteTemplateMacro(ctx context.Context, templateID uint64, m
 	}
 	return nil
 }
-
-// --- Template links (inheritance) ---
 
 func (p *Postgres) ListTemplateLinks(ctx context.Context, templateID uint64) ([]model.TemplateLink, error) {
 	rows, err := p.pool.Query(ctx, `

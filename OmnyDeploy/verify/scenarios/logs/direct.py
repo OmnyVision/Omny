@@ -9,7 +9,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from verify.harness.clients import free_port, process
-from verify.harness.fixtures import logs_model, logs_port
+from verify.harness.fixtures import LogServer, logs_model, logs_port
 from verify.harness.project import (
     ROOT,
     Project,
@@ -231,15 +231,11 @@ def direct_model(folder, name, receivers):
         services["logs-migrate"]["image"] = logs["image"]
     server["healthcheck"]["start_period"] = "60s"
     server["ports"].append("127.0.0.1::10051")
-    path = folder / "server.yaml"
-    source = path.read_text().replace(
-        "name: stage2-proxy}", f'name: stage2-proxy, logs_address: "127.0.0.1:{proxy_port}"}}'
-    )
-    path.write_text(
-        source + f'\nagent_logs_addresses:\n  stage1-other: "{agent_address}"\n'
-        "agent_tls:\n  accept:\n    mode: cert\n    cert_file: /etc/omny/tls/tls.crt\n"
-        "    key_file: /etc/omny/tls/tls.key\n    ca_file: /etc/omny/tls/ca.crt\n"
-    )
+    LogServer.from_certificates(
+        folder,
+        agent_address=agent_address,
+        proxy_address=f"127.0.0.1:{proxy_port}",
+    ).write(folder)
     return config, agent_address
 
 

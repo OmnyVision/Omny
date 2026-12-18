@@ -173,7 +173,7 @@ class Project:
     @contextmanager
     def block_writes(self, table: str, *, logs: bool):
         """Keep a dedicated psql session alive until the scenario releases the lock."""
-        if table not in ("vm_logs", "sample_owners"):
+        if table not in ("vm_logs", "sample_owners", "logs_access_authority"):
             raise ValueError(f"Unknown fixture table {table}")
         db = LOGS_DB if logs else SERVER_DB
         cmd = [*self.command, *db.psql(quiet=True)]
@@ -221,4 +221,5 @@ def export_revision(destination: Path, revision: str, *modules: str) -> None:
         require(archive.wait() == 0, f"git archive failed for {revision}")
 
 
-RELEASE_020 = "a70bdc3b23f41d1c420e0ea95c989eb831315e53"
+LOG_STAND = json.loads((DEPLOY / "verify/logs-stand.json").read_text())
+RELEASE_020 = LOG_STAND["release"]["revision"]

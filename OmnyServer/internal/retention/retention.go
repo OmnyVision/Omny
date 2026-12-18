@@ -1,4 +1,3 @@
-// Package retention разрешает эффективную политику хранения для элемента данных.
 package retention
 
 import "omny.dev/server/internal/model"

@@ -1,5 +1,3 @@
-// Disposable TCP relay. Stopping this container cuts existing control
-// streams and new dials without changing the Server's network interfaces.
 package main
 
 import (

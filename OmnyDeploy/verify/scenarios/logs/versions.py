@@ -1,11 +1,13 @@
 """Replay v0.2.0 queues on upgrade, and current UUIDs on released receivers."""
 
 import os
+import secrets
 import shutil
 import subprocess
 from pathlib import Path
 
 from verify.harness.project import (
+    LOG_STAND,
     RELEASE_020,
     ROOT,
     export_revision,
@@ -14,6 +16,13 @@ from verify.harness.project import (
     workspace,
 )
 from verify.scenarios.logs.direct import verify_delivery
+
+
+def historical_image(component, tag):
+    return f"omny-{component.lower()}:{tag}-{RUN_ID}"
+
+
+RUN_ID = secrets.token_hex(5)
 
 
 def migrate_logs(project):
@@ -51,8 +60,10 @@ def verify_incompatible_readers(project, config):
     services = config["services"]
     for version, image in [
         (3, services["omny-logs"]["image"]),
-        (5, "omny-logs:is34-base"),
-        (6, "omny-logs:is35-schema6"),
+        *(
+            (item["schema"], historical_image("Logs", item["image_tag"]))
+            for item in LOG_STAND["legacy_readers"]
+        ),
     ]:
         services["omny-logs"]["image"] = image
         project.configure(config)
@@ -104,7 +115,7 @@ def upgrade_pair(project, folder, config):
 
 def prepare_release(release: Path) -> None:
     revision = subprocess.check_output(
-        ["git", "rev-parse", "v0.2.0^{commit}"], cwd=ROOT, text=True
+        ["git", "rev-parse", LOG_STAND["release"]["tag"] + "^{commit}"], cwd=ROOT, text=True
     ).strip()
     require(revision == RELEASE_020, "unexpected release")
     export_revision(
@@ -132,7 +143,7 @@ def prepare_release(release: Path) -> None:
 
 
 def build_image(sources: Path, component: str, tag: str) -> str:
-    image = f"omny-{component.lower()}:{tag}"
+    image = historical_image(component, tag)
     run(
         "docker",
         "build",
@@ -148,14 +159,15 @@ def build_image(sources: Path, component: str, tag: str) -> str:
 
 
 def build_receivers(release: Path) -> list[str]:
-    for revision, tag in [
-        ("a3f1009a1334df4a3fa6c74ff79ed0a74f05fc0b", "is34-base"),
-        ("aac67c6dc55e64d79000824f79e3d61b2a9b8a0d", "is35-schema6"),
-    ]:
+    for item in LOG_STAND["legacy_readers"]:
+        revision, tag = item["revision"], item["image_tag"]
         sources = release / tag
         export_revision(sources, revision, "OmnyLogs", "OmnyPkg", "OmnyProto")
         build_image(sources, "Logs", tag)
-    return [build_image(release, component, "is34-v020") for component in ("Server", "Logs")]
+    return [
+        build_image(release, component, LOG_STAND["release"]["image_tag"])
+        for component in ("Server", "Logs")
+    ]
 
 
 def main():

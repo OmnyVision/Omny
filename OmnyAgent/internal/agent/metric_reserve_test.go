@@ -24,16 +24,14 @@ import (
 	"omny.dev/pkg/protocol"
 )
 
-func reviewConfigCase1() config.Config {
-	c := config.Default()
-	c.ServerActive = "server.test:10051"
-	c.Hostname = "vm"
+func logTestConfig() config.Config {
+	c := routeConfig()
 	c.Logs.Enabled = true
 	c.Logs.Sources = []shared.LogSource{{Name: "app", Path: "app.log"}}
 	return c
 }
 
-func TestReviewLogsLeaveRoomForMetrics(t *testing.T) {
+func TestLogQuotaReservesSpaceForMetrics(t *testing.T) {
 	ctx := t.Context()
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -45,7 +43,7 @@ func TestReviewLogsLeaveRoomForMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	cfg := reviewConfigCase1()
+	cfg := logTestConfig()
 	s := testScheduler(t, plugin.NewRegistry(plugin.NewAgentPlugin()), cfg, zerolog.Nop(), q)
 	resp := protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true, Data: []protocol.ActiveCheckItem{{Key: "agent.ping", Delay: "60"}}}
 	if err = s.applyChecks(ctx, resp, false); err != nil {
@@ -101,7 +99,6 @@ func TestReviewLogsLeaveRoomForMetrics(t *testing.T) {
 	}
 }
 
-// Exercise the capability gate in Run with a full log allocation and a live metric recipient.
 func TestQuotaSchedulerRunDeliversMetricsWhenLogsOffline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -119,7 +116,7 @@ func TestQuotaSchedulerRunDeliversMetricsWhenLogsOffline(t *testing.T) {
 	if err := q.Append(ctx, "log data", "log", payload, nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	s := testScheduler(t, plugin.NewRegistry(plugin.NewAgentPlugin()), reviewConfigCase1(), zerolog.Nop(), q)
+	s := testScheduler(t, plugin.NewRegistry(plugin.NewAgentPlugin()), logTestConfig(), zerolog.Nop(), q)
 	schedule := protocol.ActiveChecksResponse{Response: "success", SupportsSampleResults: true, SupportsLogResults: false,
 		Data: []protocol.ActiveCheckItem{{Key: "agent.ping", Delay: "60"}}}
 	// Start all workers with the cached capabilities; refresh returns the same schedule.

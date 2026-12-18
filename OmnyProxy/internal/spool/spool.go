@@ -499,12 +499,18 @@ func (s *Spool) nextAfter(after uint64, seen map[uint64]bool) (*Batch, error) {
 			continue
 		}
 		b := &Batch{Segment: id}
-		seen := make(map[string]bool)
+		// Legacy segments may contain both receivers' records with the same ID.
+		type deliveryKey struct {
+			id   string
+			logs bool
+		}
+		seen := make(map[deliveryKey]bool)
 		for _, r := range rs {
-			if seen[r.Entry.Value.SampleID] {
+			key := deliveryKey{r.Entry.Value.SampleID, r.Entry.Log != nil}
+			if seen[key] {
 				continue
 			}
-			seen[r.Entry.Value.SampleID] = true
+			seen[key] = true
 			b.add(r)
 		}
 		b.seal()

@@ -23,12 +23,12 @@ import (
 
 type delayedServer struct {
 	*sender.Sender
-	sent    chan []model.Entry
+	sent    chan []model.Metric
 	release chan struct{}
 	calls   int
 }
 
-func (s *delayedServer) SendEntries(ctx context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+func (s *delayedServer) SendMetrics(ctx context.Context, id string, entries []model.Metric) (*pb.SendDataResponse, error) {
 	s.calls++
 	if s.calls > 1 {
 		return nil, errors.New("link down")
@@ -72,7 +72,7 @@ func TestAcceptDuringFlush(t *testing.T) {
 			t.Fatal(ack, err)
 		}
 	}
-	remote := &delayedServer{Sender: p.sender.(*sender.Sender), sent: make(chan []model.Entry, 1), release: make(chan struct{})}
+	remote := &delayedServer{Sender: p.sender.(*sender.Sender), sent: make(chan []model.Metric, 1), release: make(chan struct{})}
 	p.sender = remote
 	accept("A")
 	accept("B")
@@ -112,14 +112,12 @@ type routeSender struct {
 	logError                 func(context.Context) error
 }
 
-func (s *routeSender) SendEntries(_ context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
-	s.metrics = append(s.metrics, entries...)
-	for _, e := range entries {
-		if e.Log != nil {
-			return nil, errors.New("metrics receiver rejects logs")
-		}
+func (s *routeSender) SendMetrics(_ context.Context, id string, entries []model.Metric) (*pb.SendDataResponse, error) {
+	start := len(s.metrics)
+	for _, m := range entries {
+		s.metrics = append(s.metrics, model.Entry{Host: m.Host, HostID: m.HostID, ConfigID: m.ConfigID, Value: m.Value})
 	}
-	return routeAck(id, entries), nil
+	return routeAck(id, s.metrics[start:]), nil
 }
 
 func (s *routeSender) SendLogs(ctx context.Context, address, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
@@ -178,7 +176,12 @@ func TestFlushMixedWithoutLogsAddress(t *testing.T) {
 	appendRouteEntry(t, p, cfg.ConfigId, "L1", true)
 	appendRouteEntry(t, p, cfg.ConfigId, "M1", false)
 	appendRouteEntry(t, p, "historical", "L2", true)
-	// Recreate the legacy layout by joining the raw frames before recovery.
+	p = reopenMixed(t, p, remote)
+	checkMixedDrain(t, p, remote)
+}
+
+func reopenMixed(t *testing.T, p *Proxy, remote *routeSender) *Proxy {
+	t.Helper()
 	p.Close()
 	files, err := filepath.Glob(p.cfg.Spool.Path + ".segments/*.open")
 	if err != nil || len(files) != 2 {
@@ -202,9 +205,14 @@ func TestFlushMixedWithoutLogsAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p.Close()
+	t.Cleanup(func() { p.Close() })
 	remote.serverClient = p.sender
 	p.sender = remote
+	return p
+}
+
+func checkMixedDrain(t *testing.T, p *Proxy, remote *routeSender) {
+	t.Helper()
 	if st := p.spool.Stats(); st.Files != 1 || st.Queue != 3 {
 		t.Fatal(st)
 	}
@@ -399,5 +407,55 @@ func TestFlushCancelledDuringLogDelivery(t *testing.T) {
 	}
 	if st := p.spool.Stats(); st.Queue != 1 || len(remote.logs) != 1 {
 		t.Fatal(st, remote.logs)
+	}
+}
+
+type lostMetricACK struct{ *routeSender }
+
+func (s lostMetricACK) SendMetrics(ctx context.Context, id string, entries []model.Metric) (*pb.SendDataResponse, error) {
+	if _, err := s.routeSender.SendMetrics(ctx, id, entries); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("lost metric ACK")
+}
+
+func TestMixedSegmentSameID(t *testing.T) {
+	for _, logsFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(logsFirst), func(t *testing.T) {
+			p, cfg, remote := routeProxy(t, "")
+			appendRouteEntry(t, p, cfg.ConfigId, "same", logsFirst)
+			appendRouteEntry(t, p, cfg.ConfigId, "same", !logsFirst)
+			p = reopenMixed(t, p, remote)
+			p.sender = lostMetricACK{remote}
+			if p.flush(t.Context()) == nil || len(remote.metrics) != 1 || p.spool.Stats().Queue != 2 {
+				t.Fatal("missing metric dispatch or early removal")
+			}
+			p.sender = remote
+			if err := p.flush(t.Context()); err != nil || len(remote.metrics) != 2 || len(remote.logs) != 0 || p.spool.Stats().Queue != 1 {
+				t.Fatal(err, p.spool.Stats())
+			}
+			cfg.LogsAddress = "bad address"
+			if p.schedule.Apply(cfg, time.Now()) == nil || p.schedule.LogsAddress() != "" {
+				t.Fatal("accepted invalid route")
+			}
+			cfg.LogsAddress = "[::1]:9090"
+			if err := p.schedule.Apply(cfg, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			conflicts := 0
+			p.sender = logSenderStub{remote, func(_ context.Context, addr, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
+				if addr != cfg.LogsAddress || len(entries) != 1 || entries[0].Log == nil || entries[0].Value.SampleID != "same" {
+					t.Fatal(entries)
+				}
+				conflicts++
+				ack := routeAck(id, entries)
+				ack.Results[0].Status = pb.SampleResult_rejected
+				ack.Results[0].Reason = "sample_id_conflict"
+				return ack, nil
+			}}
+			if err := p.flush(t.Context()); err != nil || conflicts != 1 || p.spool.Stats().Queue != 0 {
+				t.Fatal(err, p.spool.Stats())
+			}
+		})
 	}
 }

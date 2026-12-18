@@ -1,4 +1,3 @@
-// Run separately from the receiver with temporary operator credentials.
 package main
 
 import (
@@ -12,6 +11,7 @@ import (
 )
 
 func main() {
+	// Only the activation process needs temporary operator credentials.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	open := func(key string) *pgxpool.Pool {

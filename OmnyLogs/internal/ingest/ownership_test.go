@@ -82,7 +82,7 @@ func ownershipFixture(t *testing.T) (*Service, *claimControl, *pb.Source, *pgxpo
 		t.Fatal(e)
 	}
 	src := &pb.Source{Name: "stage1-main", Fingerprint: fmt.Sprintf("%x", sha256.Sum256(agent.Certificates[0].Certificate[0]))}
-	return &Service{DB: db("STAGE2_LOGS_DSN"), Control: c}, c, src, db("STAGE2_SERVER_DSN")
+	return &Service{db: db("STAGE2_LOGS_DSN"), control: c}, c, src, db("STAGE2_SERVER_DSN")
 }
 func logRow(id string) protocol.LogEntry {
 	return protocol.LogEntry{SampleID: id, Source: "test", Clock: time.Now().Unix(), NS: 9, Severity: "INFO", Message: "fixed"}
@@ -114,7 +114,7 @@ func TestClaimOnlyOutage(t *testing.T) {
 	for i, id := range []string{"L0", "L1"} {
 		for _, table := range []string{"log_receipts", "vm_logs"} {
 			var n int
-			if err := s.DB.QueryRow(t.Context(), "SELECT count(*) FROM "+table+" WHERE sample_id=$1", id).Scan(&n); err != nil || n != 1-i {
+			if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM "+table+" WHERE sample_id=$1", id).Scan(&n); err != nil || n != 1-i {
 				t.Fatal(table, n, err)
 			}
 		}
@@ -127,7 +127,7 @@ func TestClaimOnlyOutage(t *testing.T) {
 		t.Fatal(retry, err)
 	}
 	var queued bool
-	if err := s.DB.QueryRow(t.Context(), "SELECT EXISTS(SELECT FROM log_claims WHERE sample_id=$1)", "short-hang").Scan(&queued); err != nil || !queued {
+	if err := s.db.QueryRow(t.Context(), "SELECT EXISTS(SELECT FROM log_claims WHERE sample_id=$1)", "short-hang").Scan(&queued); err != nil || !queued {
 		t.Fatal("short deadline lost job", err)
 	}
 	c.hang = false
@@ -152,7 +152,7 @@ func TestMixedOwnershipBatch(t *testing.T) {
 	if writeRows(t, s, src, a).processed != 1 {
 		t.Fatal("initial")
 	}
-	p, err := auditPair(t.Context(), server, s.DB)
+	p, err := auditPair(t.Context(), server, s.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestMixedOwnershipBatch(t *testing.T) {
 	}
 	// An installation with existing extended receipts cannot be treated
 	// as a clean, pre-issuance installation on a later audit.
-	if _, err := auditPair(t.Context(), server, s.DB); !errors.Is(err, errHistoricalID) {
+	if _, err := auditPair(t.Context(), server, s.db); !errors.Is(err, errHistoricalID) {
 		t.Fatal("expected historical collision", err)
 	}
 	s.ownership = nil
@@ -201,7 +201,7 @@ func TestMixedOwnershipBatch(t *testing.T) {
 	}
 	for _, table := range []string{"log_receipts", "vm_logs"} {
 		var count int
-		if err := s.DB.QueryRow(t.Context(), "SELECT count(*) FROM "+table+" WHERE sample_id=$1", n.SampleID).Scan(&count); err != nil || count != 1 {
+		if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM "+table+" WHERE sample_id=$1", n.SampleID).Scan(&count); err != nil || count != 1 {
 			t.Fatal(table, count, err)
 		}
 	}
@@ -220,19 +220,19 @@ func TestLegacyResolutionRecovery(t *testing.T) {
 	}
 	s2, c2, _, _ := ownershipFixture(t)
 	// Exercise the actual restricted role for background acquisition and commit.
-	cfg := s2.DB.Config()
+	cfg := s2.db.Config()
 	cfg.ConnConfig.RuntimeParams["role"] = "logs_writer"
 	writer, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	s2.DB = writer
+	s2.db = writer
 	c2.lose = true
 	if err := s2.resolveClaims(ctx); status.Code(err) != codes.Unavailable {
 		t.Fatal("expected lost response", err)
 	}
-	if _, err := s.DB.Exec(ctx, "UPDATE log_claims SET due=now()"); err != nil {
+	if _, err := s.db.Exec(ctx, "UPDATE log_claims SET due=now()"); err != nil {
 		t.Fatal(err)
 	}
 	c.fail = false
@@ -259,7 +259,7 @@ func TestLegacyResolutionRecovery(t *testing.T) {
 			t.Fatal(id, n)
 		}
 	}
-	s.DB = writer
+	s.db = writer
 	c.calls = nil
 	c.fail = true
 	src.Name = "denied"
@@ -289,7 +289,7 @@ func TestClaimValidation(t *testing.T) {
 		{nil, false, false}, {&pb.IDs{}, true, false}, {&pb.IDs{Ids: []string{"x"}}, true, true},
 		{&pb.IDs{Ids: []string{"x", "x"}}, false, false}, {&pb.IDs{Ids: []string{"y"}}, false, false},
 	} {
-		s := Service{Control: claimReply{response: tc.response}}
+		s := Service{control: claimReply{response: tc.response}}
 		got, err := s.claim(t.Context(), []string{"x"})
 		if (err == nil) != tc.valid || (got["x"] == metricOwner) != tc.conflict {
 			t.Fatal(got, err)
@@ -305,7 +305,7 @@ func TestStaleResolution(t *testing.T) {
 		t.Fatal("synchronous claim")
 	}
 	c.after = func() {
-		if _, err := s.DB.Exec(ctx, "UPDATE logs_transfer_gate SET paused=true; UPDATE logs_transfer_gate SET paused=false"); err != nil {
+		if _, err := s.db.Exec(ctx, "UPDATE logs_transfer_gate SET paused=true; UPDATE logs_transfer_gate SET paused=false"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -313,14 +313,14 @@ func TestStaleResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	var unresolved bool
-	if err := s.DB.QueryRow(ctx, "SELECT conflict IS NULL FROM log_claims WHERE sample_id=$1", a.SampleID).Scan(&unresolved); err != nil || !unresolved {
+	if err := s.db.QueryRow(ctx, "SELECT conflict IS NULL FROM log_claims WHERE sample_id=$1", a.SampleID).Scan(&unresolved); err != nil || !unresolved {
 		t.Fatal(unresolved, err)
 	}
 	if writeRows(t, s, src, a).Results[0].Status != "retry" {
 		t.Fatal("stale lease trusted")
 	}
 	c.after = nil
-	if _, err := s.DB.Exec(ctx, observeGate); err != nil {
+	if _, err := s.db.Exec(ctx, observeGate); err != nil {
 		t.Fatal(err)
 	}
 	if writeRows(t, s, src, a).Results[0].Status != "retry" {
@@ -369,7 +369,7 @@ func concurrentOwnership(t *testing.T, s *Service, src *pb.Source, row protocol.
 	if len(data.Values) != 2 {
 		t.Fatal("metric assignment")
 	}
-	tx, err := s.DB.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,11 +58,14 @@ func (s *Sender) GetConfig(ctx context.Context, req *proxyv1.ProxyConfigRequest)
 
 // SendEntries потоково отправляет записи на сервер и возвращает подтверждение.
 func (s *Sender) SendEntries(ctx context.Context, batch string, entries []model.Entry) (*proxyv1.SendDataResponse, error) {
-	for _, entry := range entries {
-		if entry.Log != nil {
-			return nil, errors.New("SendEntries: VM logs require the OmnyLogs route")
-		}
+	metrics, err := model.Metrics(entries)
+	if err != nil {
+		return nil, err
 	}
+	return s.SendMetrics(ctx, batch, metrics)
+}
+
+func (s *Sender) SendMetrics(ctx context.Context, batch string, entries []model.Metric) (*proxyv1.SendDataResponse, error) {
 	if err := s.connect(); err != nil {
 		return nil, err
 	}

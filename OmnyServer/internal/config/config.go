@@ -3,11 +3,11 @@ package config
 import (
 	"encoding/hex"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 
 	shared "omny.dev/pkg/config"
+	"omny.dev/pkg/protocol"
 )
 
 // Config — псевдоним общей конфигурации сервера.
@@ -84,8 +84,7 @@ func (c Config) Validate() error {
 		trusted = c.IngestSources
 	}
 	for host, address := range c.AgentLogsAddresses {
-		h, port, err := net.SplitHostPort(address)
-		if host == "" || h == "" || port == "" || err != nil {
+		if host == "" || !protocol.ValidLogAddress(address) {
 			return fmt.Errorf("invalid agent log address for %q", host)
 		}
 		matched := false
@@ -103,6 +102,9 @@ func (c Config) Validate() error {
 	ids := make(map[uint64]string)
 	names := make(map[string]uint64)
 	for fingerprint, b := range c.ProxyBindings {
+		if b.LogsAddress != "" && !protocol.ValidLogAddress(b.LogsAddress) {
+			return fmt.Errorf("invalid proxy log address for %q", b.Name)
+		}
 		raw, err := hex.DecodeString(fingerprint)
 		if err != nil || len(raw) != 32 || strings.ToLower(fingerprint) != fingerprint || b.Name == "" || b.ID == 0 || b.ID > 1<<63-1 {
 			return fmt.Errorf("invalid proxy binding %q", b.Name)

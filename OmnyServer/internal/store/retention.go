@@ -9,8 +9,6 @@ import (
 	"omny.dev/server/internal/model"
 )
 
-// --- Retention policies ---
-
 const retentionPolicyColumns = `policyid, name, history_days, trends_days, compression_days, downsample_enabled, created_at, updated_at`
 
 func scanRetentionPolicy(row pgx.Row) (model.RetentionPolicy, error) {
@@ -78,8 +76,6 @@ func (p *Postgres) DeleteRetentionPolicy(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Retention bindings ---
 
 func (p *Postgres) ListRetentionBindings(ctx context.Context) ([]model.RetentionBinding, error) {
 	rows, err := p.pool.Query(ctx, `SELECT bindingid, policyid, scope_type, scope_id, created_at FROM retention_bindings ORDER BY bindingid`)

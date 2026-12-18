@@ -17,11 +17,14 @@ import (
 )
 
 const (
-	PageBytes = 256 << 10
-	MaxBytes  = 16 << 20
-	MaxRows   = 100000
-	TTL       = 60 * time.Second
-	Skew      = 2 * time.Second
+	CompactSchema   = 2
+	CompactMetadata = "omny-grant-references"
+	MaxSourceBytes  = 64 << 20
+	PageBytes       = 256 << 10
+	MaxBytes        = 16 << 20
+	MaxRows         = 100000
+	TTL             = 60 * time.Second
+	Skew            = 2 * time.Second
 )
 
 var ErrInvalid = errors.New("invalid snapshot")
@@ -56,6 +59,8 @@ type Builder struct {
 	rows []*pb.AccessRow
 	size int
 }
+
+func (b *Builder) Usage() (rows, bytes int) { return len(b.rows), b.size }
 
 func (b *Builder) Add(r *pb.AccessRow) error {
 	if r == nil || r.Kind < 0 || r.Kind > pb.AccessRow_GRANT || len(r.ProtoReflect().GetUnknown()) != 0 {
@@ -145,7 +150,7 @@ func Receive(recv func() (*pb.AccessFrame, error), challenge []byte, observe fun
 		}
 		if len(frames) == 0 {
 			h := f.Header
-			if h == nil || h.Schema != 1 || h.Epoch <= 0 || h.Revision < 0 || h.Installation == "" || len(h.PolicyHash) != 32 || len(h.ContentHash) != 32 || len(challenge) != 32 || !bytes.Equal(challenge, h.Challenge) || len(h.ProtoReflect().GetUnknown()) != 0 || f.Seal != nil || len(f.Rows) != 0 {
+			if h == nil || (h.Schema != 1 && h.Schema != CompactSchema) || h.Epoch <= 0 || h.Revision < 0 || h.Installation == "" || len(h.PolicyHash) != 32 || len(h.ContentHash) != 32 || len(challenge) != 32 || !bytes.Equal(challenge, h.Challenge) || len(h.ProtoReflect().GetUnknown()) != 0 || f.Seal != nil || len(f.Rows) != 0 {
 				return nil, ErrInvalid
 			}
 			if err = observe(f); err != nil {

@@ -4,10 +4,12 @@ import copy
 import os
 import secrets
 import subprocess
+from dataclasses import replace
 
-from verify.harness.fixtures import identities, logs_model
+from verify.harness.fixtures import LogServer, identities, logs_model
 from verify.harness.gotest import LogsTests
 from verify.harness.project import (
+    LOG_STAND,
     ROOT,
     Project,
     request,
@@ -129,6 +131,7 @@ def upgrade(project):
         "TestAccessSnapshotTransferFence",
         "TestAccessSnapshotTransferWaitsForWriter",
         "TestRestoreRejectsPartialState",
+        "TestCapacityFailureDoesNotRenewLease",
     ):
         require(tests.stdout.count(f"--- PASS: {case} ") == 10, case)
 
@@ -174,13 +177,9 @@ def verify_offline(project, folder, host):
     )
 
 
-def verify_policy_changes(project, folder, host, ids, source, cursor):
-    path = folder / "server.yaml"
+def verify_policy_changes(project, folder, host, source, cursor):
     first = int(project.logs_sql("SELECT generation FROM logs_access"))
-    replacement = ids["agent-b"]
-    lines = source.splitlines()
-    lines[lines.index("ingest_sources:") + 1] = f'  "{replacement}": [stage1-main]'
-    path.write_text("\n".join(lines) + "\nlogs_access_epoch: 2\n")
+    replace(source, agent="agent-b", hosts=("stage1-main",), epoch=2).write(folder)
     project.up("omny-server")
     check(project, folder, "agent-b")
     require(project.sql("SELECT revision FROM logs_catalog_version") == cursor, "host changed")
@@ -204,14 +203,12 @@ def verify_policy_changes(project, folder, host, ids, source, cursor):
     require(
         project.sql("SELECT revision FROM logs_catalog_version") == cursor, "proxyid altered cursor"
     )
-    path.write_text(source)
+    source.write(folder)
     project.compose("restart", "omny-server")
     project.up("omny-server")
     check(project, folder, "stale")
-    tls = source.split("\ntls:\n", 1)[1].split("logs_control_fingerprint:")[0]
-    path.write_text(
-        source + '\nlogs_access_epoch: 3\nlogs_control_listen: ":9091"\nlogs_tls:\n' + tls
-    )
+    separate = replace(source, epoch=3, separate=True)
+    separate.write(folder)
     project.compose("restart", "omny-server")
     project.up("omny-server")
     check(project, folder, "separate")
@@ -219,10 +216,7 @@ def verify_policy_changes(project, folder, host, ids, source, cursor):
         f"DELETE FROM hosts WHERE hostid={host}; INSERT INTO hosts(name) VALUES('stage1-main')"
     )
     check(project, folder, "reused")
-    revoked = path.read_text().replace("logs_access_epoch: 3", "logs_access_epoch: 4")
-    path.write_text(
-        "\n".join(line for line in revoked.splitlines() if ids["proxy"] not in line) + "\n"
-    )
+    replace(separate, epoch=4, proxy=False).write(folder)
     project.compose("restart", "omny-server")
     project.up("omny-server")
     check(project, folder, "revoked")
@@ -240,16 +234,13 @@ def main():
         services["omny-server"]["ports"].append("127.0.0.1::9091")
         services["legacy-logs"] = copy.deepcopy(services["logs-secondary"])
         services["logs-secondary"]["ports"] = ["127.0.0.1::8080"]
-        services["legacy-logs"].update(image="omny-logs:stage4", restart="no", depends_on={})
-        path = folder / "server.yaml"
-        source = path.read_text().replace(
-            "proxy_bindings:\n",
-            "proxy_bindings:\n" + f'  "{ids["proxy-q"]}": {{id: 88, name: proxy-q}}\n',
+        services["legacy-logs"].update(
+            image=LOG_STAND["stage4"]["logs"], restart="no", depends_on={}
         )
-        source += f'  "{ids["proxy-q"]}": [stage1-main, stage1-other]\n'
-        path.write_text(source)
+        source = LogServer(ids, second_proxy=True)
+        source.write(folder)
         current = services["omny-server"]["image"]
-        services["omny-server"]["image"] = "omny-server:logs-stage4"
+        services["omny-server"]["image"] = LOG_STAND["stage4"]["server"]
         with Project(name, folder, config) as project:
             project.up("omny-server", "postgres-logs")
             check(project, folder, "legacy")
@@ -272,7 +263,7 @@ def main():
             )
             check(project, folder, "agent")
             verify_offline(project, folder, host)
-            verify_policy_changes(project, folder, host, ids, source, cursor)
+            verify_policy_changes(project, folder, host, source, cursor)
 
 
 if __name__ == "__main__":

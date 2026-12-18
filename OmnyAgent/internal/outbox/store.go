@@ -1,4 +1,3 @@
-// Package outbox persists measurements and log cursors in a shared SQLite database.
 package outbox
 
 import (
