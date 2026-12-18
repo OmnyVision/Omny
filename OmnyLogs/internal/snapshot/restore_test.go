@@ -2,6 +2,9 @@ package snapshot
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -107,5 +110,94 @@ func TestRestoreRejectsPartialState(t *testing.T) {
 	exec("UPDATE logs_access SET digest=decode('00','hex')")
 	if err := restore(); err == nil {
 		t.Fatal("corrupt shared image")
+	}
+}
+
+func TestMetricsFirstAfterExpiry(t *testing.T) {
+	r, _, exec := fixtureReaders(t)
+	ctx := t.Context()
+	exec("INSERT INTO log_hosts VALUES(1,false,1); UPDATE logs_sync SET revision=1")
+	r.disk = &witness{dir: t.TempDir(), permit: originY, key: []byte("a")}
+	start := time.Now().Truncate(time.Millisecond)
+	frames := fixtureImage(t, 1, 1, 77, originX, "a", start, make([]byte, 32))
+	until := start.Add(30 * time.Second)
+	if err := r.observe(ctx, frames[0], until, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.publish(ctx, frames, until); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO logs_permit(origin,epoch,transfer_epoch,namespace,policy,activation) SELECT origin,epoch,observed_transfer,gen_random_uuid(),policy,'" + originY + "' FROM logs_access")
+	if r.LookupLocal(ctx, 1).Category != Known {
+		t.Fatal("untrusted fixture")
+	}
+	r.now = func() time.Time { return until }
+	worker, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stats.Delete("lease")
+	stats.Delete("expired_or_clock")
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		r.Run(worker, fullHistory{})
+	}()
+	done := make(chan string, 1)
+	go func() {
+		for stats.Get("lease") == nil && worker.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		done <- stats.String()
+	}()
+	select {
+	case body := <-done:
+		cancel()
+		<-stopped
+		var result struct{ Lease struct{ Trusted *bool } }
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Lease.Trusted == nil || *result.Lease.Trusted || r.active.Load() != nil || stats.Get("expired_or_clock").String() != "1" {
+			t.Fatalf("expiry not reported: %s", body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("metrics blocked on first expired lease")
+	}
+}
+
+func TestSnapshotRequestsMissingCatalogueRevision(t *testing.T) {
+	r, _, exec := fixtureReaders(t)
+	r.disk = &witness{dir: t.TempDir(), permit: originY, key: []byte("a")}
+	var generation int64
+	stream := &fixtureStream{build: func(challenge []byte) []*pb.AccessFrame {
+		generation++
+		return fixtureImage(t, generation, 1, 77, originX, "a", time.Now().Truncate(time.Millisecond), challenge)
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for range 2 {
+		if err := r.Refresh(ctx, stream); !errors.Is(err, errFence) || r.CatalogueVerified() {
+			t.Fatalf("published before sync: %v", err)
+		}
+	}
+	select {
+	case rev := <-r.SyncNeeded():
+		if rev != 1 {
+			t.Fatal(rev)
+		}
+	default:
+		t.Fatal("no catalogue wakeup")
+	}
+	exec("UPDATE logs_sync SET revision=1")
+	if err := r.Refresh(ctx, stream); !errors.Is(err, errFence) || r.CatalogueVerified() {
+		t.Fatal("missing host accepted", err)
+	}
+	select {
+	case <-r.SyncNeeded():
+		t.Fatal("unexpected wakeup for matching cursor")
+	default:
+	}
+	exec("INSERT INTO log_hosts VALUES(1,false,1)")
+	if err := r.Refresh(ctx, stream); err != nil || !r.CatalogueVerified() {
+		t.Fatal("failed after catalogue repair", err)
 	}
 }

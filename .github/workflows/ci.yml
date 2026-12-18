@@ -269,12 +269,7 @@ jobs:
         if: failure()
         run: |
           if [[ -f "$RUNNER_TEMP/autonomy.log" ]]; then
-            awk '/^Request\/background control attempts [0-9]+ [0-9]+$/ ||
-                 /^Server stopped, remaining_ms [0-9]+ [0-9]+ [0-9]+ receipts and rows PASS$/ ||
-                 /^(Mixed batch and cross-replica delivery|Lease expired while blocked|Expiry and background recovery|Both Logs stopped, independent metrics and Agent restart|v0.2.0 Agent refused extended outbox) PASS$/ ||
-                 /^Catalogue (missing|deleted|stale) fenced through Refresh and Sync PASS$/ ||
-                 /^(Host removal, reuse and unaffected host delivery|Epoch fence, restart and certificate replacement|Stock Compose offline startup) PASS$/ ||
-                 /^--- (PASS|FAIL): Test(OfflineIdentityAndAssignment|RestoreRejectsPartialState) /' \
+            awk -v phases=1 -f OmnyDeploy/verify/harness/autonomy-report.awk \
               "$RUNNER_TEMP/autonomy.log" > "$RUNNER_TEMP/autonomy-phases.log"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -338,7 +333,8 @@ jobs:
         if: always()
         run: |
           if test -f "$RUNNER_TEMP/routes.log"; then
-            grep -E '^(Catalogue B samples=|Catalogue relay restored cursor=|Request/background control attempts |Server stopped, remaining_ms )' "$RUNNER_TEMP/routes.log" >> "$GITHUB_STEP_SUMMARY"
+            awk -f OmnyDeploy/verify/harness/autonomy-report.awk \
+              "$RUNNER_TEMP/routes.log" >> "$GITHUB_STEP_SUMMARY"
           fi
 
   gate:

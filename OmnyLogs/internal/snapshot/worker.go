@@ -57,7 +57,16 @@ func (r *Reader) Refresh(parent context.Context, c pb.AccessSnapshotsClient) err
 	if err != nil {
 		return err
 	}
-	return r.publish(ctx, frames, until)
+	err = r.publish(ctx, frames, until)
+	if errors.Is(err, errCatalogueBehind) {
+		// Publication failed closed. Let the existing Changes worker catch up
+		// without waiting for the next poll or blocking Fetch.
+		select {
+		case r.syncNeeded <- frames[0].Header.Revision:
+		default:
+		}
+	}
+	return err
 }
 
 var stats = expvar.NewMap("log_snapshot")
@@ -80,6 +89,8 @@ func reason(err error) string {
 		return "unavailable"
 	}
 }
+
+func (r *Reader) SyncNeeded() <-chan int64 { return r.syncNeeded }
 
 // Notify on every successful sync, including when a peer advanced the cursor.
 func (r *Reader) CatalogueChanged(cursor int64) {
@@ -132,6 +143,9 @@ func (r *Reader) waitRefresh(ctx context.Context, delay time.Duration) {
 }
 
 func (r *Reader) Run(ctx context.Context, c pb.AccessSnapshotsClient) {
+	// expvar holds the map read lock while invoking lease. current may
+	// count the first expiry here, so register its key before the callback.
+	stats.Add("expired_or_clock", 0)
 	stats.Set("lease", expvar.Func(func() any {
 		job, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

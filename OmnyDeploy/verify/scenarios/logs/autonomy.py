@@ -3,6 +3,7 @@
 import json
 import os
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -131,6 +132,7 @@ def configure_network(
         logs["depends_on"].pop("omny-server", None)
         logs["environment"].update(
             LOGS_CONTROL_ADDR="omny-server:9091",
+            LOGS_CONTROL_RESOLVE_ON_DIAL="true",
             LOGS_ADAPTER_FINGERPRINT="",
             LOGS_STATE_DIR="/state",
         )
@@ -336,7 +338,41 @@ class AutonomyScenario:
         print("Expiry and background recovery PASS", flush=True)
 
         self.check_agent_recovery(primary)
+        self.verify_control_recovery(row)
         return row
+
+    def verify_control_recovery(self, row):
+        project = self.project
+        checks = CatalogueChecks(
+            project, self.folder, self.logs, self.disposable, row, self.fingerprints
+        )
+        checks.wait_replicas()
+        pending = checks.fresh("relay-retry")
+        project.compose("stop", "relay")
+        time.sleep(65)
+        project.connect()
+        require(project.request("/hosts"), "Server HTTP down")
+        for url in checks.urls():
+            require(not lease(url)["trusted"], "expired snapshot still trusted")
+        checks.assert_blocked(pending)
+        cursor = project.sql("SELECT revision FROM logs_catalog_version")
+        start = time.monotonic()
+        project.compose("start", "relay")
+        for url in checks.urls():
+            remaining = 30 - (time.monotonic() - start)
+            state = wait_for_lease(url, timeout=remaining)
+            require(
+                str(state["cursor"]) == cursor
+                and self.logs.page(url)[0] == 200
+                and time.monotonic() - start < 30,
+                "control recovery exceeded the browser deadline or returned a stale snapshot",
+            )
+        elapsed = time.monotonic() - start
+        for address in (self.logs.address, project.address("logs-secondary", 10051)):
+            ack = self.logs.send_batch([pending], address)["results"][0]
+            require(ack["status"] == "stored", "relay retry failed")
+        checks.assert_delivery(pending, self.logs.host)
+        print(f"Control restored replicas=2 recovery={elapsed:.3f}s PASS", flush=True)
 
     def cut_control(self, primary, secondary):
         project = self.project

@@ -15,6 +15,7 @@ services:
       logs-state-init: {condition: service_completed_successfully}
     environment:
       LOGS_CONTROL_ADDR: ${LOGS_CONTROL_ADDR:-omny-server:9090}
+      LOGS_CONTROL_RESOLVE_ON_DIAL: "${LOGS_CONTROL_RESOLVE_ON_DIAL:-true}"
       LOGS_STATE_DIR: /state
       LOGS_ADAPTER_FINGERPRINT: ""
     volumes: [logs_witness:/state]

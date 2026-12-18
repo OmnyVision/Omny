@@ -231,6 +231,9 @@ func verifyCatalogue(ctx context.Context, tx pgx.Tx, l *lease) error {
 	if err := tx.QueryRow(ctx, "SELECT revision FROM logs_sync WHERE singleton").Scan(&cursor); err != nil {
 		return err
 	}
+	if cursor < l.head.Revision {
+		return errCatalogueBehind
+	}
 	if cursor != l.head.Revision {
 		return errFence
 	}

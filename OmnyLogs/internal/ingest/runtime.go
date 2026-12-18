@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials"
 	"omny.dev/logs/internal/config"
 	"omny.dev/logs/internal/snapshot"
@@ -21,6 +22,22 @@ import (
 	pb "omny.dev/proto/logs/v1"
 )
 
+func controlTarget(c config.Config) string {
+	// Only opt in for a single DNS endpoint. Keep resolver URIs, IP literals
+	// and the identity persisted by the snapshot reader unchanged.
+	host, port, err := net.SplitHostPort(c.Control)
+	if !c.ResolveControlOnDial || err != nil || host == "" || port == "" || net.ParseIP(host) != nil || strings.ContainsAny(c.Control, "/,[]?#%") {
+		return c.Control
+	}
+	return "passthrough:///" + c.Control
+}
+
+func controlConnectParams() grpc.ConnectParams {
+	retry := backoff.DefaultConfig
+	retry.MaxDelay = 3 * time.Second
+	return grpc.ConnectParams{Backoff: retry, MinConnectTimeout: 20 * time.Second}
+}
+
 // Open requires mutual TLS on all data and control connections.
 func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 	cert := &protocol.Cert{CAFile: c.CA, CertFile: c.Cert, KeyFile: c.Key}
@@ -28,7 +45,9 @@ func Open(ctx context.Context, c config.Config) (*Service, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := grpc.NewClient(c.Control, grpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
+	conn, err := grpc.NewClient(controlTarget(c),
+		grpc.WithConnectParams(controlConnectParams()),
+		grpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
 	if err != nil {
 		return nil, nil, err
 	}

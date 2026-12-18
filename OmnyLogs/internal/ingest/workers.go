@@ -153,17 +153,24 @@ func (s *Service) Workers(ctx context.Context, days int) {
 		}
 	}()
 	defer func() { <-done }()
+	var requested int64
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-syncTick.C:
-			job, cancel := context.WithTimeout(ctx, Deadline)
-			err := s.Sync(job)
-			cancel()
-			if err != nil {
-				slog.Error("log catalogue sync", "error", err)
+		case revision := <-s.local.SyncNeeded():
+			// Bound extra polls to one per new revision even on a stalled catalogue.
+			if revision <= requested {
+				continue
 			}
+			requested = revision
+		}
+		job, cancel := context.WithTimeout(ctx, Deadline)
+		err := s.Sync(job)
+		cancel()
+		if err != nil {
+			slog.Error("log catalogue sync", "error", err)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 )
 
 var (
-	errTime  = errors.New("snapshot clock or lease invalid")
-	errFence = errors.New("snapshot fenced")
+	errTime            = errors.New("snapshot clock or lease invalid")
+	errFence           = errors.New("snapshot fenced")
+	errCatalogueBehind = fmt.Errorf("%w: local catalogue behind snapshot", errFence)
 )
 
 type lease struct {
@@ -26,15 +28,16 @@ type lease struct {
 }
 
 type Reader struct {
-	disk   *witness
-	db     *pgxpool.Pool
-	now    func() time.Time
-	active atomic.Pointer[lease]
-	wake   chan struct{}
+	disk       *witness
+	db         *pgxpool.Pool
+	now        func() time.Time
+	active     atomic.Pointer[lease]
+	wake       chan struct{}
+	syncNeeded chan int64
 }
 
 func New(db *pgxpool.Pool) *Reader {
-	return &Reader{db: db, now: time.Now, wake: make(chan struct{}, 1)}
+	return &Reader{db: db, now: time.Now, wake: make(chan struct{}, 1), syncNeeded: make(chan int64, 1)}
 }
 
 // CatalogueVerified allows retention to use tombstones only after a complete

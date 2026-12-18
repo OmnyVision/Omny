@@ -132,6 +132,8 @@ def upgrade(project):
         "TestAccessSnapshotTransferWaitsForWriter",
         "TestRestoreRejectsPartialState",
         "TestCapacityFailureDoesNotRenewLease",
+        "TestMetricsFirstAfterExpiry",
+        "TestSnapshotRequestsMissingCatalogueRevision",
     ):
         require(tests.stdout.count(f"--- PASS: {case} ") == 10, case)
 
