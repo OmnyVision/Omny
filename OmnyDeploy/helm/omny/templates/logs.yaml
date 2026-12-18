@@ -96,22 +96,43 @@ spec:
           configMap: {name: {{ $db }}-init}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ ternary "StatefulSet" "Deployment" .Values.logs.autonomous }}
 metadata: {name: {{ $name }}}
 spec:
   replicas: {{ .Values.logs.replicas }}
+  {{- if .Values.logs.autonomous }}
+  {{- if .Values.logs.adapterFingerprint }}{{ fail "autonomy requires direct inputs" }}{{ end }}
+  serviceName: {{ $name }}
+  podManagementPolicy: Parallel
+  volumeClaimTemplates:
+    - metadata: {name: witness}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 128Mi}}
+  {{- end }}
   selector: {matchLabels: {app: {{ $name }}}}
   template:
     metadata: {labels: {app: {{ $name }}}}
     spec:
+      {{- if .Values.logs.autonomous }}
+      initContainers:
+        - name: witness
+          image: {{ .Values.logs.postgresImage }}
+          command: ["sh", "-ec", "chmod 700 /state && chown 65534:65534 /state"]
+          volumeMounts: [{name: witness, mountPath: /state}]
+      {{- end }}
       containers:
         - name: logs
           image: {{ $image | quote }}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}}
           readinessProbe: {httpGet: {path: /readyz, port: 8080}}
           env:
             - {name: LOGS_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_reader sslmode=disable"}
             - {name: LOGS_WRITER_DSN, value: "host={{ $db }} dbname=omny_logs user=logs_writer sslmode=disable"}
-            - {name: LOGS_CONTROL_ADDR, value: "{{ include "omny.fullname" . }}-server:9090"}
+            - {name: LOGS_CONTROL_ADDR, value: "{{ include "omny.fullname" . }}-server:{{ .Values.logs.controlPort }}"}
+            {{- if .Values.logs.autonomous }}
+            - {name: LOGS_STATE_DIR, value: /state}
+            {{- end }}
             - {name: LOGS_ADAPTER_FINGERPRINT, value: {{ .Values.logs.adapterFingerprint | quote }}}
             - {name: LOGS_RETENTION_DAYS, value: {{ .Values.logs.retentionDays | quote }}}
             - {name: LOGS_TLS_CA, value: /tls/ca.crt}
@@ -123,7 +144,11 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: reader}}
             - name: LOGS_WRITER_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ $secret }}, key: writer}}
-          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            {{- if .Values.logs.autonomous }}
+            - {name: witness, mountPath: /state}
+            {{- end }}
       volumes:
         - name: tls
           secret: {secretName: {{ required "set logs.tlsSecret" .Values.logs.tlsSecret | quote }}}

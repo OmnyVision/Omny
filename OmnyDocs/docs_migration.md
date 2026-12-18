@@ -78,4 +78,4 @@ omny-migrate validate -zabbix-dsn "postgres://..." -mapping mapping.json -checkp
 
 - импорт из **MySQL**-БД Zabbix пока не реализован (только PostgreSQL);
 - перенос трендов (`trends*`) не реализован — только сырая история;
-- TLS/PSK настройки агентов — см. [issue/issue_04_tls_psk.md](issue/issue_04_tls_psk.md).
+- настройки TLS/PSK агентов.

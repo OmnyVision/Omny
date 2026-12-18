@@ -33,7 +33,7 @@ go build -o omny-migrate ./cmd/omny-migrate
 - `-zabbix-dsn` — доступ только на чтение к БД Zabbix.
 - `-omny-url` — адрес `omny-server`. REST transport использует HTTP во внутренней сети; для внешнего доступа — TLS reverse proxy.
 - Порядок: `config` → `history` → `validate` (см. `docs/migration-cutover.md`).
-- Поддержка MySQL-БД Zabbix — в backlog (issue_02).
+- Миграция из MySQL пока не поддерживается.
 - Импорт XML-шаблонов также доступен через REST API (`POST /api/v1/templates/import|validate`), а не только через CLI `templates`.
 
 ```bash

@@ -83,6 +83,9 @@ func (s *Schedule) Apply(cfg *pb.ProxyConfig, now time.Time) error { return s.ap
 func (s *Schedule) apply(cfg *pb.ProxyConfig, now time.Time, save bool) error {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
+	if addr := cfg.GetLogsAddress(); addr != "" && !protocol.ValidLogAddress(addr) {
+		return errors.New("invalid log receiver address")
+	}
 	hosts, err := json.Marshal(cfg.GetHosts())
 	if err != nil {
 		return err
@@ -244,11 +247,11 @@ func (s *Schedule) Done(id uint64) { s.mu.Lock(); defer s.mu.Unlock(); delete(s.
 
 func (s *Schedule) SupportsResults() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.capable }
 
-func (s *Schedule) LogHost(name string) (uint64, string, bool) {
+func (s *Schedule) LogHost(name string) (id uint64, version string, assigned, routed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.logHosts[name]
-	return id, s.version, ok && s.capable
+	return id, s.version, ok && s.capable, s.logsAddress != ""
 }
 
 func (s *Schedule) LogsAddress() string {

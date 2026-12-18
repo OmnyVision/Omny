@@ -1,4 +1,3 @@
-// Package monitoring вычисляет состояние freshness/availability хостов.
 package monitoring
 
 import (

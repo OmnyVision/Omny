@@ -122,8 +122,6 @@ func (c *Config) Item(id uint64) (model.Item, bool) {
 	return it, ok
 }
 
-// --- Инкрементальные обновления (для изменений через API без полного Reload) ---
-
 // AddHost добавляет или заменяет хост в кэше.
 func (c *Config) AddHost(h model.Host) {
 	c.mu.Lock()

@@ -1,4 +1,3 @@
-// Package logtail читает новые строки из лог-файлов (семантика tail -F).
 package logtail
 
 import (

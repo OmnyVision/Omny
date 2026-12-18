@@ -217,7 +217,7 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	}
 	var ids []string
 	for _, s := range samples {
-		if s.ID != "" && s.Reason != "source_mismatch" && s.Reason != "sample_id_conflict" {
+		if protocol.ValidSampleID(s.ID) && s.Reason != "source_mismatch" && s.Reason != "sample_id_conflict" {
 			ids = append(ids, s.ID)
 		}
 	}
@@ -229,6 +229,10 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	var fresh []Sample
 	var positions []int
 	for i, s := range samples {
+		if s.ID != "" && !protocol.ValidSampleID(s.ID) {
+			out[i].SampleResult = protocol.SampleResult{SampleID: s.ID, Status: "rejected", Reason: "sample_id_conflict"}
+			continue
+		}
 		if r, ok := known[s.ID]; ok {
 			out[i] = r.compare(s)
 			continue

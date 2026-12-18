@@ -2,19 +2,25 @@
 
 Общие Go-пакеты для сервисов Omny. Модуль: `omny.dev/pkg`.
 
+## Использование
+
+Сервисы подключают модуль через `replace` в `go.mod`. При локальной сборке оставьте каталог `OmnyPkg` рядом с каталогами сервисов. Для стенда запускайте сборку Docker из корня репозитория. Библиотека не требует собственного процесса, отдельного порта или файла настроек.
+
 ## Пакеты
 
 - `protocol` — протокол агентов Zabbix: пассивные проверки (10050), активные проверки и `agent data` (10051), `sender data` (zabbix_sender/trapper), plain-fallback, `ZBX_NOTSUPPORTED`, TLS/PSK.
-- `api` — модель ошибок REST API (`{"error":{"code","message"}}`).
+- `api` — модель ошибок REST API (`{"error":{"code":"unauthorized","message":"invalid token"}}`).
 - `config` — общие структуры конфигурации (`Server`, `Agent`, `Proxy`, TLS/PSK, логирование, БД, NATS, воркеры).
 
 ## Проверка
+
+Выполните из каталога `OmnyPkg`.
 
 ```bash
 gofmt -l . && go vet ./... && go test ./...
 ```
 
-Статус: реализовано. Задача: `../OmnyDocs/task/2.task_OmnyPkg.md`
+Статус: реализовано.
 
 ## Проверки готовности сервисов
 

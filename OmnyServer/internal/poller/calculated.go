@@ -90,8 +90,6 @@ func (c *CalculatedCollector) lastValue(ctx context.Context, item model.Item, ke
 	return strconv.ParseFloat(values[len(values)-1].Value, 64)
 }
 
-// --- мини-парсер выражений ---
-
 type calcToken struct {
 	kind string // num | op | func | lparen | rparen | eof
 	text string

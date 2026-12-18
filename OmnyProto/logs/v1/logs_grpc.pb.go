@@ -384,3 +384,112 @@ var LogsControl_ServiceDesc = grpc.ServiceDesc{
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "logs.proto",
 }
+
+const (
+	AccessSnapshots_Fetch_FullMethodName = "/omny.logs.v1.AccessSnapshots/Fetch"
+)
+
+// AccessSnapshotsClient is the client API for AccessSnapshots service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Full, bounded transfer. Only a seal followed by successful EOF commits.
+type AccessSnapshotsClient interface {
+	Fetch(ctx context.Context, in *AccessRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AccessFrame], error)
+}
+
+type accessSnapshotsClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewAccessSnapshotsClient(cc grpc.ClientConnInterface) AccessSnapshotsClient {
+	return &accessSnapshotsClient{cc}
+}
+
+func (c *accessSnapshotsClient) Fetch(ctx context.Context, in *AccessRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[AccessFrame], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &AccessSnapshots_ServiceDesc.Streams[0], AccessSnapshots_Fetch_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[AccessRequest, AccessFrame]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AccessSnapshots_FetchClient = grpc.ServerStreamingClient[AccessFrame]
+
+// AccessSnapshotsServer is the server API for AccessSnapshots service.
+// All implementations must embed UnimplementedAccessSnapshotsServer
+// for forward compatibility.
+//
+// Full, bounded transfer. Only a seal followed by successful EOF commits.
+type AccessSnapshotsServer interface {
+	Fetch(*AccessRequest, grpc.ServerStreamingServer[AccessFrame]) error
+	mustEmbedUnimplementedAccessSnapshotsServer()
+}
+
+// UnimplementedAccessSnapshotsServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedAccessSnapshotsServer struct{}
+
+func (UnimplementedAccessSnapshotsServer) Fetch(*AccessRequest, grpc.ServerStreamingServer[AccessFrame]) error {
+	return status.Error(codes.Unimplemented, "method Fetch not implemented")
+}
+func (UnimplementedAccessSnapshotsServer) mustEmbedUnimplementedAccessSnapshotsServer() {}
+func (UnimplementedAccessSnapshotsServer) testEmbeddedByValue()                         {}
+
+// UnsafeAccessSnapshotsServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to AccessSnapshotsServer will
+// result in compilation errors.
+type UnsafeAccessSnapshotsServer interface {
+	mustEmbedUnimplementedAccessSnapshotsServer()
+}
+
+func RegisterAccessSnapshotsServer(s grpc.ServiceRegistrar, srv AccessSnapshotsServer) {
+	// If the following call panics, it indicates UnimplementedAccessSnapshotsServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&AccessSnapshots_ServiceDesc, srv)
+}
+
+func _AccessSnapshots_Fetch_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(AccessRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(AccessSnapshotsServer).Fetch(m, &grpc.GenericServerStream[AccessRequest, AccessFrame]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type AccessSnapshots_FetchServer = grpc.ServerStreamingServer[AccessFrame]
+
+// AccessSnapshots_ServiceDesc is the grpc.ServiceDesc for AccessSnapshots service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var AccessSnapshots_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "omny.logs.v1.AccessSnapshots",
+	HandlerType: (*AccessSnapshotsServer)(nil),
+	Methods:     []grpc.MethodDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "Fetch",
+			Handler:       _AccessSnapshots_Fetch_Handler,
+			ServerStreams: true,
+		},
+	},
+	Metadata: "logs.proto",
+}

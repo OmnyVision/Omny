@@ -181,6 +181,8 @@ export const en = {
     'logs.time': 'TIME',
     'logs.severity': 'SEVERITY',
     'logs.message': 'MESSAGE',
+    'logs.unavailable': 'Logs are temporarily unavailable',
+    'logs.emptyPage': 'No entries on this page',
     'logs.noLogs': 'No logs',
     'logs.noLogsDescription': 'Logs will appear once the agent starts sending them.',
     'logs.prev': '← Prev',

@@ -2,7 +2,7 @@
 
 Нативный агент Omny, совместимый по протоколу с `zabbix_agent2`. Модуль: `omny.dev/agent`.
 
-## Реализовано
+## Как работает агент
 
 - Пассивный режим (порт 10050): JSON + plain-fallback, `ZBX_NOTSUPPORTED`, `AllowKey`/`DenyKey`.
 - Активный режим (порт 10051): handshake `active checks` → `agent data`, `RefreshActiveChecks`.
@@ -11,28 +11,45 @@
 - Платформенные метрики: darwin + linux (uptime, память, ФС, процессы).
 - Конфигурация YAML (`Server`, `ServerActive`, `Hostname`, `HostMetadata`, `ListenPort`, `Timeout`, `AllowKey`, `DenyKey`).
 
-## Запуск
+## Запуск на стенде
 
-```bash
-CGO_ENABLED=1 go build -o omny-agent ./cmd/omny-agent
-./omny-agent -config /path/to/agent.yaml
+В [omny-agent.yaml](../OmnyDeploy/config/omny-agent.yaml) задайте имя зарегистрированного хоста, адрес получателя активных проверок и разрешённые адреса опроса. Для журналов подключите нужные файлы в контейнер и укажите их пути в `Logs.Sources`. Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория
+
+```sh
+cd OmnyDeploy
+docker compose up -d --build omny-server omny-agent
+docker compose ps omny-agent
 ```
+
+## Локальный запуск
+
+Для запуска рядом с локальным OmnyServer создайте хост `web-01` и назначьте ему активную проверку `agent.ping`. Из корня репозитория выполните
+
+```sh
+cd OmnyAgent
+mkdir -p "$HOME/.omny/agent"
+cat > "$HOME/.omny/agent/local.yaml" <<EOF
+Server: "127.0.0.1"
+ServerActive: "127.0.0.1:10051"
+Hostname: "web-01"
+ActiveFormat: zbxd
+ListenPort: 10050
+HealthListen: "127.0.0.1:10055"
+QueueDir: "$HOME/.omny/agent/queue"
+EOF
+CGO_ENABLED=1 go run ./cmd/omny-agent -config "$HOME/.omny/agent/local.yaml"
+```
+
+В другом терминале выполните `curl http://127.0.0.1:10055/status`. В ответе видны состояние доставки и очереди. В истории элемента `agent.ping` на сервере ожидается значение `1`.
 
 Для сборки агента на Linux и macOS нужны `CGO_ENABLED=1` и компилятор C для целевой платформы. SQLite встроен в бинарник. Путь к постоянному каталогу задаёт `QueueDir` (по умолчанию `/var/lib/omny-agent`), предел полезных данных в байтах — `QueueBytes` (256 МиБ). При локальном запуске задайте каталог, доступный пользователю агента. Отдельная квота того же размера покрывает отклонённые сообщения и их причины в байтах UTF-8. При заполнении обеих квот учитываемые данные занимают до `2 × QueueBytes` (512 МиБ при настройках по умолчанию). Для файла SQLite, журнала транзакций и метаданных нужно дополнительное место. Состояние очереди доступно через `/status`.
 
-## Проверка
+## Проверка сборки
 
 ```bash
 gofmt -l . && CGO_ENABLED=1 go vet ./... && CGO_ENABLED=1 go test ./...
 CGO_ENABLED=1 go test -race ./...
 ```
-
-## Что дальше
-
-Плагины интеграций (postgres/mysql/redis/docker/kubernetes/mongodb), лог-мониторинг
-(`log[...]`/`logrt[...]`), TLS/PSK, deb/rpm-пакеты, systemd-юнит, Docker-образ.
-
-Статус: ядро реализовано. Задача: `../OmnyDocs/task/5.task_OmnyAgent.md`
 
 ## Доступ к пассивным проверкам
 
@@ -51,3 +68,6 @@ CGO_ENABLED=1 go test -race ./...
 Для прямой доставки нужны оба признака ACK в расписании, точное совпадение объявленного адреса с `Logs.Address` и проверенный mTLS. При конфликте агент сохраняет логи и отправляет метрики. Пустой адрес в расписании с обоими ACK разрешает доставку через OmnyProxy на `ServerActive`. После перезапуска агент заново сверяет кэш расписания с локальной конфигурацией. В `/status` поля `log_route` и `log_route_reason` показывают маршрут и причину блокировки.
 
 При временной нехватке места курсор остаётся на первой непринятой строке. Агент повторяет чтение на очередном тике и продолжает после освобождения места по ACK. В базовом Compose сбор новых логов выключен. Для включения и восстановления заполненной очереди см. [настройку OmnyAgent](../OmnyDocs/settings/03_OmnyAgent.md) и [поля статуса](../OmnyDocs/api/services.md).
+
+
+При прямой доставке с `Logs.Autonomous: true` агент запрашивает у OmnyLogs разрешение на выпуск идентификаторов `ol1`. До получения разрешения и после истечения его срока агент создаёт обычные UUID. При повторной отправке идентификатор уже поставленной в очередь записи сохраняется.

@@ -1,7 +1,7 @@
 name: CI
 on:
   pull_request:
-    branches: [main]
+    branches: [main, IS-30]
   push:
     branches: [main]
   workflow_dispatch:
@@ -54,6 +54,10 @@ jobs:
           CGO_ENABLED: '1'
         run: go test -count=1 -timeout=10m ./...
 
+      - name: Race tests for queue and delivery
+        if: matrix.module == 'OmnyAgent' || matrix.module == 'OmnyProxy'
+        run: CGO_ENABLED=1 go test -race -count=1 -timeout=15m ./...
+
   server:
     name: Server and TimescaleDB
     runs-on: ubuntu-latest
@@ -96,7 +100,13 @@ jobs:
           OMNY_INGEST_TEST_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
           OMNY_TREND_TEST_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
         # The recovery test deliberately stops and restarts the DB container.
-        run: go test -p 1 -count=1 -timeout=15m ./...
+        run: |
+          set -o pipefail
+          go test -v -p 1 -count=1 -timeout=15m ./... 2>&1 | tee "$RUNNER_TEMP/server-tests.log"
+          for test in TestIngestRecovery TestProcessCrashDuringSendData TestAccessSnapshotConsistentCut TestHistoricalIDCollision; do
+            test "$(grep -c "^--- PASS: $test " "$RUNNER_TEMP/server-tests.log")" = 1
+          done
+          if grep '^--- SKIP:' "$RUNNER_TEMP/server-tests.log" | grep -v '^--- SKIP: TestReceiverProcess '; then exit 1; fi
 
   frontend:
     name: Frontend
@@ -148,6 +158,7 @@ jobs:
       - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1
         with:
           version: '1.50.0'
+          github_token: ${{ github.token }}
       - run: make install-tools
       - run: make check
       - run: python3 verify/compatibility_test.py
@@ -202,8 +213,13 @@ jobs:
         run: |
           helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
           bash OmnyDeploy/verify/jetstream-render.sh
-      - name: Test monitoring scripts
-        run: python3 OmnyDeploy/verify/test_monitoring_scripts.py
+          bash OmnyDeploy/verify/logs-helm.sh
+          helm lint OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test \
+            --set logs.enabled=true,logs.autonomous=true,logs.controlPort=9091,logs.replicas=2 \
+            --set logs.credentialsSecret=db,logs.tlsSecret=tls,logs.image=omny-logs:ci \
+            --set logs.serverTLSSecret=server-tls,logs.serverConfigSecret=server-config
+      - name: Test deployment verification scripts
+        run: make -C OmnyDeploy verify-unit
       - name: Build OmnyLogs container
         run: docker build --platform linux/amd64 -t omny-logs:ci -f OmnyLogs/Dockerfile .
       - name: Compose verification
@@ -221,10 +237,110 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  ownership:
+    name: Log ownership and release queues
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      STAND_SERVER_IMAGE: omny-server:ownership-ci
+      STAND_LOGS_IMAGE: omny-logs:ownership-ci
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: OmnyLogs/go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Build receivers from the same revision
+        run: |
+          git rev-parse HEAD 'v0.2.0^{commit}'
+          git cat-file -e 'a3f1009a1334df4a3fa6c74ff79ed0a74f05fc0b^{commit}'
+          docker build -t "$STAND_SERVER_IMAGE" -f OmnyServer/Dockerfile .
+          docker build -t "$STAND_LOGS_IMAGE" -f OmnyLogs/Dockerfile .
+      - run: make -C OmnyDeploy verify-logs-ownership
+      - run: make -C OmnyDeploy verify-logs-versions
+      - name: Verify offline ingest and restart
+        run: |
+          set -o pipefail
+          make -C OmnyDeploy verify-logs-autonomy 2>&1 | tee "$RUNNER_TEMP/autonomy.log"
+      - name: Collect only known phase labels and counters
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/autonomy.log" ]]; then
+            awk -v phases=1 -f OmnyDeploy/verify/harness/autonomy-report.awk \
+              "$RUNNER_TEMP/autonomy.log" > "$RUNNER_TEMP/autonomy-phases.log"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: autonomy-phases
+          path: ${{ runner.temp }}/autonomy-phases.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  log-routes:
+    name: Snapshot, direct delivery and browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      STAND_SERVER_IMAGE: omny-server:routes-ci
+      STAND_LOGS_IMAGE: omny-logs:routes-ci
+      STAND_FRONTEND_IMAGE: omny-frontend:routes-ci
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: OmnyLogs/go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: OmnyFrontend/.nvmrc
+          cache: npm
+          cache-dependency-path: OmnyFrontend/package-lock.json
+      - name: Prepare clients and historical receivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y snmp
+          manifest="$PWD/OmnyDeploy/verify/logs-stand.json"
+          for tool in $(jq -r '.tools[]' "$manifest"); do command -v "$tool"; done
+          chromedriver --version
+          npm ci --prefix OmnyFrontend
+          npm run build --prefix OmnyFrontend
+          mkdir "$RUNNER_TEMP/stage4"
+          git archive "$(jq -er .stage4.revision "$manifest")" | tar -x -C "$RUNNER_TEMP/stage4"
+          cd "$RUNNER_TEMP/stage4"
+          docker build -t "$(jq -er .stage4.server "$manifest")" -f OmnyServer/Dockerfile .
+          docker build -t "$(jq -er .stage4.logs "$manifest")" -f OmnyLogs/Dockerfile .
+      - name: Build current images
+        run: |
+          docker build -t "$STAND_SERVER_IMAGE" -f OmnyServer/Dockerfile .
+          docker build -t "$STAND_LOGS_IMAGE" -f OmnyLogs/Dockerfile .
+          docker build -t "$STAND_FRONTEND_IMAGE" OmnyFrontend
+      - name: Vite, nginx and Chrome
+        run: bash OmnyDeploy/verify/logs-web.sh
+      - run: make -C OmnyDeploy verify-logs-snapshot
+      - name: Direct delivery including autonomy
+        run: |
+          set -o pipefail
+          make -C OmnyDeploy verify-logs-direct 2>&1 | tee "$RUNNER_TEMP/routes.log"
+      - name: Record aggregate counters
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/routes.log"; then
+            awk -f OmnyDeploy/verify/harness/autonomy-report.awk \
+              "$RUNNER_TEMP/routes.log" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   gate:
     name: CI gate
     runs-on: ubuntu-latest
-    needs: [go, server, frontend, proto, integration]
+    needs: [go, server, frontend, proto, integration, ownership, log-routes]
     if: ${{ always() }}
     steps:
       - name: Require all jobs to succeed

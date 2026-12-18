@@ -65,8 +65,6 @@ func unmarshalStringMap(b []byte) (map[string]string, error) {
 	return m, nil
 }
 
-// --- Media types ---
-
 const mediaTypeColumns = `mediatypeid, name, type, config, status, created_by, created_at, updated_at`
 
 func scanMediaType(row pgx.Row) (model.MediaType, error) {
@@ -146,8 +144,6 @@ func (p *Postgres) DeleteMediaType(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Actions ---
 
 const actionColumns = `actionid, name, status, esc_period, escalation_id, created_by, created_at, updated_at`
 
@@ -277,8 +273,6 @@ func (p *Postgres) AddActionOperation(ctx context.Context, o model.ActionOperati
 		o.ActionID, o.OperationType, o.OpType, o.MediaTypeID, o.UserID, sendTo, o.Subject, o.Message, o.CloseProblem, o.AckProblem, o.SetSeverity).Scan(&o.OperationID)
 	return o, err
 }
-
-// --- Alerts ---
 
 const alertColumns = `alertid, eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, created_at`
 
@@ -427,8 +421,6 @@ func (p *Postgres) ListAlertDeliveries(ctx context.Context, alertID uint64) ([]m
 	return out, rows.Err()
 }
 
-// --- Time periods ---
-
 func (p *Postgres) ListTimePeriods(ctx context.Context) ([]model.TimePeriod, error) {
 	rows, err := p.pool.Query(ctx, `SELECT timeperiodid, name, config, created_at, updated_at FROM timeperiods ORDER BY timeperiodid`)
 	if err != nil {
@@ -505,8 +497,6 @@ func (p *Postgres) DeleteTimePeriod(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Maintenance windows ---
 
 const maintenanceColumns = `maintenanceid, name, active_since, active_till, timeperiodid, status, created_by, created_at, updated_at`
 
@@ -588,8 +578,6 @@ func (p *Postgres) ListActiveMaintenanceWindows(ctx context.Context) ([]model.Ma
 	return out, rows.Err()
 }
 
-// --- Suppressions ---
-
 const suppressionColumns = `suppressionid, name, conditions, item_id, host_id, trigger_id, tag_key, tag_value, active_until, status, created_by, created_at, updated_at`
 
 func scanSuppression(row pgx.Row) (model.EventSuppression, error) {
@@ -668,8 +656,6 @@ func (p *Postgres) DeleteEventSuppression(ctx context.Context, id uint64) error 
 	}
 	return nil
 }
-
-// --- Correlations ---
 
 const correlationColumns = `correlationid, name, conditions, operations, group_by, group_key, action, status, created_by, created_at, updated_at`
 
@@ -769,8 +755,6 @@ func (p *Postgres) DeleteEventCorrelation(ctx context.Context, id uint64) error 
 	return nil
 }
 
-// --- Correlation state / links ---
-
 // FindCorrelationRoot возвращает активный root-событие по ключу группировки.
 func (p *Postgres) FindCorrelationRoot(ctx context.Context, correlationID uint64, groupKey string) (uint64, error) {
 	var root uint64
@@ -825,8 +809,6 @@ func (p *Postgres) ListCorrelationLinks(ctx context.Context, eventID uint64) ([]
 	}
 	return out, rows.Err()
 }
-
-// --- Escalations ---
 
 func (p *Postgres) ListEscalations(ctx context.Context) ([]model.Escalation, error) {
 	rows, err := p.pool.Query(ctx, `SELECT escalationid, name, status, repeat_interval, created_by, created_at, updated_at FROM escalations ORDER BY escalationid`)
@@ -973,8 +955,6 @@ func (p *Postgres) MarkAlertRecovered(ctx context.Context, alertID uint64) error
 	return err
 }
 
-// --- Notification templates ---
-
 func (p *Postgres) ListNotificationTemplates(ctx context.Context) ([]model.NotificationTemplate, error) {
 	rows, err := p.pool.Query(ctx, `SELECT templateid, name, mediatypeid, subject, body, created_at, updated_at FROM notification_templates ORDER BY templateid`)
 	if err != nil {
@@ -1010,8 +990,6 @@ func (p *Postgres) DeleteNotificationTemplate(ctx context.Context, id uint64) er
 	}
 	return nil
 }
-
-// --- User media ---
 
 func (p *Postgres) ListUserMedia(ctx context.Context, userID uint64) ([]model.UserMedia, error) {
 	rows, err := p.pool.Query(ctx, `
@@ -1050,8 +1028,6 @@ func (p *Postgres) DeleteUserMedia(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Event tags ---
 
 func (p *Postgres) ListEventTags(ctx context.Context, eventID uint64) ([]model.EventTag, error) {
 	rows, err := p.pool.Query(ctx, `

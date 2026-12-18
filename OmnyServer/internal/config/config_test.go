@@ -129,3 +129,15 @@ func TestIndependentLogsTLS(t *testing.T) {
 		t.Fatal("standalone logs TLS accepted unverified peers")
 	}
 }
+
+func TestProxyLogAddress(t *testing.T) {
+	c := Default()
+	c.JWTSecret = "test"
+	for _, addr := range []string{"", "localhost:9090", "[::1]:9090", " ", "host", "logs:0", "logs:65536"} {
+		c.ProxyBindings = map[string]ProxyBinding{"0000000000000000000000000000000000000000000000000000000000000000": {ID: 1, Name: "test", LogsAddress: addr}}
+		valid := addr == "" || addr == "localhost:9090" || addr == "[::1]:9090"
+		if err := c.Validate(); (err == nil) != valid {
+			t.Fatal(addr, err)
+		}
+	}
+}

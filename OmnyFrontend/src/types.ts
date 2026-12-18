@@ -69,7 +69,7 @@ export interface HistoryValue {
 }
 
 export interface LogEntry {
-  logid: number
+  logid?: number
   hostid: number
   source: string
   clock: number

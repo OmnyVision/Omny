@@ -44,17 +44,25 @@ Omny — платформа мониторинга инфраструктуры.
 
 ```sh
 cd OmnyDeploy
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 Задайте в `.env` значения `POSTGRES_PASSWORD` и `JWT_SECRET`, затем соберите и запустите стек:
 
 ```sh
-docker compose up -d --build
+docker compose up -d --build --wait
 docker compose ps
 ```
 
 По умолчанию веб-интерфейс доступен по адресу `http://localhost:808`, REST API — по адресу `http://localhost:8080/api/v1`. Для первого входа создайте администратора по [инструкции первого запуска](OmnyDeploy/README.md#первый-запуск).
+
+## Запуск на стенде
+
+Для запуска из готовых образов используйте [инструкцию OmnyDeploy](OmnyDeploy/README.md#запуск-на-стенде). Для приёма журналов ВМ подключите [OmnyLogs](OmnyLogs/README.md#запуск-на-стенде). В базовую конфигурацию входят сервер, интерфейс, агент, прокси, шлюз, сервис отчётов, PostgreSQL и NATS.
+
+## Проверка работы
+
+Выполните `curl -i http://127.0.0.1:8080/readyz`. При готовности сервер вернёт HTTP 200 и `{"status":"ready"}`. После входа создайте хост с именем из `Hostname` агента и назначьте активный элемент `agent.ping`. В последних данных ожидается значение `1`.
 
 ## Что находится в репозитории
 
@@ -74,7 +82,7 @@ docker compose ps
 
 ## Участие в разработке
 
-[Как отправить Pull Request](CONTRIBUTING.md) · [Правила общения](CODE_OF_CONDUCT.md) · [Сообщить об уязвимости](SECURITY.md)
+[Руководство для участников](CONTRIBUTING.md) · [Правила общения](CODE_OF_CONDUCT.md) · [Сообщить об уязвимости](SECURITY.md)
 
 ## Лицензия
 

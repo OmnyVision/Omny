@@ -1,4 +1,3 @@
-// Package notification реализует каналы доставки уведомлений и макросы сообщений.
 package notification
 
 import (

@@ -1,4 +1,3 @@
-// Package template реализует наследование шаблонов, макросы и effective config.
 package template
 
 import (

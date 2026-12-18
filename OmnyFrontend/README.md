@@ -1,34 +1,47 @@
 # OmnyFrontend
 
-Веб-интерфейс Omny. React + TypeScript + Vite + Tailwind CSS.
+Веб-интерфейс Omny показывает хосты, последние значения, историю, графики, проблемы и журналы ВМ. Для входа нужны имя пользователя и пароль OmnyServer. После авторизации интерфейс использует токен для запросов API.
 
-## Реализовано
+## Запуск на стенде
 
-- Каркас SPA (Vite + React + TS + Tailwind CSS v4), React Router.
-- REST-клиент (`/api/v1` с проксированием через Vite).
-- WebSocket-клиент (`/ws`) — заглушка для realtime.
-- Экраны: **Hosts** (список + создание + удаление), **Latest data** (элементы с фильтром по хосту), **History** (SVG-график + таблица), **Problems** (заглушка).
-- SVG-график без внешних зависимостей (uPlot — опционально позже).
+В `OmnyDeploy/.env` укажите `FRONTEND_PORT=808`. Базовая конфигурация запускает nginx и OmnyServer. Для вкладки журналов подключите [OmnyLogs](../OmnyLogs/README.md#локальный-запуск). Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория
 
-## Запуск
-
-```bash
-nvm install
-nvm use
-node --version
-npm --version
-npm ci
-npm run dev       # dev-сервер с прокси /api -> http://localhost:8080
-npm run build     # сборка в dist/
+```sh
+cd OmnyDeploy
+docker compose up -d --build omny-frontend
+docker compose ps omny-frontend
 ```
 
-Для разработки поддерживается Node.js 22.x. Точная версия для CI задаётся в `.nvmrc` и сверяется на стадии сборки Alpine. При обновлении patch-версии измените `.nvmrc` и тег `node:<версия>-alpine` в Dockerfile, выполните чистую установку и обе сборки. Если меняется диапазон `engines.node`, синхронизируйте корневую запись lockfile командой `npm install --package-lock-only` на выбранной версии Node.js. Проект включает `engine-strict` через `.npmrc`.
+## Локальный запуск
 
-Для проверки на рабочей машине выполните `npm run lint`, `npm test` и `npm run build`. Для Alpine выполните `docker build --no-cache --progress=plain -t omny-frontend:ci .`. Отдельный CI-прогон открывает страницу входа в собранном образе и проверяет переключение языка с русского на английский и сохранение выбора после обновления страницы. Браузерный тест написан на Go и управляет Chrome через ChromeDriver. Запрос периодов времени в этом тесте использует тестовые данные. При работающих контейнере и ChromeDriver тест запускается командой `FRONTEND_URL=http://127.0.0.1:18080 go test -v verify/browser_test.go`.
+Запустите OmnyServer и [создайте пользователя](../OmnyDeploy/README.md#первый-запуск). Версия Node.js указана в `.nvmrc`.
 
-## Что дальше
+```sh
+cd OmnyFrontend
+nvm install
+nvm use
+npm ci
+OMNY_SERVER_ORIGIN=http://127.0.0.1:8080 \
+OMNY_LOGS_ORIGIN=http://127.0.0.1:8083 npm run dev
+```
 
-Аутентификация/RBAC, дашборды и виджеты, карты сети, отчёты/SLA, темы,
-realtime-обновления через WebSocket, экраны конфигурации (триггеры, действия).
+Откройте адрес из вывода Vite, обычно `http://localhost:5173`. На стенде адрес по умолчанию — `http://localhost:808`. После входа откройте «Хосты», выберите хост и проверьте историю его элементов.
 
-Статус: ядро реализовано. Задача: `../OmnyDocs/task/6.task_OmnyFrontend.md`
+## Маршрутизация запросов
+
+Vite принимает полные URL в `OMNY_SERVER_ORIGIN` и `OMNY_LOGS_ORIGIN`. В контейнере nginx задайте адреса без схемы, например `OMNY_SERVER_ADDRESS=omny-server:8080` и `OMNY_LOGS_ADDRESS=omny-logs:8080`.
+
+* Запросы `/api/v1/logs` и `/api/v1/logs/` идут только в OmnyLogs. Остальной API и `/ws` обслуживает OmnyServer.
+* Успешный ответ с пустым списком означает, что по фильтру записей нет. HTTP 401 требует повторного входа.
+* При отключённом маршруте интерфейс получает HTTP 503 с кодом `logs_unavailable`. Проверьте адрес, перезапустите Vite или пересоздайте контейнер и нажмите «Повторить».
+
+## Проверка и сборка
+
+В каталоге OmnyFrontend выполните `npm run lint`, `npm test` и `npm run build`. Результат сборки находится в `dist/`. Для проверки маршрутов Vite, preview и nginx выполните из корня репозитория
+
+```sh
+docker build -t omny-frontend:local OmnyFrontend
+FRONTEND_IMAGE=omny-frontend:local node OmnyFrontend/verify/log-routing.mjs
+```
+
+[Настройка Compose и Helm](../OmnyDocs/settings/08_OmnyFrontend.md)

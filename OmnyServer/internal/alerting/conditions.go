@@ -1,4 +1,3 @@
-// Package alerting реализует сопоставление событий с действиями и создание уведомлений.
 package alerting
 
 import (

@@ -1,4 +1,3 @@
-// Package worker управляет лизингом worker'а и шардированием опроса.
 package worker
 
 import (

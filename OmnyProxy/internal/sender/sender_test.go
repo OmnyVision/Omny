@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
+	"omny.dev/pkg/protocol"
 	pb "omny.dev/proto/proxy/v1"
 	"omny.dev/proxy/internal/model"
 )
@@ -69,5 +71,47 @@ func TestFinalAckDeadlineAndAddress(t *testing.T) {
 		if !proto.Equal(<-r.frames, e.Fragment(batch)) {
 			t.Fatal("wire data changed")
 		}
+	}
+}
+
+func TestSendEntriesRejectsLogBeforeDial(t *testing.T) {
+	listener := bufconn.Listen(1 << 20)
+	var dials atomic.Int32
+	conn, err := grpc.NewClient("passthrough:///proxy", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			dials.Add(1)
+			return listener.DialContext(ctx)
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	server := grpc.NewServer()
+	defer server.Stop()
+	r := &receiver{frames: make(chan *pb.ProxyData, 4)}
+	pb.RegisterProxyServiceServer(server, r)
+	go server.Serve(listener)
+	metric := model.Entry{Value: model.Value{SampleID: "metric"}}
+	line := model.Entry{Log: &protocol.LogEntry{SampleID: "log", Message: "fixture"}}
+	for _, batch := range [][]model.Entry{{line}, {metric, line}, {line, metric}} {
+		fresh := New("unused", time.Second)
+		if ack, err := fresh.SendEntries(t.Context(), "blocked", batch); err == nil || ack != nil || fresh.conn != nil {
+			t.Fatal(ack, err, fresh.conn)
+		}
+		s := &Sender{client: pb.NewProxyServiceClient(conn), timeout: time.Second}
+		if ack, err := s.SendEntries(t.Context(), "blocked", batch); err == nil || ack != nil {
+			t.Fatal(ack, err)
+		}
+	}
+	if dials.Load() != 0 || len(r.frames) != 0 {
+		t.Fatal(dials.Load(), len(r.frames))
+	}
+	s := &Sender{client: pb.NewProxyServiceClient(conn), timeout: time.Second}
+	ack, err := s.SendEntries(t.Context(), "metric", []model.Entry{metric})
+	if err != nil || ack.GetBatchId() != "metric" {
+		t.Fatal(ack, err)
+	}
+	if frame := <-r.frames; len(frame.Logs) != 0 || len(frame.Values) != 1 || frame.Values[0].SampleId != "metric" {
+		t.Fatal(frame)
 	}
 }

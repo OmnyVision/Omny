@@ -1,5 +1,3 @@
-// Package lld реализует low-level discovery: извлечение макросов, фильтры,
-// overrides, материализацию и grace period.
 package lld
 
 import (

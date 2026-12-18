@@ -129,8 +129,8 @@ func (t *Trapper) handleActiveChecks(reply protocol.Reply, line []byte) {
 			data[i].ItemID = 0
 		}
 	}
-	_, _, logs := t.schedule.LogHost(req.Host)
-	reply.JSON(protocol.ActiveChecksResponse{SupportsLogResults: logs, Response: "success", SupportsSampleResults: true, Data: data})
+	_, _, assigned, routed := t.schedule.LogHost(req.Host)
+	reply.JSON(protocol.ActiveChecksResponse{SupportsLogResults: assigned && routed, Response: "success", SupportsSampleResults: true, Data: data})
 }
 
 func (t *Trapper) handleData(reply protocol.Reply, line []byte) {
@@ -214,11 +214,14 @@ func (t *Trapper) handleLogs(reply protocol.Reply, line []byte) {
 		}
 		seen[l.SampleID] = true
 	}
-	host, version, ok := t.schedule.LogHost(req.Host)
+	host, version, assigned, routed := t.schedule.LogHost(req.Host)
 	ack := protocol.InfoResponse{BatchID: req.BatchID, Response: "success"}
 	for _, l := range req.Data {
 		r := protocol.SampleResult{SampleID: l.SampleID, Status: "retry", Reason: "assignment_unavailable"}
-		if ok {
+		if assigned && !routed {
+			r.Reason = "log_route_unavailable"
+		}
+		if assigned && routed {
 			if l.Host != "" && l.Host != req.Host {
 				r.Status = "rejected"
 				r.Reason = "source_mismatch"

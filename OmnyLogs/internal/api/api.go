@@ -48,13 +48,14 @@ func Handler(db *pgxpool.Pool, secret string, timeout time.Duration, exists func
 			respond(w, 401, contract.NewError(contract.CodeUnauthorized, "missing token"))
 			return
 		}
-		_, err := jwt.Parse(token, func(*jwt.Token) (any, error) { return key, nil }, jwt.WithValidMethods([]string{"HS256"}))
+		parsed, err := jwt.Parse(token, func(*jwt.Token) (any, error) { return key, nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 		if err != nil {
 			respond(w, 401, contract.NewError(contract.CodeUnauthorized, "invalid token"))
 			return
 		}
+		expires, _ := parsed.Claims.GetExpirationTime()
 		q := r.URL.Query()
-		host, err := strconv.ParseUint(q.Get("hostid"), 10, 64)
+		host, err := strconv.ParseUint(q.Get("hostid"), 10, 63)
 		if err != nil || host == 0 {
 			respond(w, 400, contract.NewError(contract.CodeInvalidRequest, "hostid required"))
 			return
@@ -78,6 +79,10 @@ func Handler(db *pgxpool.Pool, secret string, timeout time.Duration, exists func
 				respond(w, 503, contract.NewError(contract.CodeInternal, "host catalogue unavailable"))
 				return
 			}
+			if !time.Now().Before(expires.Time) {
+				respond(w, 401, contract.NewError(contract.CodeUnauthorized, "expired token"))
+				return
+			}
 			if !present {
 				respond(w, 200, store.Page{})
 				return
@@ -87,6 +92,17 @@ func Handler(db *pgxpool.Pool, secret string, timeout time.Duration, exists func
 		if err != nil {
 			slog.Error("query logs failed", "error", err)
 			respond(w, 500, contract.NewError(contract.CodeInternal, "query logs failed"))
+			return
+		}
+		if exists != nil {
+			present, err := exists(ctx, host)
+			if err != nil || !present {
+				respond(w, 503, contract.NewError(contract.CodeInternal, "catalogue changed"))
+				return
+			}
+		}
+		if !time.Now().Before(expires.Time) {
+			respond(w, 401, contract.NewError(contract.CodeUnauthorized, "expired token"))
 			return
 		}
 		slog.Info("query logs", "hostid", host, "offset", filter.Offset, "returned", len(page.Result))

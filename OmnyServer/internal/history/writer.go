@@ -102,7 +102,9 @@ func prepare(batch string, samples []store.Sample) ([]store.Sample, error) {
 	seen := make(map[string]int)
 	unique := make([]store.Sample, 0, len(samples))
 	for _, s := range samples {
-		if !validID(s.ID) || (batch == "") != (s.ID == "") {
+		if ns, ok := protocol.ParseLogID(s.ID); ok && ns.Installation != "" && batch != "" {
+			s.Reason = "sample_id_conflict"
+		} else if !validID(s.ID) || (batch == "") != (s.ID == "") {
 			return nil, errors.New("invalid sample ID")
 		}
 		if s.ID != "" {

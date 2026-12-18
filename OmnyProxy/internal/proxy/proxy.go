@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"google.golang.org/grpc/status"
 
 	pb "omny.dev/proto/proxy/v1"
 	"omny.dev/proxy/internal/config"
@@ -21,12 +22,36 @@ import (
 )
 
 // Обмен снимками и подтверждениями с сервером.
-type serverClient interface {
+type configClient interface {
 	GetConfig(context.Context, *pb.ProxyConfigRequest) (*pb.ProxyConfig, error)
+}
+type logClient interface {
 	SendLogs(context.Context, string, string, []model.Entry) (*pb.SendDataResponse, error)
-	SendEntries(context.Context, string, []model.Entry) (*pb.SendDataResponse, error)
+}
+type metricClient interface {
+	SendMetrics(context.Context, string, []model.Metric) (*pb.SendDataResponse, error)
+}
+
+type serverClient interface {
+	configClient
+	metricClient
+	logClient
 	Close()
 }
+
+func sendMetrics(ctx context.Context, client metricClient, part *spool.Batch) (*pb.SendDataResponse, error) {
+	metrics, err := model.Metrics(part.Entries)
+	if err != nil {
+		return nil, err
+	}
+	return client.SendMetrics(ctx, part.ID, metrics)
+}
+
+const (
+	logAttemptTimeout = 2 * time.Second
+	logRetryInterval  = 5 * time.Second
+	logFlushBudget    = 2 * logAttemptTimeout
+)
 
 type Proxy struct {
 	cfg                   config.Config
@@ -39,6 +64,12 @@ type Proxy struct {
 	mu                    sync.Mutex
 	failures, lastSuccess int64
 	pollFailures          int64
+
+	// Owned by the flush loop.
+	logRetry        logRetryPolicy
+	logSegment      uint64
+	logParts        []*spool.Batch
+	reportedNoRoute bool
 }
 
 type Status struct {
@@ -161,48 +192,120 @@ func (p *Proxy) flush(ctx context.Context) error {
 		return nil
 	}
 	seen := make(map[uint64]bool)
+	queuedLogs := false
+	var deliveryErr error
 	for range 8 {
-		batch, err := p.spool.Next()
-		if err != nil || batch == nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if seen[batch.Segment] {
+		batch, err := p.spool.NextUnseen(seen)
+		if err != nil {
+			return err
+		}
+		if batch == nil {
 			break
 		}
 		seen[batch.Segment] = true
-		addr := p.schedule.LogsAddress()
-		parts := []*spool.Batch{batch}
-		if addr != "" {
-			parts = batch.Routes()
-		}
-		var deliveryErr error
-		for _, part := range parts {
-			send := p.sender.SendEntries
-			if addr != "" && part.Entries[0].Log != nil {
-				send = func(ctx context.Context, id string, entries []model.Entry) (*pb.SendDataResponse, error) {
-					return p.sender.SendLogs(ctx, addr, id, entries)
-				}
-			}
-			ack, sendErr := send(ctx, part.ID, part.Entries)
-			if sendErr != nil {
-				deliveryErr = errors.Join(deliveryErr, sendErr)
+		for _, part := range batch.Routes() {
+			if part.IsLogs() {
+				queuedLogs = true
 				continue
 			}
-			if err = p.spool.Apply(part, ack); err != nil {
-				return err
+			ack, err := sendMetrics(ctx, p.sender, part)
+			if err != nil {
+				deliveryErr = err
+				continue
 			}
-			for _, r := range ack.Results {
-				if r.Status == pb.SampleResult_stored {
-					p.mu.Lock()
-					p.lastSuccess = time.Now().Unix()
-					p.mu.Unlock()
-					break
-				}
+			if _, err := p.apply(part, ack); err != nil {
+				return err
 			}
 		}
 		if deliveryErr != nil {
-			return deliveryErr
+			break
 		}
 	}
-	return nil
+	return errors.Join(deliveryErr, p.flushLogs(ctx, queuedLogs))
+}
+
+func (p *Proxy) flushLogs(ctx context.Context, queuedLogs bool) error {
+	deadline := time.Now().Add(logFlushBudget)
+	seen := make(map[uint64]bool)
+	if len(p.logParts) > 0 {
+		seen[p.logSegment] = true
+	}
+	var retryErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(retryErr, err)
+		}
+		addr := p.schedule.LogsAddress()
+		now := time.Now()
+		p.logRetry.useAddress(addr, now)
+		if addr == "" {
+			if queuedLogs && !p.reportedNoRoute {
+				p.log.Warn().Msg("proxy logs queued without an OmnyLogs route")
+				p.reportedNoRoute = true
+			}
+			break
+		}
+		p.reportedNoRoute = false
+		attemptDeadline := now.Add(logAttemptTimeout)
+		if now.Before(p.logRetry.endpointReadyAt) || attemptDeadline.After(deadline) {
+			break
+		}
+		if len(p.logParts) == 0 {
+			if len(seen) == 8 {
+				break
+			}
+			batch, err := p.spool.NextAfter(p.logSegment, seen)
+			if err != nil || batch == nil {
+				return errors.Join(retryErr, err, ctx.Err())
+			}
+			p.logSegment = batch.Segment
+			seen[p.logSegment] = true
+			for _, part := range batch.Routes() {
+				if part.IsLogs() {
+					p.logParts = append(p.logParts, part)
+				}
+			}
+			continue
+		}
+		part := p.logParts[0]
+		key := assignmentOf(part)
+		// Keep any parts beyond this pass's budget for the next pass.
+		p.logParts[0] = nil
+		p.logParts = p.logParts[1:]
+		if !p.logRetry.ready(key, now) {
+			continue
+		}
+		logCtx, cancel := context.WithDeadline(ctx, attemptDeadline)
+		ack, err := p.sender.SendLogs(logCtx, addr, part.ID, part.Entries)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(retryErr, ctx.Err())
+			}
+			p.logRetry.transportFailed(time.Now())
+			return errors.Join(retryErr, fmt.Errorf("OmnyLogs delivery failed (%s), retry delayed %s", status.Code(err), logRetryInterval))
+		}
+		applied, err := p.apply(part, ack)
+		if err != nil {
+			return errors.Join(retryErr, err)
+		}
+		p.logRetry.acknowledged(key, time.Now(), applied.Pending != 0)
+		if applied.Pending != 0 && retryErr == nil {
+			retryErr = fmt.Errorf("OmnyLogs assignment acknowledgement incomplete, retry delayed %s", logRetryInterval)
+		}
+	}
+	return errors.Join(retryErr, ctx.Err())
+}
+
+func (p *Proxy) apply(part *spool.Batch, ack *pb.SendDataResponse) (spool.Applied, error) {
+	applied, err := p.spool.ApplyResults(part, ack)
+	if err == nil && applied.Stored > 0 {
+		p.mu.Lock()
+		p.lastSuccess = time.Now().Unix()
+		p.mu.Unlock()
+	}
+	return applied, err
 }

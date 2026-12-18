@@ -10,8 +10,6 @@ import (
 	"omny.dev/server/internal/model"
 )
 
-// --- LLD rules ---
-
 func (s *Server) listLLDRules(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -134,8 +132,6 @@ func (s *Server) listLLDRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": out})
 }
-
-// --- Prototypes / filters / overrides ---
 
 func (s *Server) listItemPrototypes(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
@@ -288,8 +284,6 @@ func (s *Server) createLLDOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"result": created})
 }
-
-// --- Discovered objects ---
 
 func (s *Server) listDiscoveredObjects(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {

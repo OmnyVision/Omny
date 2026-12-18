@@ -57,7 +57,7 @@ func waitFor(t *testing.T, session, condition string) {
 	t.Fatalf("страница не перешла в ожидаемое состояние: %s", condition)
 }
 
-func openBrowser(t *testing.T) string {
+func openBrowser(t *testing.T) (string, string) {
 	t.Helper()
 	target, err := url.ParseRequestURI(os.Getenv("FRONTEND_URL"))
 	if err != nil || target.Host == "" {
@@ -85,17 +85,17 @@ func openBrowser(t *testing.T) string {
 		t.Fatalf("ChromeDriver не вернул идентификатор сессии: %s", reply)
 	}
 	session := driver + "/session/" + browser.SessionID
-	t.Cleanup(func() { command(t, "DELETE", session, nil) })
+	t.Cleanup(func() { command(t, "DELETE", session, map[string]string{}) })
 	command(t, "POST", session+"/url", map[string]string{"url": frontend.URL + "/login"})
-	return session
+	return session, frontend.URL
 }
 
 // Проверка формы входа и сохранения языка в собранном фронтенде.
 func TestFrontendLanguage(t *testing.T) {
-	session := openBrowser(t)
+	session, origin := openBrowser(t)
 	waitFor(t, session, `return [...document.querySelectorAll('button')].some(b => b.offsetWidth && b.textContent.trim() === 'Войти')`)
 	command(t, "POST", session+"/execute/sync", map[string]any{"script": "localStorage.setItem('omny-token','frontend-smoke')", "args": []string{}})
-	command(t, "POST", session+"/url", map[string]string{"url": frontend.URL + "/time-periods"})
+	command(t, "POST", session+"/url", map[string]string{"url": origin + "/time-periods"})
 	waitFor(t, session, `return document.querySelector('h1')?.innerText === 'Периоды времени'`)
 	command(t, "POST", session+"/execute/sync", map[string]any{"script": `
 		const select = document.querySelector('select[aria-label="Язык"]')
@@ -111,7 +111,7 @@ func TestFrontendLanguage(t *testing.T) {
 var hostDetailScenario string
 
 func TestHostDetailLatestSelection(t *testing.T) {
-	session := openBrowser(t)
+	session, _ := openBrowser(t)
 	command(t, "POST", session+"/execute/sync", map[string]any{"script": "localStorage.setItem('omny-lang','en')", "args": []string{}})
 	command(t, "POST", session+"/refresh", map[string]string{})
 	waitFor(t, session, "return !!document.querySelector('form button')")

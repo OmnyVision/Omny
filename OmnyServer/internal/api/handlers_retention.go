@@ -8,8 +8,6 @@ import (
 	"omny.dev/server/internal/model"
 )
 
-// --- Retention policies ---
-
 func (s *Server) listRetentionPolicies(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {
 		return
@@ -82,8 +80,6 @@ func (s *Server) deleteRetentionPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// --- Retention bindings ---
 
 func (s *Server) listRetentionBindings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireStore(w) {

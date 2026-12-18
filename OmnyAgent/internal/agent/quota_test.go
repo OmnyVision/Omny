@@ -41,7 +41,7 @@ func checkQuotaResume(t *testing.T, restart bool) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	cfg := reviewConfigCase1()
+	cfg := logTestConfig()
 	cfg.Logs.Sources[0].Path = path
 	cfg.Logs.Sources = append(cfg.Logs.Sources, cfg.Logs.Sources[0])
 	cfg.Logs.Sources[1].Name, cfg.Logs.Sources[1].Path = "quiet", quiet
@@ -161,7 +161,7 @@ func TestQuotaRetryKeepsOriginalTimestamp(t *testing.T) {
 			if err := os.WriteFile(path, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			cfg := reviewConfigCase1()
+			cfg := logTestConfig()
 			cfg.Logs.Sources[0].Path = path
 			var q *outbox.Store
 			var c *LogCollector

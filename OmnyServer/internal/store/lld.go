@@ -9,8 +9,6 @@ import (
 	"omny.dev/server/internal/model"
 )
 
-// --- LLD rules ---
-
 const lldRuleColumns = `lld_ruleid, hostid, name, key_, type, delay, status, grace_period, created_at, updated_at`
 
 func scanLLDRule(row pgx.Row) (model.LLDRule, error) {
@@ -81,8 +79,6 @@ func (p *Postgres) DeleteLLDRule(ctx context.Context, id uint64) error {
 	return nil
 }
 
-// --- Item prototypes ---
-
 func (p *Postgres) ListItemPrototypes(ctx context.Context, ruleID uint64) ([]model.ItemPrototype, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT prototypeid, lld_ruleid, name, key_, type, value_type, delay, units, history, trends
@@ -120,8 +116,6 @@ func (p *Postgres) DeleteItemPrototype(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Trigger prototypes ---
 
 func (p *Postgres) ListTriggerPrototypes(ctx context.Context, ruleID uint64) ([]model.TriggerPrototype, error) {
 	rows, err := p.pool.Query(ctx, `
@@ -161,8 +155,6 @@ func (p *Postgres) DeleteTriggerPrototype(ctx context.Context, id uint64) error 
 	return nil
 }
 
-// --- Filters ---
-
 func (p *Postgres) ListLLDFilters(ctx context.Context, ruleID uint64) ([]model.LLDFilter, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT filterid, lld_ruleid, macro, operator, pattern
@@ -200,8 +192,6 @@ func (p *Postgres) DeleteLLDFilter(ctx context.Context, id uint64) error {
 	}
 	return nil
 }
-
-// --- Overrides ---
 
 func (p *Postgres) ListLLDOverrides(ctx context.Context, ruleID uint64) ([]model.LLDOverride, error) {
 	rows, err := p.pool.Query(ctx, `
@@ -256,8 +246,6 @@ func (p *Postgres) DeleteLLDOverride(ctx context.Context, id uint64) error {
 	return nil
 }
 
-// --- Discovered objects ---
-
 func (p *Postgres) ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT id, lld_ruleid, discovery_key, macro_values, generation, first_seen, last_seen, state
@@ -302,8 +290,6 @@ func (p *Postgres) UpdateDiscoveredObjectState(ctx context.Context, id uint64, s
 	_, err := p.pool.Exec(ctx, `UPDATE discovered_objects SET state = $1 WHERE id = $2`, state, id)
 	return err
 }
-
-// --- Runs ---
 
 func (p *Postgres) CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error) {
 	err := p.pool.QueryRow(ctx, `

@@ -3,11 +3,11 @@ package config
 import (
 	"encoding/hex"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 
 	shared "omny.dev/pkg/config"
+	"omny.dev/pkg/protocol"
 )
 
 // Config — псевдоним общей конфигурации сервера.
@@ -15,6 +15,7 @@ type Config struct {
 	shared.Server          `yaml:",inline"`
 	AgentLogCertificates   map[string][]string     `yaml:"agent_log_certificates"`
 	AgentLogsAddresses     map[string]string       `yaml:"agent_logs_addresses"`
+	LogsAccessEpoch        int64                   `yaml:"logs_access_epoch"`
 	LogsControlListen      string                  `yaml:"logs_control_listen"`
 	LogsTLS                *shared.TLS             `yaml:"logs_tls"`
 	LogsControlFingerprint string                  `yaml:"logs_control_fingerprint"`
@@ -62,6 +63,9 @@ func (c Config) Validate() error {
 	if err := c.Server.Validate(); err != nil {
 		return err
 	}
+	if c.LogsAccessEpoch < 0 {
+		return fmt.Errorf("invalid logs_access_epoch")
+	}
 	if (c.LogsControlListen != "") != (c.LogsTLS != nil) || (c.LogsTLS != nil && c.LogsControlFingerprint == "") {
 		return fmt.Errorf("logs_control_listen, logs_tls and logs_control_fingerprint are required for a separate logs listener")
 	}
@@ -80,8 +84,7 @@ func (c Config) Validate() error {
 		trusted = c.IngestSources
 	}
 	for host, address := range c.AgentLogsAddresses {
-		h, port, err := net.SplitHostPort(address)
-		if host == "" || h == "" || port == "" || err != nil {
+		if host == "" || !protocol.ValidLogAddress(address) {
 			return fmt.Errorf("invalid agent log address for %q", host)
 		}
 		matched := false
@@ -99,6 +102,9 @@ func (c Config) Validate() error {
 	ids := make(map[uint64]string)
 	names := make(map[string]uint64)
 	for fingerprint, b := range c.ProxyBindings {
+		if b.LogsAddress != "" && !protocol.ValidLogAddress(b.LogsAddress) {
+			return fmt.Errorf("invalid proxy log address for %q", b.Name)
+		}
 		raw, err := hex.DecodeString(fingerprint)
 		if err != nil || len(raw) != 32 || strings.ToLower(fingerprint) != fingerprint || b.Name == "" || b.ID == 0 || b.ID > 1<<63-1 {
 			return fmt.Errorf("invalid proxy binding %q", b.Name)

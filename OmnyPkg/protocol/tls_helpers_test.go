@@ -109,7 +109,6 @@ func TestCertificateModeHandshake(t *testing.T) {
 	}
 }
 
-// TestUnencryptedReturnsNil проверяет, что unencrypted-режим не создаёт TLS-конфиг.
 func TestUnencryptedReturnsNil(t *testing.T) {
 	cfg, err := ServerTLSConfig(ModeUnencrypted, PSK{}, nil)
 	if err != nil {
@@ -127,7 +126,6 @@ func TestUnencryptedReturnsNil(t *testing.T) {
 	}
 }
 
-// TestResolveSecret проверяет чтение секрета из файла и env.
 func TestResolveSecret(t *testing.T) {
 	dir := t.TempDir()
 	file := dir + "/psk.secret"

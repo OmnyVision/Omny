@@ -129,4 +129,4 @@ ORDER BY collector, h.hostid, i.itemid;
 ## 7. Что ещё не реализовано
 
 JSON-протокол совместимости с Zabbix Proxy, internal-элементы
-`omny[proxy,queue]` — см. [issue/](issue/).
+`omny[proxy,queue]`.

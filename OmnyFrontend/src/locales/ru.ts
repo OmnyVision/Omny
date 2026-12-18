@@ -181,6 +181,8 @@ export const ru = {
     'logs.time': 'ВРЕМЯ',
     'logs.severity': 'УРОВЕНЬ',
     'logs.message': 'СООБЩЕНИЕ',
+    'logs.unavailable': 'Журналы временно недоступны',
+    'logs.emptyPage': 'На этой странице нет записей',
     'logs.noLogs': 'Нет логов',
     'logs.noLogsDescription': 'Логи появятся, когда агент начнёт их передавать.',
     'logs.prev': '← Назад',

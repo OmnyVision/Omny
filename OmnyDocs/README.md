@@ -41,8 +41,7 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 Также сервер выполняет **simple checks** (проверка TCP-порта) и собирает **internal**
 метрики самого Omny.
 
-Типы элементов, которые ещё не реализованы (SNMP, HTTP, JMX, calculated/aggregate и др.)
-— см. [docs_monitoring.md](docs_monitoring.md) и [issue/issue_02_backlog.md](issue/issue_02_backlog.md).
+Поддерживаемые типы элементов описаны в [руководстве по мониторингу](docs_monitoring.md).
 
 ---
 
@@ -171,28 +170,12 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 - [OmnyFrontend](settings/08_OmnyFrontend.md)
 - [Развёртывание на ВМ](settings/09_OmnyDeploy_VM.md)
 - [Алертинг и шаблоны](settings/10_Alerting_Templates.md)
-
-### Релизы и задачи
-
-- [Release Notes v0.1.0](release-notes/01_RELEASE_NOTES_2026-11-13.md)
-- [Changelog](release-notes/02_CHANGELOG_2026-11-14.md)
-- [Hardening (план аудита)](release-notes/03_HARDENING_2026-11-14.md)
-- [Frontend UX improvements](release-notes/04_FRONTEND_2026-11-15.md)
-- [Алертинг, шаблоны, типы элементов, БД и эскалации](release-notes/05_RELEASE_NOTES_2026-11-16.md)
-- [Корреляция событий, периоды времени и подавление оповещений](release-notes/06_RELEASE_NOTES_2026-11-17.md)
-- [Обнаружение объектов (LLD)](release-notes/07_RELEASE_NOTES_2026-11-18.md)
-- [Актуальные выпуски Omny](https://github.com/OmnyVision/Omny/releases)
-- [Задачи проекта](https://github.com/OmnyVision/Omny/issues)
-- [Issue: Алертинг](issue/issue_01_alerting.md)
-- [Issue: Бэклог](issue/issue_02_backlog.md)
-- [Issue: LLD и импорт XML](issue/issue_03_lld_xml_import.md)
-- [Issue: TLS/PSK](issue/issue_04_tls_psk.md)
-- [Issue: Production hardening](issue/issue_05_production_hardening.md)
+- [OmnyLogs](settings/11_OmnyLogs.md)
 
 ---
 
 ## Быстрый старт
 
-Из корня монорепозитория выполните [инструкцию запуска](../README.md#локальный-запуск). Перед запуском задайте собственные `POSTGRES_PASSWORD` и `JWT_SECRET`. Затем [создайте администратора](../OmnyDeploy/README.md#первый-запуск).
+Выберите [локальный запуск](../README.md#локальный-запуск) или [установку на стенде](../OmnyDeploy/README.md#запуск-на-стенде). Перед запуском задайте собственные `POSTGRES_PASSWORD` и `JWT_SECRET`. Затем [создайте администратора](../OmnyDeploy/README.md#первый-запуск).
 
 Для установки на нескольких машинах см. [развёртывание на ВМ](settings/09_OmnyDeploy_VM.md).

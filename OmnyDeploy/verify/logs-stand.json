@@ -1,0 +1,17 @@
+{
+  "release": {
+    "tag": "v0.2.0",
+    "revision": "a70bdc3b23f41d1c420e0ea95c989eb831315e53",
+    "image_tag": "is34-v020"
+  },
+  "stage4": {
+    "revision": "343ae480e0f6f0931f848f24bbf178e2d6cb9446",
+    "server": "omny-server:logs-stage4",
+    "logs": "omny-logs:stage4"
+  },
+  "legacy_readers": [
+    {"schema": 5, "revision": "a3f1009a1334df4a3fa6c74ff79ed0a74f05fc0b", "image_tag": "is34-base"},
+    {"schema": 6, "revision": "aac67c6dc55e64d79000824f79e3d61b2a9b8a0d", "image_tag": "is35-schema6"}
+  ],
+  "tools": ["go", "docker", "openssl", "python3", "node", "snmptrap", "chromedriver"]
+}

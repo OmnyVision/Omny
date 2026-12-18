@@ -23,6 +23,8 @@ import (
 // Scheduler реализует активный режим: периодически запрашивает у сервера
 // список активных проверок и отправляет собранные значения.
 type Scheduler struct {
+	autonomous   bool
+	permit       protocol.LogPermit
 	serverActive string
 	hostname     string
 	hostMetadata string
@@ -72,7 +74,7 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		}
 		direct = func(req, out any) error { return roundTrip(addr, 3*time.Second, transport, cfg.ActiveFormat, req, out) }
 	}
-	return &Scheduler{directAddress: cfg.Logs.Address, exchangeLogs: direct,
+	return &Scheduler{autonomous: cfg.Logs.Autonomous, directAddress: cfg.Logs.Address, exchangeLogs: direct,
 		serverActive: cfg.ServerActive,
 		hostname:     cfg.Hostname,
 		hostMetadata: cfg.HostMetadata,
@@ -107,6 +109,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 				}
 			}
 		})
+	}
+	if s.exchangeLogs != nil {
+		loop(5*time.Second, func() { s.renewForDelivery(ctx) })
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
 	loop(time.Second, func() { s.collect(ctx) })
@@ -195,6 +200,9 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 	}
 	s.checks = next
 	s.state = state
+	if state.LogRoute != routeDirect {
+		s.permit = protocol.LogPermit{}
+	}
 	s.mu.Unlock()
 	if state != previousState && state.LogRoute == routeConflict {
 		s.log.Warn().Str("log_route_reason", state.LogRouteReason).Msg("log delivery blocked by active schedule")
@@ -276,17 +284,24 @@ func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, va
 	return store.Append(ctx, kind, id, b, pos, end)
 }
 func (s *Scheduler) deliver(ctx context.Context, kind string) error {
-	if s.transport(kind) == nil {
+	transport, allowed := s.transport(kind)
+	if transport == nil {
 		return nil
 	}
 	d, budget := envelope(s.hostname, kind, sampleID())
-	rows, err := s.store.Pending(ctx, kind, budget)
+	var rows []outbox.Record
+	var err error
+	if kind == "log data" {
+		rows, err = s.store.PendingLogs(ctx, budget, allowed)
+	} else {
+		rows, err = s.store.Pending(ctx, kind, budget)
+	}
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	// Admission after Pending pins this batch to its transport across refreshes.
-	exchange := s.transport(kind)
-	if exchange == nil {
+	// Recheck admission after SQLite I/O and pin the selected transport through Apply.
+	exchange, current := s.transport(kind)
+	if exchange == nil || allowed != "" && current != allowed {
 		return nil
 	}
 	if err = s.store.Attempt(ctx, rows); err != nil {

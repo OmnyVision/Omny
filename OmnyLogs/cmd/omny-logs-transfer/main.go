@@ -1,4 +1,3 @@
-// Transfers legacy VM logs between separate PostgreSQL databases.
 package main
 
 import (
