@@ -24,6 +24,7 @@
       <p>
         <a href="#локальный-запуск">Быстрый старт</a> ·
         <a href="OmnyDocs/README.md">Документация</a> ·
+        <a href="OmnyDocs/docs_roadmap.md">Дорожная карта</a> ·
         <a href="https://github.com/OmnyVision/Omny/releases/latest">Последний релиз</a>
       </p>
     </td>
@@ -79,6 +80,10 @@ docker compose ps
 | [OmnyPkg](OmnyPkg/README.md) и [OmnyProto](OmnyProto/README.md) | Общие Go-пакеты и gRPC-контракты сервисов |
 | [OmnyDeploy](OmnyDeploy/README.md) | Docker Compose, Helm-чарт, конфигурации и скрипты настройки мониторинга |
 | [OmnyDocs](OmnyDocs/README.md) | Архитектура, справочник API и руководства по компонентам |
+
+## Развитие Omny
+
+[Дорожная карта](OmnyDocs/docs_roadmap.md) описывает этапы и сценарии проверки. В [целевой архитектуре](OmnyDocs/docs_target_architecture.md) показано, как связать распределённый сбор, хранение и анализ инцидентов. Устройство выпущенной версии описано в [обзоре архитектуры](OmnyDocs/Architecture.md).
 
 ## Участие в разработке
 
