@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -91,11 +92,11 @@ func TestQuotaAppendRollback(t *testing.T) {
 	s := localStore(t, ":memory:")
 	ctx := t.Context()
 	p := Position{"app", "g", 0}
-	if err := s.StartSource(ctx, p); err != nil {
+	if err := s.Initialize(ctx, p, sha256.Sum256(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	call := func(id string, from Position, data []byte) error {
-		return s.Append(ctx, "log data", id, data, &from, from.Offset+1)
+		return s.Append(ctx, "log data", id, data, &LogBoundary{From: from}, from.Offset+1)
 	}
 	if err := call("a", p, payloadOfSize(500)); err != nil {
 		t.Fatal(err)

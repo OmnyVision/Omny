@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -332,9 +333,10 @@ func TestDoubleRotationAndCallbackRetry(t *testing.T) {
 	var got []string
 	read := func() {
 		t.Helper()
-		err := reader.ReadNew(t.Context(), func(p outbox.Position, end int64, line string) error {
+		err := reader.ReadNew(t.Context(), func(record logtail.Line) error {
+			line := record.Message()
 			got = append(got, line)
-			return s.Append(t.Context(), "log data", sampleID(), []byte("{}"), &p, end)
+			return s.Append(t.Context(), "log data", sampleID(), []byte("{}"), &record.Boundary, record.End)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -346,7 +348,7 @@ func TestDoubleRotationAndCallbackRetry(t *testing.T) {
 	write(path+".1", "B\n")
 	write(path, "C\n")
 	sentinel := errors.New("temporary")
-	if err := reader.ReadNew(t.Context(), func(outbox.Position, int64, string) error { return sentinel }); err != sentinel {
+	if err := reader.ReadNew(t.Context(), func(logtail.Line) error { return sentinel }); err != sentinel {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -411,6 +413,11 @@ func TestLogLargerThanQueueDoesNotBlockNextLine(t *testing.T) {
 	if err = collector.read(ctx, reader); !errors.Is(err, outbox.ErrQueueQuota) {
 		t.Fatalf("expected queue quota, got %v", err)
 	}
+	reader.Close()
+	p, w, e := s.Checkpoint(ctx, "host\x00source\x00"+path)
+	if e != nil || p.Offset != 792 || w == nil || *w != sha256.Sum256([]byte(strings.Repeat("y", 127)+"\n")) {
+		t.Fatal(p, e)
+	}
 	filler, err := s.Pending(ctx, "agent data", 512)
 	if err != nil {
 		t.Fatal(err)
@@ -430,6 +437,12 @@ func TestLogLargerThanQueueDoesNotBlockNextLine(t *testing.T) {
 	if err = json.Unmarshal(rows[0].Payload, &msg); err != nil || msg.Message != "short" {
 		t.Fatal(msg, err)
 	}
+	reader.Close()
+	writeLogFile(t, path, "new\n")
+	if err = collector.read(ctx, reader); err != nil {
+		t.Fatal(err)
+	}
+	assertLogMessages(t, s, "short", "new")
 	var skipped int
 	if err = db.QueryRow("SELECT count(*) FROM skips WHERE reason='record_too_large'").Scan(&skipped); err != nil || skipped != 2 {
 		t.Fatal(skipped, err)

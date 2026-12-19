@@ -50,6 +50,16 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			clock INTEGER NOT NULL, ns INTEGER NOT NULL)`,
 		`CREATE TRIGGER IF NOT EXISTS clear_deferred_log_time AFTER UPDATE OF generation,position ON cursor
 			BEGIN DELETE FROM deferred_log_time WHERE source=OLD.source; END`,
+		`CREATE TABLE IF NOT EXISTS cursor_fingerprint(
+			source TEXT PRIMARY KEY,generation TEXT NOT NULL,position INTEGER NOT NULL,
+			version INTEGER NOT NULL,length INTEGER NOT NULL,digest BLOB NOT NULL) WITHOUT ROWID`,
+		`CREATE TABLE IF NOT EXISTS deferred_log_line(
+			source TEXT PRIMARY KEY,generation TEXT NOT NULL,position INTEGER NOT NULL,
+			length INTEGER NOT NULL,digest BLOB NOT NULL) WITHOUT ROWID`,
+		`CREATE TRIGGER IF NOT EXISTS invalidate_cursor_window AFTER UPDATE OF generation,position ON cursor
+			WHEN NEW.generation<>OLD.generation OR NEW.position<>OLD.position
+			BEGIN DELETE FROM cursor_fingerprint WHERE source=OLD.source;
+			DELETE FROM deferred_log_line WHERE source=OLD.source; END`,
 		`CREATE TABLE IF NOT EXISTS rejected (
 			id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload BLOB NOT NULL, reason TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS usage (
@@ -107,37 +117,6 @@ func (s *Store) Position(ctx context.Context, source string) (Position, error) {
 	p := Position{Source: source}
 	err := s.conn.QueryRowContext(ctx, "SELECT generation,position FROM cursor WHERE source=?", source).Scan(&p.Generation, &p.Offset)
 	return p, err
-}
-
-func (s *Store) StartSource(ctx context.Context, p Position) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.conn.ExecContext(ctx, "INSERT INTO cursor VALUES(?,?,?) ON CONFLICT(source) DO NOTHING", p.Source, p.Generation, p.Offset)
-	return err
-}
-
-// DeferredLogTime returns the original observation time of a line paused on quota.
-func (s *Store) DeferredLogTime(ctx context.Context, p Position) (time.Time, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var sec, ns int64
-	err := s.conn.QueryRowContext(ctx, `SELECT clock, ns FROM deferred_log_time
-		WHERE source=? AND generation=? AND position=?`, p.Source, p.Generation, p.Offset).Scan(&sec, &ns)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.Unix(sec, ns), nil
-}
-
-// RememberLogTime records only the current cursor. Advancing it clears the timestamp
-// in the same transaction, including skips, truncation and rotation.
-func (s *Store) RememberLogTime(ctx context.Context, p Position, observed time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.conn.ExecContext(ctx, `INSERT INTO deferred_log_time(source,generation,position,clock,ns)
-		SELECT source,generation,position,?,? FROM cursor WHERE source=? AND generation=? AND position=?
-		ON CONFLICT(source) DO NOTHING`, observed.Unix(), observed.Nanosecond(), p.Source, p.Generation, p.Offset)
-	return err
 }
 
 // ErrRecordTooLarge marks a record that cannot fit even in an empty queue.
@@ -207,7 +186,7 @@ func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64, 
 }
 
 // Append commits a log entry and its next offset together. A stale cursor rolls back the entry.
-func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMessage, from *Position, end int64) error {
+func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMessage, line *LogBoundary, end int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || !json.Valid(payload) {
@@ -251,23 +230,16 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	if _, err = tx.ExecContext(ctx, "INSERT INTO queue(id,kind,payload) VALUES(?,?,?)", id, kind, []byte(payload)); err != nil {
 		return err
 	}
-	if from != nil {
-		if end <= from.Offset {
+	if line != nil {
+		from := line.From
+		if kind != "log data" || end <= from.Offset {
 			return errors.New("invalid log range")
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO log_ranges VALUES(?,?,?,?,?)", id, from.Source, from.Generation, from.Offset, end); err != nil {
 			return err
 		}
-		r, err := tx.ExecContext(ctx, "UPDATE cursor SET position=? WHERE source=? AND generation=? AND position=?", end, from.Source, from.Generation, from.Offset)
-		if err != nil {
+		if err := moveCursor(ctx, tx, from, line.At(end), line.Window); err != nil {
 			return err
-		}
-		n, err := r.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return errors.New("log cursor changed")
 		}
 	}
 	return tx.Commit()
@@ -463,7 +435,7 @@ func (s *Store) Saved(ctx context.Context, key string) ([]byte, error) {
 }
 
 // Advance records a skipped byte range or a generation change atomically with its diagnostic.
-func (s *Store) Advance(ctx context.Context, from, to Position, reason string) error {
+func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.conn.BeginTx(ctx, nil)
@@ -471,19 +443,15 @@ func (s *Store) Advance(ctx context.Context, from, to Position, reason string) e
 		return err
 	}
 	defer tx.Rollback()
-	r, err := tx.ExecContext(ctx, "UPDATE cursor SET generation=?,position=? WHERE source=? AND generation=? AND position=?", to.Generation, to.Offset, from.Source, from.Generation, from.Offset)
-	if err != nil {
+	if err = moveCursor(ctx, tx, from, to, window); err != nil {
 		return err
 	}
-	n, err := r.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return errors.New("stale source position")
+	end := to.Offset
+	if from.Generation != to.Generation {
+		end = from.Offset
 	}
 	if reason != "" {
-		_, err = tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, to.Offset, reason)
+		_, err = tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, end, reason)
 		if err != nil {
 			return err
 		}

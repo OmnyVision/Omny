@@ -2,8 +2,9 @@ package logtail
 
 import (
 	"bufio"
-	"bytes"
+
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"io"
@@ -18,16 +19,18 @@ import (
 
 // CursorReader follows regular files and persists acknowledged offsets across rotations.
 type CursorReader struct {
-	Path, Name string
-	host       string
-	store      *outbox.Store
-	newID      func() string
-	file       *os.File
-	reader     *bufio.Reader
-	pos        outbox.Position
-	offset     int64
-	fragment   []byte
-	oversized  bool
+	Path, Name      string
+	host            string
+	store           *outbox.Store
+	newID           func() string
+	file            *os.File
+	reader          *bufio.Reader
+	pos             outbox.Position
+	offset          int64
+	fragment        []byte
+	oversized       bool
+	committed, tail window
+	deferred        outbox.Observation
 }
 
 func (s *CursorReader) Close() {
@@ -35,13 +38,15 @@ func (s *CursorReader) Close() {
 		s.file.Close()
 		s.file = nil
 	}
+	s.deferred = outbox.Observation{}
 	s.reader = nil
 	s.fragment = nil
 	s.oversized = false
 }
+
 func (s *CursorReader) open(ctx context.Context) error {
 	key := s.host + "\x00" + s.Name + "\x00" + s.Path
-	p, err := s.store.Position(ctx, key)
+	p, saved, err := s.store.Checkpoint(ctx, key)
 	fresh := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !fresh {
 		return err
@@ -62,8 +67,11 @@ func (s *CursorReader) open(ctx context.Context) error {
 		missing = true
 		for _, candidate := range paths {
 			info, err := os.Stat(candidate)
-			if err != nil {
+			if os.IsNotExist(err) {
 				continue
+			}
+			if err != nil {
+				return err
 			}
 			id, err := fileID(info)
 			if err != nil {
@@ -98,23 +106,66 @@ func (s *CursorReader) open(ctx context.Context) error {
 	}
 	if fresh {
 		p = outbox.Position{Source: key, Generation: prefix + s.newID(), Offset: info.Size()}
-		if err = s.store.StartSource(ctx, p); err != nil {
-			return err
-		}
 	} else if !missing && !strings.HasPrefix(p.Generation, prefix) {
 		return errors.New("log generation changed while reopening")
-	} else if missing || info.Size() < p.Offset {
-		next := outbox.Position{Source: key, Generation: prefix + s.newID()}
-		if err = s.store.Advance(ctx, p, next, "generation_missing_or_truncated"); err != nil {
-			return err
-		}
-		p = next
 	}
-	if _, err = f.Seek(p.Offset, io.SeekStart); err != nil {
+	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, missing); err != nil {
+		return err
+	}
+	if _, err = f.Seek(s.pos.Offset, io.SeekStart); err != nil {
 		return err
 	}
 	s.file = f
 	s.reader = bufio.NewReaderSize(f, 8192)
+	return nil
+}
+
+// Validate the pinned file before seeking. A legacy cursor is anchored at its
+// previous offset, even if the file has grown since the old agent stopped.
+func (s *CursorReader) restoreBoundary(ctx context.Context, f *os.File, p outbox.Position, saved *outbox.Digest, prefix string, fresh, missing bool) error {
+	var err error
+	var w window
+	reason := ""
+	if missing {
+		reason = "generation_missing_or_truncated"
+	} else {
+		w, err = readWindow(f, p.Offset)
+		switch {
+		case !fresh && errors.Is(err, errShrunk):
+			reason = "generation_missing_or_truncated"
+		case err != nil:
+			return err
+		case saved != nil && w.digest() != *saved:
+			reason = "copytruncate_rewrite"
+		case !fresh:
+			o, e := s.store.Deferred(ctx, p)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return e
+			}
+			s.deferred = o
+			if p.Offset != 0 {
+				break
+			}
+			changed, err := changedFirstLine(f, o)
+			if err != nil {
+				return err
+			}
+			if changed {
+				reason = "copytruncate_rewrite"
+			}
+		}
+	}
+	if reason != "" {
+		s.deferred = outbox.Observation{}
+		p, err = s.newGeneration(ctx, p, prefix, reason)
+		w = window{}
+	} else if saved == nil {
+		err = s.store.Initialize(ctx, p, w.digest(), fresh)
+	}
+	if err != nil {
+		return err
+	}
+	s.committed, s.tail = w, w
 	s.pos = p
 	s.offset = p.Offset
 	return nil
@@ -241,10 +292,15 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if err != nil {
 		return err
 	}
-	next := outbox.Position{Source: s.pos.Source, Generation: id + s.newID()}
-	if err = s.store.Advance(ctx, s.pos, next, reason); err != nil {
+	ok, err = s.verify(ctx)
+	if err != nil || !ok {
 		return err
 	}
+	next, err := s.newGeneration(ctx, s.pos, id, reason)
+	if err != nil {
+		return err
+	}
+	s.committed, s.tail = window{}, window{}
 	s.Close()
 	s.file = f
 	s.reader = bufio.NewReaderSize(f, 8192)
@@ -253,22 +309,51 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	return nil
 }
 
+// Line owns its raw bytes, including the original line ending.
+type Line struct {
+	Boundary outbox.LogBoundary
+	End      int64
+	Previous outbox.Observation
+	raw      string
+}
+
+func (l Line) Message() string       { return strings.TrimSuffix(strings.TrimSuffix(l.raw, "\n"), "\r") }
+func (l Line) Digest() outbox.Digest { return sha256.Sum256([]byte(l.raw)) }
+
+const (
+	maxLinesPerPoll = 256
+	maxBytesPerPoll = 1 << 20
+	maxLineBytes    = 64 << 10
+)
+
 // ReadNew emits complete lines. After a callback error the next call resumes at the persisted cursor.
-func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Position, int64, string) error) error {
+func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error) (result error) {
+	defer func() {
+		if result != nil {
+			s.Close()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.file == nil {
 		if err := s.open(ctx); err != nil {
 			return err
 		}
+	} else if ok, err := s.verify(ctx); err != nil || !ok {
+		return err
 	}
 	start := s.offset
-	for lines := 0; lines < 256 && s.offset-start < 1<<20 && ctx.Err() == nil; {
-		chunk, err := s.reader.ReadSlice('\n')
-		s.offset += int64(len(chunk))
-		if err == nil {
-			chunk = chunk[:len(chunk)-1]
+	for lines := 0; lines < maxLinesPerPoll && s.offset-start < maxBytesPerPoll && ctx.Err() == nil; {
+		// Reserve room for one full ReadSlice, including a partial line.
+		if maxBytesPerPoll-(s.offset-start) < int64(s.reader.Size()) {
+			break
 		}
+		chunk, err := s.reader.ReadSlice('\n')
+		s.tail.add(chunk)
+		s.offset += int64(len(chunk))
 		if !s.oversized {
-			if len(s.fragment)+len(chunk) > 65537 {
+			if len(s.fragment)+len(chunk) > maxLineBytes+2 {
 				s.oversized = true
 				s.fragment = nil
 			} else {
@@ -279,6 +364,11 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Posit
 			continue
 		}
 		if err == io.EOF {
+			if len(chunk) > 0 {
+				if ok, e := s.verify(ctx); e != nil || !ok {
+					return e
+				}
+			}
 			current, e := os.Stat(s.Path)
 			if os.IsNotExist(e) {
 				return nil
@@ -298,24 +388,30 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(outbox.Posit
 		if err != nil {
 			return err
 		}
-		text := bytes.TrimSuffix(s.fragment, []byte{'\r'})
-		next := s.pos
-		next.Offset = s.offset
-		if s.oversized || len(text) > 65536 {
-			err = s.store.Advance(ctx, s.pos, next, "line_too_large")
-		} else {
-			err = appendLine(s.pos, s.offset, string(text))
+		if ok, e := s.verify(ctx); e != nil || !ok {
+			return e
 		}
-		if err != nil {
-			s.Close()
+		if err = ctx.Err(); err != nil {
 			return err
 		}
+		line := Line{Boundary: outbox.LogBoundary{From: s.pos, Window: s.tail.digest()}, End: s.offset, Previous: s.deferred, raw: string(s.fragment)}
+		next := line.Boundary.At(line.End)
+		if s.oversized || len(line.Message()) > maxLineBytes {
+			err = s.store.Advance(ctx, s.pos, next, line.Boundary.Window, "line_too_large")
+		} else {
+			err = appendLine(line)
+		}
+		if err != nil {
+			return err
+		}
+		s.deferred = outbox.Observation{}
 		s.pos = next
+		s.committed = s.tail
 		s.fragment = s.fragment[:0]
 		s.oversized = false
 		lines++
 	}
-	return nil
+	return ctx.Err()
 }
 
 // NewCursorReader creates a reader that starts at EOF for a previously unseen source.
