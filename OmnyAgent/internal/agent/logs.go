@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"database/sql"
+
 	"errors"
 	"time"
 
@@ -79,20 +79,15 @@ func (c *LogCollector) read(ctx context.Context, s *logtail.CursorReader) error 
 }
 
 func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, clock func() time.Time) error {
-	// ReadNew stops on a refused line. Only its first callback can be a retry.
-	first := true
-	return s.ReadNew(ctx, func(pos outbox.Position, end int64, msg string) error {
+	return s.ReadNew(ctx, func(line logtail.Line) error {
+		pos := line.Boundary.From
+		msg := line.Message()
+		length := line.End - pos.Offset
+		prev := line.Previous
+		deferred := !prev.Time.IsZero() && (prev.Length == 0 || prev.Length == length && prev.Digest == line.Digest())
 		now := clock()
-		deferred := false
-		if first {
-			first = false
-			observed, err := c.store.DeferredLogTime(ctx, pos)
-			switch {
-			case err == nil:
-				now, deferred = observed, true
-			case !errors.Is(err, sql.ErrNoRows):
-				return err
-			}
+		if deferred {
+			now = prev.Time
 		}
 		generateID := sampleID
 		if c.scheduler != nil {
@@ -100,16 +95,14 @@ func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, cloc
 		}
 		id := generateID()
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
-		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &pos, end)
+		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &line.Boundary, line.End)
 		if !deferred && (errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota)) {
-			if saveErr := c.store.RememberLogTime(ctx, pos, now); saveErr != nil {
+			if saveErr := c.store.RememberLogTime(ctx, pos, outbox.Observation{Time: now, Length: length, Digest: line.Digest()}); saveErr != nil {
 				return saveErr
 			}
 		}
 		if errors.Is(err, outbox.ErrRecordTooLarge) {
-			next := pos
-			next.Offset = end
-			return c.store.Advance(ctx, pos, next, "record_too_large")
+			return c.store.Advance(ctx, pos, line.Boundary.At(line.End), line.Boundary.Window, "record_too_large")
 		}
 		return err
 	})

@@ -47,9 +47,10 @@ func TestRotationSelectsSurvivingGeneration(t *testing.T) {
 			var got []string
 			read := func() {
 				t.Helper()
-				err := r.ReadNew(ctx, func(p outbox.Position, end int64, line string) error {
+				err := r.ReadNew(ctx, func(record Line) error {
+					line := record.Message()
 					got = append(got, line)
-					return s.Append(ctx, "log data", line, []byte("{}"), &p, end)
+					return s.Append(ctx, "log data", line, []byte("{}"), &record.Boundary, record.End)
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -89,6 +90,10 @@ func TestRotationSelectsSurvivingGeneration(t *testing.T) {
 			}
 			for range 6 {
 				read()
+			}
+			var gaps int
+			if err := db.QueryRow("SELECT count(*) FROM skips WHERE reason='rotation_gap' AND start=end").Scan(&gaps); err != nil || int64(gaps) != wantSkips {
+				t.Fatal(gaps, err)
 			}
 			st, err := s.Status(ctx)
 			if err != nil || st.Skips != wantSkips || !slices.Equal(got, want) {
