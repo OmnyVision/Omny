@@ -52,7 +52,7 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 
 | Сервис | Ресурсы | Примечание |
 |--------|---------|-----------|
-| `omny-server` | ~100–200 МБ RAM, 1 vCPU | масштабируется горизонтально (stateless) |
+| `omny-server` | ~100–200 МБ RAM, 1 vCPU | для воркеров требуется постоянный журнал опроса |
 | `omny-agent` | < 20 МБ RAM, пренебрежимо CPU | один бинарник на хост |
 | `omny-proxy` | ~50 МБ RAM | буфер на диске, at-least-once |
 | `omny-gateway` | ~50 МБ RAM | JMX + SNMP traps |
@@ -66,7 +66,7 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 Ограничения текущей реализации, влияющие на нагрузку: опрос выполняется периодическим
 циклом (тик), запись истории — пакетная (по таймеру/порогу), тренды — почасовая
 агрегация. Для высоконагруженных сценариев (десятки тысяч элементов) рекомендуется
-отдельный БД-хост и несколько реплик `omny-server`.
+отдельный БД-хост. При добавлении реплик учитывайте [требования к воркерам и журналу опроса](../OmnyServer/README.md).
 
 ---
 
@@ -76,6 +76,7 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 |--------|-----------|
 | **OmnyServer** | Ядро: сбор, хранение, триггеры, API, RBAC |
 | **OmnyAgent** | Нативный агент (совместим с `zabbix_agent2`) |
+| **OmnyLogs** | Приём, хранение и чтение журналов ВМ |
 | **OmnyProxy** | Распределённый сбор в удалённых сетях, буферизация |
 | **OmnyGateway** | Шлюзы JMX и SNMP traps |
 | **OmnyWebservice** | PDF-отчёты, webhook-интеграции |
@@ -129,7 +130,9 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 
 ### Общая
 
-- [Architecture](Architecture.md) — общая архитектура, микросервисы, потоки данных.
+- [Текущая архитектура](Architecture.md) — компоненты и потоки данных.
+- [Дорожная карта](docs_roadmap.md) — этапы развития и сценарии проверки.
+- [Целевая архитектура](docs_target_architecture.md) — распределённый сбор, хранение и анализ инцидентов.
 - [docs_server](docs_server.md) — ядро: планировщик, предобработка, триггеры, алертинг.
 - [docs_agent](docs_agent.md) — нативный агент, плагины, конфигурация.
 - [docs_agent_protocol](docs_agent_protocol.md) — протокол агентов Zabbix (ключ к совместимости).
@@ -141,7 +144,6 @@ Zabbix (`zabbix_agent` / `zabbix_agent2`) без переустановки — 
 - [docs_api](docs_api.md) — REST/gRPC API, аутентификация, RBAC.
 - [docs_migration](docs_migration.md) — миграция с Zabbix.
 - [docs_frontend](docs_frontend.md) — веб-интерфейс.
-- [docs_roadmap](docs_roadmap.md) — дорожная карта.
 
 ### Код по сервисам (doc-as-code)
 
