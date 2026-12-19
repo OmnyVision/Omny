@@ -78,3 +78,35 @@ func TestRegistryNoAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRegistryIndexedAliasesShareSlots(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	first := &fakePlugin{keys: []string{"a", "b"}, fn: func(key string, _ []string) (string, error) {
+		if key == "b" {
+			<-gate
+		}
+		return "first", nil
+	}}
+	second := &fakePlugin{keys: []string{"a", "c"}, fn: func(string, []string) (string, error) { return "second", nil }}
+	var r Registry
+	r.Register(first)
+	r.Register(second)
+	first.keys[0] = "changed"
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if got, err := r.Execute(ctx, "a"); err != nil || got != "first" {
+		t.Fatal(got, err)
+	}
+	for range 8 {
+		if call, err := r.TryStart(ctx, "b"); call == nil || err != nil {
+			t.Fatal("admission failed", err)
+		}
+	}
+	if call, err := r.TryStart(ctx, "a"); call != nil || err != nil {
+		t.Fatal("aliases bypassed shared limit", err)
+	}
+	if got, err := r.Execute(ctx, "c"); err != nil || got != "second" {
+		t.Fatal(got, err)
+	}
+}

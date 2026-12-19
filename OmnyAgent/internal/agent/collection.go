@@ -4,33 +4,44 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"omny.dev/agent/internal/plugin"
 	"omny.dev/pkg/protocol"
 )
 
-const activeWorkers = 4
+const (
+	activeWorkers  = 4
+	collectionTick = time.Second
+)
 
 type candidate struct {
 	key      string
 	revision uint64
 }
 
-func (e checkEntry) due(now time.Time) bool {
-	return now.Sub(e.lastSent) >= e.interval && now.Sub(e.unsupportedAt) >= e.interval
+func (e *checkEntry) nextStart() time.Time {
+	last := e.lastSent
+	if e.unsupportedAt.After(last) {
+		last = e.unsupportedAt
+	}
+	if last.IsZero() {
+		return time.Time{}
+	}
+	return last.Add(e.interval)
+}
+
+func (e *checkEntry) due(now time.Time) bool {
+	return !now.Before(e.nextStart())
 }
 
 // Count only complete intervals behind the single outstanding request.
 func (e *checkEntry) missedPeriods(now time.Time) int64 {
 	if e.dueSince.IsZero() {
-		last := e.lastSent
-		if e.unsupportedAt.After(last) {
-			last = e.unsupportedAt
-		}
-		e.dueSince = now
-		if !last.IsZero() {
-			e.dueSince = last.Add(e.interval)
+		e.dueSince = e.nextStart()
+		if e.dueSince.IsZero() {
+			e.dueSince = now
 		}
 	}
 	n := now.Sub(e.dueSince) / e.interval
@@ -58,10 +69,34 @@ func (s *Scheduler) report(c collectionStats) {
 		Int("stale", c.stale).Int("write", c.write).Msg("active checks")
 }
 
+type scheduledCheck struct {
+	candidate
+	at time.Time
+}
+
+// checkWindow contains at most one future wakeup per key until the next scan.
+// A single timer serves the entire window. A one-shot collect has no timer.
+type checkWindow []scheduledCheck
+
+func (w checkWindow) arm(timer *time.Timer) <-chan time.Time {
+	if timer == nil || len(w) == 0 {
+		return nil
+	}
+	timer.Reset(time.Until(w[0].at))
+	return timer.C
+}
+
+func (w checkWindow) enqueueDue(queue []candidate, now time.Time) ([]candidate, checkWindow) {
+	for len(w) > 0 && !w[0].at.After(now) {
+		queue = append(queue, w[0].candidate)
+		w = w[1:]
+	}
+	return queue, w
+}
+
 // Retain the FIFO order of checks waiting for a worker across ticks and refreshes.
-func (s *Scheduler) ready(queue []candidate, stats *collectionStats) []candidate {
+func (s *Scheduler) ready(queue []candidate, stats *collectionStats) ([]candidate, checkWindow) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for key, done := range s.busy {
 		select {
 		case <-done:
@@ -72,6 +107,8 @@ func (s *Scheduler) ready(queue []candidate, stats *collectionStats) []candidate
 	now := time.Now()
 	queued := make(map[string]bool, len(queue))
 	pending := queue[:0]
+	var upcoming checkWindow
+	horizon := now.Add(collectionTick)
 	for _, c := range queue {
 		if s.current(c) && s.checks[s.index[c.key]].due(now) {
 			pending = append(pending, c)
@@ -81,7 +118,12 @@ func (s *Scheduler) ready(queue []candidate, stats *collectionStats) []candidate
 	stats.pending += len(pending)
 	for i := range s.checks {
 		e := &s.checks[i]
-		if !e.due(now) {
+		if at := e.nextStart(); at.After(now) {
+			// Snapshot just the next tick window. Sub-second intervals retain
+			// the legacy tick granularity instead of triggering a tight loop.
+			if e.interval >= collectionTick && !at.After(horizon) {
+				upcoming = append(upcoming, scheduledCheck{candidate{e.item.Key, e.revision}, at})
+			}
 			continue
 		}
 		stats.missed += e.missedPeriods(now)
@@ -94,7 +136,10 @@ func (s *Scheduler) ready(queue []candidate, stats *collectionStats) []candidate
 		}
 		pending = append(pending, candidate{e.item.Key, e.revision})
 	}
-	return pending
+	s.mu.Unlock()
+	// Sort the detached snapshot outside the schedule lock. Ties keep plan order.
+	slices.SortStableFunc(upcoming, func(a, b scheduledCheck) int { return a.at.Compare(b.at) })
+	return pending, upcoming
 }
 
 func (s *Scheduler) collect(ctx context.Context) { s.dispatch(ctx, nil) }
@@ -124,7 +169,13 @@ func (s *Scheduler) dispatch(ctx context.Context, ticks <-chan time.Time) {
 	finished := make(chan completion, activeWorkers)
 	running := 0
 	var deferred []candidate
-	queue := s.ready(nil, &stats)
+	queue, upcoming := s.ready(nil, &stats)
+	var timer *time.Timer
+	if ticks != nil {
+		timer = time.NewTimer(collectionTick)
+		defer timer.Stop()
+	}
+	wake := upcoming.arm(timer)
 	for {
 		for running < activeWorkers && len(queue) > 0 && ctx.Err() == nil {
 			c := queue[0]
@@ -143,7 +194,7 @@ func (s *Scheduler) dispatch(ctx context.Context, ticks <-chan time.Time) {
 			nextReport = time.Now().Add(time.Minute)
 		}
 		if ctx.Err() != nil {
-			ticks = nil
+			ticks, wake = nil, nil
 		}
 		if ticks == nil && running == 0 {
 			s.report(stats)
@@ -157,8 +208,13 @@ func (s *Scheduler) dispatch(ctx context.Context, ticks <-chan time.Time) {
 		case <-stop:
 			ticks = nil
 		case <-ticks:
-			queue = s.ready(append(deferred, queue...), &stats)
+			queue, upcoming = s.ready(append(deferred, queue...), &stats)
 			deferred = nil
+			wake = upcoming.arm(timer)
+		case <-wake:
+			// startCheck revalidates the assignment and delay before admission.
+			queue, upcoming = upcoming.enqueueDue(queue, time.Now())
+			wake = upcoming.arm(timer)
 		case result := <-finished:
 			running--
 			s.mu.Lock()

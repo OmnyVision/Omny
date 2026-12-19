@@ -131,7 +131,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
 	workers.Go(func() {
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(collectionTick)
 		defer ticker.Stop()
 		s.dispatch(ctx, ticker.C)
 	})
@@ -218,15 +218,16 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 		next[i].revision = s.revision
 	}
 	for _, previous := range s.checks {
-		if i, ok := index[previous.item.Key]; ok {
-			next[i].lastSent = previous.lastSent
-			next[i].unsupportedAt = previous.unsupportedAt
-			if next[i].item.ItemID == previous.item.ItemID {
-				next[i].revision = previous.revision
-				if next[i].interval == previous.interval {
-					next[i].dueSince = previous.dueSince
-				}
-			}
+		i, ok := index[previous.item.Key]
+		if !ok || next[i].item.ItemID != previous.item.ItemID {
+			// A new assignment starts fresh. The busy key still fences the old call.
+			continue
+		}
+		next[i].lastSent = previous.lastSent
+		next[i].unsupportedAt = previous.unsupportedAt
+		next[i].revision = previous.revision
+		if next[i].interval == previous.interval {
+			next[i].dueSince = previous.dueSince
 		}
 	}
 	s.checks, s.index = next, index

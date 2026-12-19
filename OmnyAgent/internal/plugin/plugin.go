@@ -19,7 +19,7 @@ type Plugin interface {
 
 // Registry направляет ключи элементов данных зарегистрированным плагинам.
 type Registry struct {
-	plugins []registeredPlugin
+	byKey map[string]registeredPlugin
 }
 
 type registeredPlugin struct {
@@ -36,9 +36,18 @@ func NewRegistry(plugins ...Plugin) *Registry {
 	return r
 }
 
-// Register adds a plugin after the existing plugins.
+// Register snapshots static keys before serving requests. The first registration
+// wins each key and all keys of one registration share the same slots.
 func (r *Registry) Register(p Plugin) {
-	r.plugins = append(r.plugins, registeredPlugin{p, make(chan struct{}, 8)})
+	if r.byKey == nil {
+		r.byKey = make(map[string]registeredPlugin)
+	}
+	entry := registeredPlugin{p, make(chan struct{}, 8)}
+	for _, key := range p.Keys() {
+		if _, exists := r.byKey[key]; !exists {
+			r.byKey[key] = entry
+		}
+	}
 }
 
 // Call publishes its result by closing done only after the plugin releases its slot.
@@ -77,14 +86,11 @@ func (r *Registry) start(ctx context.Context, key string, wait bool) (*Call, err
 		return nil, err
 	}
 	name, params := ParseKey(key)
-	for _, p := range r.plugins {
-		for _, k := range p.Keys() {
-			if k == name {
-				return p.start(ctx, name, params, wait)
-			}
-		}
+	p, ok := r.byKey[name]
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	return nil, ErrUnsupported
+	return p.start(ctx, name, params, wait)
 }
 
 func (p registeredPlugin) start(ctx context.Context, key string, params []string, wait bool) (*Call, error) {

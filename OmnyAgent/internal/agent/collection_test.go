@@ -509,12 +509,12 @@ func TestIS7QueueAcrossTicks(t *testing.T) {
 	plan.Data[99].Delay = "60"
 	checkSchedule(t, s, plan, false)
 	var stats collectionStats
-	queue := s.ready(nil, &stats)
+	queue, _ := s.ready(nil, &stats)
 	for i := range keys {
 		if len(queue) != len(keys) || queue[0].key != keys[i] {
 			t.Fatalf("position %d depth %d", i, len(queue))
 		}
-		queue = s.ready(queue[1:], &stats)
+		queue, _ = s.ready(queue[1:], &stats)
 	}
 	if stats.pending != 9900 || stats.missed == 0 {
 		t.Fatal(stats)
