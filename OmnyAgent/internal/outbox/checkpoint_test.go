@@ -174,3 +174,46 @@ func TestIS8LockedDatabase(t *testing.T) {
 		t.Fatal(st)
 	}
 }
+
+func TestRotationRetainedBoundary(t *testing.T) {
+	ctx := t.Context()
+	s := localStore(t, ":memory:")
+	from := Position{"app", "original", 4}
+	d := sha256.Sum256([]byte("old\n"))
+	if err := s.Initialize(ctx, from, d, true); err != nil {
+		t.Fatal(err)
+	}
+	next := Position{"app", "new", 4}
+	advance := func(to Position, digest Digest) error {
+		return s.Advance(ctx, from, to, digest, "incomplete_rotated_line")
+	}
+	if err := advance(next, sha256.Sum256([]byte("new\n"))); !errors.Is(err, errStale) {
+		t.Fatal(err)
+	}
+	wrong := next
+	wrong.Offset++
+	if err := advance(wrong, d); !errors.Is(err, errStale) {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.ExecContext(ctx, "CREATE TEMP TRIGGER fail_skip BEFORE INSERT ON skips BEGIN SELECT RAISE(ABORT,'skip'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := advance(next, d); err == nil || errors.Is(err, errStale) {
+		t.Fatal(err)
+	}
+	if got, w, err := s.Checkpoint(ctx, from.Source); err != nil || got != from || w == nil || *w != d {
+		t.Fatal(got, w, err)
+	}
+	if _, err := s.conn.ExecContext(ctx, "DROP TRIGGER fail_skip"); err != nil {
+		t.Fatal(err)
+	}
+	if err := advance(next, d); err != nil {
+		t.Fatal(err)
+	}
+	if got, w, err := s.Checkpoint(ctx, from.Source); err != nil || got != next || w == nil || *w != d {
+		t.Fatal(got, w, err)
+	}
+	if st, err := s.Status(ctx); err != nil || st.Skips != 1 {
+		t.Fatal(st, err)
+	}
+}

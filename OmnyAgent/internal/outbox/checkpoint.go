@@ -107,8 +107,24 @@ func (s *Store) Initialize(ctx context.Context, p Position, digest Digest, fresh
 
 func moveCursor(ctx context.Context, tx *sql.Tx, from, to Position, window Digest) error {
 	sameGeneration := from.Generation == to.Generation
-	if from.Source != to.Source || to.Offset < 0 || (sameGeneration && to.Offset <= from.Offset) || (!sameGeneration && to.Offset != 0) {
+	if from.Source != to.Source || to.Offset < 0 || (sameGeneration && to.Offset <= from.Offset) {
 		return errStale
+	}
+	// A generation may retain its offset only when the committed window is unchanged.
+	if !sameGeneration && to.Offset != 0 {
+		if to.Offset != from.Offset {
+			return errStale
+		}
+		var matches bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cursor_fingerprint
+            WHERE source=? AND generation=? AND position=?
+              AND version=1 AND length=? AND digest=?)`,
+			from.Source, from.Generation, from.Offset, min(from.Offset, WindowSize), window[:]).Scan(&matches); err != nil {
+			return err
+		}
+		if !matches {
+			return errStale
+		}
 	}
 	if err := requireOne(tx.ExecContext(ctx, `UPDATE cursor SET generation=?,position=?
         WHERE source=? AND generation=? AND position=?`, to.Generation, to.Offset, from.Source, from.Generation, from.Offset)); err != nil {

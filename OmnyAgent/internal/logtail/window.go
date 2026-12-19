@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-
 	"errors"
 	"io"
 	"os"
@@ -94,7 +93,7 @@ func (s *CursorReader) newGeneration(ctx context.Context, from outbox.Position, 
 
 // Only a changed committed prefix proves that accepted lines may be replayed.
 // If just the speculative tail changed, discard it and resume at the durable boundary.
-func (s *CursorReader) verify(ctx context.Context) (bool, error) {
+func (s *CursorReader) verify(ctx context.Context, hadFragment bool) (bool, error) {
 	// Overlapping windows can be verified with one positional read.
 	if delta := s.offset - s.pos.Offset; delta > 0 && delta <= outbox.WindowSize {
 		n := s.committed.n + int(delta)
@@ -114,6 +113,7 @@ func (s *CursorReader) verify(ctx context.Context) (bool, error) {
 	if same && s.offset == s.pos.Offset {
 		return true, nil
 	}
+	prefixIntact := same
 	if same {
 		same, err = s.tail.matches(s.file, s.offset)
 		if err != nil && !errors.Is(err, errShrunk) {
@@ -122,37 +122,51 @@ func (s *CursorReader) verify(ctx context.Context) (bool, error) {
 		if same {
 			return true, nil
 		}
-		if s.pos.Offset != 0 {
+		if s.pos.Offset != 0 && !hadFragment {
 			s.Close()
 			return false, nil
 		}
 	}
-	info, statErr := s.file.Stat()
-	if statErr != nil {
-		return false, statErr
-	}
-	prefix, idErr := fileID(info)
-	if idErr != nil {
-		return false, idErr
-	}
 	reason := "copytruncate_rewrite"
 	if errors.Is(err, errShrunk) {
 		reason = ""
+		if hadFragment {
+			reason = "incomplete_rotated_line"
+		}
 	}
-	next, err := s.newGeneration(ctx, s.pos, prefix, reason)
+	var anchor window
+	var offset int64
+	if prefixIntact {
+		anchor = s.committed
+		offset = s.pos.Offset
+	}
+	return false, s.restart(ctx, offset, anchor, reason)
+}
+
+// A new generation keeps a zero-length diagnostic at the old boundary from
+// colliding with a later skipped line starting at the same byte.
+func (s *CursorReader) restart(ctx context.Context, offset int64, anchor window, reason string) error {
+	info, err := s.file.Stat()
 	if err != nil {
-		return false, err
+		return err
 	}
-	if _, err = s.file.Seek(0, io.SeekStart); err != nil {
-		return false, err
+	prefix, err := fileID(info)
+	if err != nil {
+		return err
+	}
+	next := outbox.Position{Source: s.pos.Source, Generation: prefix + s.newID(), Offset: offset}
+	if err = s.store.Advance(ctx, s.pos, next, anchor.digest(), reason); err != nil {
+		return err
+	}
+	if _, err = s.file.Seek(offset, io.SeekStart); err != nil {
+		return err
 	}
 	s.reader.Reset(s.file)
 	s.deferred = outbox.Observation{}
 	s.pos = next
-	s.offset = 0
+	s.offset = offset
 	s.fragment = nil
 	s.oversized = false
-	s.committed = window{}
-	s.tail = window{}
-	return false, nil
+	s.committed, s.tail = anchor, anchor
+	return nil
 }

@@ -44,6 +44,41 @@ func (s *CursorReader) Close() {
 	s.oversized = false
 }
 
+// Recovery can find the saved inode under non-numeric archive names too.
+// An inaccessible candidate only matters if no other path proves a match.
+func (s *CursorReader) findGeneration(generation string) (string, bool, error) {
+	dir := filepath.Dir(s.Path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false, err
+	}
+	paths := []string{s.Path}
+	prefix := filepath.Base(s.Path) + "."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	var firstErr error
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err == nil {
+			var id string
+			id, err = fileID(info)
+			if err == nil && strings.HasPrefix(generation, id) {
+				return path, true, nil
+			}
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return s.Path, false, firstErr
+}
+
 func (s *CursorReader) open(ctx context.Context) error {
 	key := s.host + "\x00" + s.Name + "\x00" + s.Path
 	p, saved, err := s.store.Checkpoint(ctx, key)
@@ -52,36 +87,11 @@ func (s *CursorReader) open(ctx context.Context) error {
 		return err
 	}
 	path := s.Path
-	missing := false
+	var found bool
 	if !fresh {
-		paths := []string{s.Path}
-		entries, err := os.ReadDir(filepath.Dir(s.Path))
+		path, found, err = s.findGeneration(p.Generation)
 		if err != nil {
 			return err
-		}
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), filepath.Base(s.Path)+".") {
-				paths = append(paths, filepath.Join(filepath.Dir(s.Path), entry.Name()))
-			}
-		}
-		missing = true
-		for _, candidate := range paths {
-			info, err := os.Stat(candidate)
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			id, err := fileID(info)
-			if err != nil {
-				return err
-			}
-			if strings.HasPrefix(p.Generation, id) {
-				path = candidate
-				missing = false
-				break
-			}
 		}
 	}
 	f, err := openLog(path)
@@ -106,10 +116,10 @@ func (s *CursorReader) open(ctx context.Context) error {
 	}
 	if fresh {
 		p = outbox.Position{Source: key, Generation: prefix + s.newID(), Offset: info.Size()}
-	} else if !missing && !strings.HasPrefix(p.Generation, prefix) {
+	} else if found && !strings.HasPrefix(p.Generation, prefix) {
 		return errors.New("log generation changed while reopening")
 	}
-	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, missing); err != nil {
+	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, !fresh && !found); err != nil {
 		return err
 	}
 	if _, err = f.Seek(s.pos.Offset, io.SeekStart); err != nil {
@@ -292,7 +302,7 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if err != nil {
 		return err
 	}
-	ok, err = s.verify(ctx)
+	ok, err = s.verify(ctx, s.offset > s.pos.Offset)
 	if err != nil || !ok {
 		return err
 	}
@@ -340,9 +350,10 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 		if err := s.open(ctx); err != nil {
 			return err
 		}
-	} else if ok, err := s.verify(ctx); err != nil || !ok {
+	} else if ok, err := s.verify(ctx, s.offset > s.pos.Offset); err != nil || !ok {
 		return err
 	}
+	// Only a fragment carried across polls was observed before this read.
 	start := s.offset
 	for lines := 0; lines < maxLinesPerPoll && s.offset-start < maxBytesPerPoll && ctx.Err() == nil; {
 		// Reserve room for one full ReadSlice, including a partial line.
@@ -365,7 +376,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 		}
 		if err == io.EOF {
 			if len(chunk) > 0 {
-				if ok, e := s.verify(ctx); e != nil || !ok {
+				if ok, e := s.verify(ctx, start > s.pos.Offset); e != nil || !ok {
 					return e
 				}
 			}
@@ -388,7 +399,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 		if err != nil {
 			return err
 		}
-		if ok, e := s.verify(ctx); e != nil || !ok {
+		if ok, e := s.verify(ctx, start > s.pos.Offset); e != nil || !ok {
 			return e
 		}
 		if err = ctx.Err(); err != nil {
