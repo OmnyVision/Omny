@@ -31,13 +31,17 @@ type Scheduler struct {
 	registry     *plugin.Registry
 	log          zerolog.Logger
 
+	checkTimeout    time.Duration
 	refreshInterval time.Duration
 	store           *outbox.Store
 
-	applyMu sync.Mutex // Keep persisted and published schedules in the same order.
-	mu      sync.Mutex
-	state   DeliveryStatus
-	checks  []checkEntry
+	applyMu  sync.Mutex // Keep persisted and published schedules in the same order.
+	mu       sync.Mutex
+	state    DeliveryStatus
+	checks   []checkEntry
+	index    map[string]int
+	revision uint64
+	busy     map[string]<-chan struct{}
 
 	directAddress string
 	exchangeLogs  func(any, any) error
@@ -45,12 +49,22 @@ type Scheduler struct {
 }
 
 type checkEntry struct {
-	interval time.Duration
-	item     protocol.ActiveCheckItem
-	lastSent time.Time
+	interval      time.Duration
+	item          protocol.ActiveCheckItem
+	lastSent      time.Time
+	unsupportedAt time.Time
+	dueSince      time.Time
+	revision      uint64
 }
 
 func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, store *outbox.Store) (*Scheduler, error) {
+	seconds := int64(cfg.Timeout)
+	if seconds <= 0 {
+		seconds = 3
+	}
+	if seconds > int64((1<<63-1)/time.Second) {
+		return nil, errors.New("active Timeout overflows time.Duration (maximum 9223372036 seconds)")
+	}
 	tlsCfg, err := clientTLSConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -82,6 +96,8 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		log:          log,
 
 		state:           DeliveryStatus{Delivery: waitingForSchedule, LogRoute: waitingForSchedule},
+		checkTimeout:    time.Duration(seconds) * time.Second,
+		busy:            make(map[string]<-chan struct{}),
 		refreshInterval: 120 * time.Second,
 		store:           store,
 		exchange: func(req, out any) error {
@@ -114,7 +130,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 		loop(5*time.Second, func() { s.renewForDelivery(ctx) })
 	}
 	loop(s.refreshInterval, func() { s.refresh(ctx) })
-	loop(time.Second, func() { s.collect(ctx) })
+	workers.Go(func() {
+		ticker := time.NewTicker(collectionTick)
+		defer ticker.Stop()
+		s.dispatch(ctx, ticker.C)
+	})
 	for _, kind := range []string{"agent data", "log data"} {
 		loop(time.Second, func() {
 			if err := s.deliver(ctx, kind); err != nil {
@@ -193,12 +213,24 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 	}
 	s.mu.Lock()
 	previousState := s.state
+	s.revision++
+	for i := range next {
+		next[i].revision = s.revision
+	}
 	for _, previous := range s.checks {
-		if i, ok := index[previous.item.Key]; ok {
-			next[i].lastSent = previous.lastSent
+		i, ok := index[previous.item.Key]
+		if !ok || next[i].item.ItemID != previous.item.ItemID {
+			// A new assignment starts fresh. The busy key still fences the old call.
+			continue
+		}
+		next[i].lastSent = previous.lastSent
+		next[i].unsupportedAt = previous.unsupportedAt
+		next[i].revision = previous.revision
+		if next[i].interval == previous.interval {
+			next[i].dueSince = previous.dueSince
 		}
 	}
-	s.checks = next
+	s.checks, s.index = next, index
 	s.state = state
 	if state.LogRoute != routeDirect {
 		s.permit = protocol.LogPermit{}
@@ -210,44 +242,6 @@ func (s *Scheduler) applyChecks(ctx context.Context, resp protocol.ActiveChecksR
 	return nil
 }
 
-func (s *Scheduler) collect(ctx context.Context) {
-	now := time.Now()
-
-	// Собираем ключи, которые пора отправить, под короткой блокировкой.
-	s.mu.Lock()
-	var dueKeys []string
-	for i := range s.checks {
-		e := &s.checks[i]
-		if now.Sub(e.lastSent) < e.interval {
-			continue
-		}
-		dueKeys = append(dueKeys, e.item.Key)
-		e.lastSent = now
-	}
-	s.mu.Unlock()
-
-	if len(dueKeys) == 0 {
-		return
-	}
-
-	// Выполняем плагины вне блокировки, чтобы медленная проверка не блокировала refresh.
-
-	for _, key := range dueKeys {
-		value, err := s.registry.Execute(ctx, key)
-		if err != nil {
-			s.store.MetricLost()
-			s.log.Debug().Err(err).Str("key", key).Msg("active check failed")
-			continue
-		}
-		now := time.Now()
-		id := sampleID()
-		d := protocol.AgentData{Host: s.hostname, Key: key, Value: value, Clock: now.Unix(), NS: int64(now.Nanosecond()), SampleID: id}
-		if err := enqueue(ctx, s.store, s.hostname, "agent data", id, d, nil, 0); err != nil {
-			s.store.MetricLost()
-			s.log.Error().Err(err).Str("key", key).Msg("active measurement lost")
-		}
-	}
-}
 func sampleID() string {
 	var b [16]byte
 	// crypto/rand.Read fills the entire buffer or terminates the process (Go 1.26).

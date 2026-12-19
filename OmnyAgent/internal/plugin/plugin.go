@@ -19,7 +19,7 @@ type Plugin interface {
 
 // Registry направляет ключи элементов данных зарегистрированным плагинам.
 type Registry struct {
-	plugins []registeredPlugin
+	byKey map[string]registeredPlugin
 }
 
 type registeredPlugin struct {
@@ -36,53 +36,86 @@ func NewRegistry(plugins ...Plugin) *Registry {
 	return r
 }
 
-// Register adds a plugin after the existing plugins.
+// Register snapshots static keys before serving requests. The first registration
+// wins each key and all keys of one registration share the same slots.
 func (r *Registry) Register(p Plugin) {
-	r.plugins = append(r.plugins, registeredPlugin{p, make(chan struct{}, 8)})
+	if r.byKey == nil {
+		r.byKey = make(map[string]registeredPlugin)
+	}
+	entry := registeredPlugin{p, make(chan struct{}, 8)}
+	for _, key := range p.Keys() {
+		if _, exists := r.byKey[key]; !exists {
+			r.byKey[key] = entry
+		}
+	}
 }
 
-// Execute разбирает ключ и передаёт его подходящему плагину.
+// Call publishes its result by closing done only after the plugin releases its slot.
+type Call struct {
+	done  chan struct{}
+	value string
+	err   error
+}
+
+func (c *Call) Done() <-chan struct{} { return c.done }
+
+func (c *Call) Wait(ctx context.Context) (string, error) {
+	select {
+	case <-c.done:
+		return c.value, c.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 func (r *Registry) Execute(ctx context.Context, key string) (string, error) {
-	if err := ctx.Err(); err != nil {
+	call, err := r.start(ctx, key, true)
+	if err != nil {
 		return "", err
 	}
-	name, params := ParseKey(key)
-	for _, p := range r.plugins {
-		for _, k := range p.Keys() {
-			if k == name {
-				return p.run(ctx, name, params)
-			}
-		}
-	}
-	return "", ErrUnsupported
+	return call.Wait(ctx)
 }
 
-// A syscall can outlive its request. Keep the plugin slot until Execute actually returns.
-func (p registeredPlugin) run(ctx context.Context, key string, params []string) (string, error) {
-	select {
-	case p.slots <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
+// TryStart returns (nil, nil) when all slots of the matching plugin are busy.
+func (r *Registry) TryStart(ctx context.Context, key string) (*Call, error) {
+	return r.start(ctx, key, false)
+}
+
+func (r *Registry) start(ctx context.Context, key string, wait bool) (*Call, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	type result struct {
-		value string
-		err   error
+	name, params := ParseKey(key)
+	p, ok := r.byKey[name]
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() { <-p.slots }()
-		if ctx.Err() != nil {
-			return
+	return p.start(ctx, name, params, wait)
+}
+
+func (p registeredPlugin) start(ctx context.Context, key string, params []string, wait bool) (*Call, error) {
+	if wait {
+		select {
+		case p.slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		v, err := p.Execute(ctx, key, params)
-		done <- result{v, err}
-	}()
-	select {
-	case r := <-done:
-		return r.value, r.err
-	case <-ctx.Done():
-		return "", ctx.Err()
+	} else {
+		select {
+		case p.slots <- struct{}{}:
+		default:
+			return nil, nil
+		}
 	}
+	c := &Call{done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		defer func() { <-p.slots }()
+		if c.err = ctx.Err(); c.err == nil {
+			c.value, c.err = p.Execute(ctx, key, params)
+		}
+	}()
+	return c, nil
 }
 
 // ParseKey разбивает ключ элемента данных на имя и параметры.
