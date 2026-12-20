@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -120,44 +119,45 @@ type record struct {
 
 var bucket = []byte("pending")
 
-func Open(cfg config.Traps, log zerolog.Logger) (*Forwarder, error) {
+func prepare(cfg config.Traps, log zerolog.Logger) (*Forwarder, error) {
 	rules, err := compile(cfg.Rules)
 	if err != nil {
 		return nil, err
 	}
-	f := &Forwarder{cfg: cfg, rules: rules, log: log, wake: make(chan struct{}, 1)}
-	// With no configured rules a fresh installation only counts datagrams.
-	if len(rules) == 0 {
-		if _, err := os.Stat(cfg.Path); errors.Is(err, os.ErrNotExist) || cfg.Path == "" {
-			return f, nil
-		}
-	}
 	if cfg.Capacity <= 0 || cfg.Path == "" {
 		return nil, errors.New("invalid trap queue configuration")
 	}
-	host, port, err := net.SplitHostPort(cfg.Server)
-	n, e := strconv.Atoi(port)
-	if err != nil || e != nil || host == "" || n < 1 || n > 65535 {
-		return nil, errors.New("invalid traps.server")
-	}
-	f.tls, err = cfg.TLS.ClientTLSConfig()
+	cfg.Server, err = endpoint(cfg.Server)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(filepath.Dir(cfg.Path), 0700); err != nil {
-		return nil, err
-	}
-	f.db, err = bolt.Open(cfg.Path, 0600, &bolt.Options{Timeout: time.Second})
+	tlsConfig, err := cfg.TLS.ClientTLSConfig()
 	if err != nil {
 		return nil, err
 	}
-	err = f.db.Update(func(tx *bolt.Tx) error { _, err := tx.CreateBucketIfNotExists(bucket); return err })
-	if err != nil {
-		f.db.Close()
+	return &Forwarder{cfg: cfg, rules: rules, log: log, tls: tlsConfig, wake: make(chan struct{}, 1)}, nil
+}
+
+func Open(cfg config.Traps, log zerolog.Logger) (*Forwarder, error) {
+	_, err := os.Lstat(cfg.Path)
+	fresh := errors.Is(err, os.ErrNotExist)
+	if fresh && len(cfg.Rules) == 0 {
+		return &Forwarder{cfg: cfg, log: log}, nil
+	}
+	if err != nil && !fresh {
 		return nil, err
+	}
+	f, err := prepare(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	f.db, err = openBound(f.cfg, fresh, false)
+	if err != nil {
+		return nil, fmt.Errorf("trap queue %q: %w", cfg.Path, err)
 	}
 	return f, nil
 }
+
 func (f *Forwarder) Close() error {
 	if f.db != nil {
 		return f.db.Close()

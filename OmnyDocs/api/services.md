@@ -30,7 +30,7 @@ OmnyPkg и OmnyProto поставляют библиотеки и определ
 | Logs | 8080 | `/healthz`, `/readyz`, `/metrics` |
 | Agent | 10055 | `/healthz`, `/readyz`, `/status` (при заданном ServerActive) |
 | Proxy | 10053 | `/healthz`, `/readyz`, `/status` |
-| Gateway | 9092 | `/healthz`, `/readyz` |
+| Gateway | 9092 | `/healthz`, `/readyz`, `/metrics` |
 | Webservice | 8081 | `/healthz`, `/readyz` |
 
 Liveness возвращает HTTP 200 и `{"status":"ok"}`. Readiness возвращает HTTP 200 и `{"status":"ready"}`. При сбое зависимости ответ — HTTP 503, например `{"status":"unavailable","checks":{"spool":"timeout"}}`. Готовность агента проверяет listener, прокси — доступность spool для записи, шлюза — gRPC и приёмник traps, Webservice — успешный GET /readyz ядра.
@@ -150,5 +150,7 @@ PDF сохраняет кириллицу, переносит длинные и�
 Для SNMPv3 используются username, security_level (noAuthNoPriv, authNoPriv, authPriv), auth_protocol (MD5, SHA, SHA256), auth_password, priv_protocol (DES, AES) и priv_password соответственно уровню защиты. Ошибки удалённого агента, сети или чтения значения могут прийти в виде `{"success":false,"error":"..."}`.
 
 SNMP trap передаётся стандартной UDP-датаграммой на порт 162 контейнера (10162/udp на хосте в Compose). Шлюз сопоставляет каждую переменную по IP отправителя и OID с настроенными host/key, записывает её в ограниченную очередь и доставляет через `sender data` с устойчивым ID. У отправителя UDP нет ответа. Приём проверяется по `/metrics` шлюза, доставку можно сверить через `GET /api/v1/history` по itemid. [Настройка правил, очереди и TLS](../../OmnyGateway/README.md)
+
+При конфликте получателя непустой очереди или отсутствии подтверждения для старого остатка Gateway завершает запуск до открытия gRPC, UDP и HTTP. Готовность слушателей и счётчики процесса не показывают остаток на диске. [Проверка закрытой очереди и смена адреса](../settings/05_OmnyGateway.md#обслуживание-очереди-snmp).
 
 Для `CollectJMX` задайте имя узла или IP, порт 1–65535, непустые ObjectName и атрибут. При HTTP 2xx и Jolokia status 200 шлюз возвращает исходный текст строки или компактный JSON для составного значения. Например, объект приходит как `{"success":true,"value":"{\"used\":12345}"}`. При отказе ожидайте `success=false` и код в `error`. Возможные причины: `invalid_request`, `transport_error`, `canceled`, `deadline_exceeded`, `http_status_<N>`, `application_status_<N>`, `invalid_json`, `missing_status`, `missing_value`, `null_value`, `response_too_large`. При отмене самого RPC клиент также может получить gRPC Canceled или DeadlineExceeded. Сырое тело ответа и Basic Auth в диагностику не входят.
