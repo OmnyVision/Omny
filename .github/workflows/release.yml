@@ -146,10 +146,17 @@ jobs:
             OmnyDeploy/docker-compose.prod-logs.yml \
             OmnyDeploy/docker-compose.logs.yml \
             OmnyDeploy/docker-compose.logs-ingest.yml \
+            OmnyDeploy/docker-compose.restore.yml \
+            OmnyDeploy/backup/logs_pair.py \
+            OmnyDeploy/backup/restore_plan.py \
+            OmnyDeploy/backup/restore_pair.py \
+            OmnyDeploy/backup/README.md \
+            OmnyDeploy/backup/logs-cutover.md \
             OmnyDeploy/logs-writer-role.sql \
             OmnyDeploy/config OmnyDeploy/init OmnyDeploy/init-logs \
             OmnyDeploy/helm/omny | tar -xf - -C stage
 
+          sed -i "s|]([.][.]/[.][.]/|](https://github.com/OmnyVision/Omny/blob/v$VERSION/|g" stage/OmnyDeploy/backup/*.md
           cp LICENSE stage/OmnyDeploy/
           cp LICENSE stage/OmnyDeploy/helm/omny/
 
@@ -174,6 +181,18 @@ jobs:
 
           docker compose --env-file stage/OmnyDeploy/.env.example \
             -f stage/OmnyDeploy/docker-compose.prod.yml config -q
+          (
+            cd stage/OmnyDeploy
+            export LOGS_SERVER_CONFIG="$PWD/config/omny-server.yaml"
+            export LOGS_SERVER_TLS_DIR="$PWD/config" LOGS_TLS_DIR="$PWD/config"
+            export LOGS_ADMIN_PASSWORD=fixture LOGS_READER_PASSWORD=fixture
+            export LOGS_MIGRATOR_PASSWORD=fixture LOGS_WRITER_PASSWORD=fixture
+            pair=(docker compose --env-file .env.example -f docker-compose.prod.yml -f docker-compose.prod-logs.yml)
+            "${pair[@]}" config -q
+            "${pair[@]}" -f docker-compose.restore.yml config --format json |
+              jq -e 'all(.services[]; (.container_name == null and ((.ports // []) | length == 0)))' >/dev/null
+            python3 -B backup/logs_pair.py --help >/dev/null
+          )
           helm lint stage/OmnyDeploy/helm/omny --set postgres.password=test,server.jwtSecret=test
           helm package stage/OmnyDeploy/helm/omny \
             --version "$VERSION" --app-version "$VERSION" --destination dist

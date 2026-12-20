@@ -220,6 +220,8 @@ jobs:
             --set logs.serverTLSSecret=server-tls,logs.serverConfigSecret=server-config
       - name: Test deployment verification scripts
         run: make -C OmnyDeploy verify-unit
+      - name: Verify side-by-side PostgreSQL restore
+        run: make -C OmnyDeploy verify-restore-isolation
       - name: Build OmnyLogs container
         run: docker build --platform linux/amd64 -t omny-logs:ci -f OmnyLogs/Dockerfile .
       - name: Compose verification

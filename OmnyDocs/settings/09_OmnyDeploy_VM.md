@@ -149,6 +149,8 @@ sudo docker-compose up -d
 sudo docker-compose ps
 ```
 
+> Утилита парного восстановления `backup/logs_pair.py` вызывает плагин `docker compose`. Для репетиции подготовьте окружение с плагином Compose v2 и проверьте доступ к нужному daemon. Работа утилиты только со standalone не проверена.
+>
 > На monitor-01 установлен `docker-compose` (standalone v5.5.1), а НЕ плагин `docker compose`.
 > Поэтому команда — `docker-compose` (через дефис). Docker требует `sudo`.
 

@@ -39,7 +39,7 @@ FRONTEND_PORT=808
 
 - Основной поддерживаемый путь — `docker-compose.prod.yml`; Helm-чарт — минимальный рабочий chart только для PostgreSQL, NATS, server и frontend.
 - Обязательно сменить пароль БД, JWT secret и ограничить доступ (firewall/VPC).
-- Backup/restore в репозитории не реализованы: `backup/` содержит только план. До production нужны backup, WAL/PITR, retention, encryption и проверяемый restore.
+- [Парная физическая копия и восстановление](../../OmnyDeploy/backup/logs-cutover.md#репетиция-физического-восстановления) выполняются через `backup/logs_pair.py` в отдельном проекте Compose. Для восстановления укажите последним `docker-compose.restore.yml`, запустите только две PostgreSQL и сверьте данные. Для обычного обновления сохраняйте исходный project name и тома. Срок хранения, шифрование и WAL/PITR настраиваются отдельно.
 - **TLS/PSK/mTLS** — реализованы (см. `docs_server.md` §6.2, `docs_agent.md` §4.1); включение через `tls`/`agent_tls` + `profile: production`.
 - **Масштабирование/HA** — реализованы роли `api|worker|all`, worker sharding + leases (rebalancing), config sync и event fan-out через NATS (см. `docs_server.md` §8).
 - NATS JetStream — в Compose одна инсталляция; `nats.url` поддерживает список адресов через запятую (cluster), но готовый 3-нодный кластер в deploy не описан.

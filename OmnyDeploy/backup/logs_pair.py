@@ -3,9 +3,15 @@ import argparse
 import contextlib
 import hashlib
 import json
-from pathlib import Path
+import signal
 import subprocess
 import time
+from pathlib import Path
+
+if __package__:
+    from .restore_pair import restore_archives
+else:
+    from restore_pair import restore_archives
 
 DATABASES = ('postgres', 'postgres-logs')
 
@@ -77,20 +83,21 @@ def backup(compose, folder):
 
 
 def restore(compose, folder):
-    manifest=json.loads((folder/'pair.json').read_text())
-    for service in DATABASES:
-        if digest(folder/(service+'.tar'))!=manifest['archives'][service]:
-            raise RuntimeError('backup checksum mismatch for '+service)
-    if execute(compose,'ps','-q',capture_output=True,text=True).stdout.strip():
-        raise RuntimeError('restore requires an unused target project')
-    guard='test -z "$(ls -A "$PGDATA")"'
-    def target(service, script, **kwargs):
-        execute(compose,'run','--rm','--no-deps','-T','--entrypoint','sh',service,'-ec',script,**kwargs)
-    for service in DATABASES:
-        target(service,guard)
-    for service in DATABASES:
-        with (folder/(service+'.tar')).open('rb') as f:
-            target(service,guard+' && tar -xf - -C "$PGDATA" && chown -R postgres:postgres "$PGDATA"',stdin=f)
+    with contextlib.ExitStack() as stack:
+        archives = {}
+        try:
+            manifest = json.loads((folder / "pair.json").read_text())
+            for service in DATABASES:
+                if not isinstance(manifest["state"][service], dict):
+                    raise TypeError
+                archive = stack.enter_context((folder / (service + ".tar")).open("rb"))
+                if hashlib.file_digest(archive, "sha256").hexdigest() != manifest["archives"][service]:
+                    raise RuntimeError("backup checksum mismatch for " + service)
+                archive.seek(0)
+                archives[service] = archive
+        except (OSError, KeyError, TypeError, ValueError):
+            raise RuntimeError("incomplete or invalid pair manifest or archive") from None
+        restore_archives(compose, archives)
 
 
 if __name__=='__main__':
@@ -103,4 +110,11 @@ if __name__=='__main__':
     command=['docker','compose','-p',a.project]
     for file in a.compose:
         command+=['-f',file]
-    (backup if a.action=='backup' else restore)(command,a.directory)
+    if a.action == "backup":
+        backup(command, a.directory)
+    else:
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        try:
+            restore(command, a.directory)
+        except RuntimeError as error:
+            p.exit(1, f"{error}\n")

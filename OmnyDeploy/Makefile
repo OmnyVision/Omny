@@ -36,3 +36,7 @@ $(LOG_TARGETS): verify-logs-%:
 verify-logs-versions:
 	python3 -m unittest verify.tests.test_logs_proxy_ack
 	python3 -m verify.scenarios.logs.versions
+
+.PHONY: verify-restore-isolation
+verify-restore-isolation:
+	python3 -m verify.scenarios.restore_isolation
