@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import select
 import shutil
@@ -13,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from backup.restore_plan import KEYS, PGDATA, PROJECT, inspect, label, plan, render, run
+from backup.restore_plan import KEYS, OWNER, PGDATA, PROJECT, inspect, label, plan, render, run
 
 DEPLOY = Path(__file__).resolve().parents[2]
 FILES = ("docker-compose.prod.yml", "docker-compose.prod-logs.yml", "docker-compose.restore.yml")
@@ -214,7 +215,8 @@ class Stack:
                 run([*cmd, "--filter", f"label={PROJECT}={self.name}"], "list project").splitlines()
             )
             require(
-                ours == all_names.intersection(names), f"{self.name}: unexpected {kind} ownership"
+                ours == all_names.intersection(names),
+                f"{self.name}: unexpected {kind} ownership {sorted(ours | all_names.intersection(names))}",
             )
             found[kind] = ours
         return found
@@ -291,6 +293,65 @@ class Stack:
             )
         run([*self.compose, "down", "-v"], "test cleanup", timeout=120)
         require(not any(self.resources().values()), f"{self.name}: leaked resources")
+
+
+def check_rejected_target(target):
+    remaining = target.resources()
+    if not any(remaining.values()):
+        return
+    error = RuntimeError(f"{target.name}: rejected restore created resources {remaining}")
+    # A negative overlay can point at the source. Never use compose down here.
+    try:
+        for name, driver, options, labels in inspect(
+            "volume",
+            remaining["volume"] & target.volumes,
+            [".Name", ".Driver", ".Options", ".Labels"],
+        ):
+            labels = labels or {}
+            key = labels.get("com.docker.compose.volume")
+            if (
+                key in KEYS.values()
+                and name == f"{target.name}_{key}"
+                and name in target.volumes
+                and driver == "local"
+                and not options
+                and labels.get(PROJECT) == target.name
+                and re.fullmatch("[0-9a-f]{32}", labels.get(OWNER, ""))
+            ):
+                run(["docker", "volume", "rm", name], "negative probe cleanup")
+        leftovers = target.resources()
+        if any(leftovers.values()):
+            error.add_note(f"Left for inspection: {leftovers}")
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as cleanup:
+        error.add_note(f"Cleanup failed: {cleanup}")
+    raise error
+
+
+@contextlib.contextmanager
+def verify_after(check):
+    """Report secondary failures without replacing the original probe failure."""
+    primary = None
+    try:
+        yield
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        try:
+            check()
+        except Exception as error:
+            if primary is None:
+                raise
+            primary.add_note(str(error))
+            for note in getattr(error, "__notes__", ()):
+                primary.add_note(note)
+
+
+@contextlib.contextmanager
+def negative_probe(target, intact):
+    require(not any(target.resources().values()), f"{target.name}: fixture already exists")
+    with verify_after(intact), verify_after(lambda: check_rejected_target(target)):
+        yield
 
 
 def invoke(args, phase, expected=None):
@@ -396,9 +457,8 @@ def rehearse(folder):
             os.link(pair / file, bad / file)
         (bad / "postgres-logs.tar").write_bytes(b"corrupt")
         invalid = Stack(folder, "omnybad" + secrets.token_hex(8))
-        invoke(invalid.pair("restore", bad), "checksum", "checksum mismatch for postgres-logs")
-        require(not any(invalid.resources().values()), "checksum failure created resources")
-        intact()
+        with negative_probe(invalid, intact):
+            invoke(invalid.pair("restore", bad), "checksum", "checksum mismatch for postgres-logs")
         occupied_cases(folder, pair, intact)
         partial_restore(folder, pair, intact)
         concurrent_restore(folder, pair, intact)
@@ -431,39 +491,38 @@ def rehearse(folder):
 
 def occupied_cases(folder, pair, intact):
     target = Stack(folder, "omnybusy" + secrets.token_hex(8))
-    require(not any(target.resources().values()), "occupied fixture already exists")
-    name = target.name + "-postgres-1"
-    cid = run(
-        [
-            "docker",
-            "create",
-            "--name",
-            name,
-            "--tmpfs",
-            PGDATA,
-            "-p",
-            "127.0.0.1::162/udp",
-            "--entrypoint",
-            "sleep",
-            "postgres:16-alpine",
-            "300",
-        ],
-        "port fixture",
-    )
-    try:
-        invoke(target.pair("restore", pair), "stopped automatic name", "occupied container")
-        intact()
-        run(["docker", "start", cid], "start port fixture")
-        (ports,) = inspect("container", [cid], [".NetworkSettings.Ports"])
-        port = ports[0]["162/udp"][0]["HostPort"]
-        other = Stack(folder, "omnyudp" + secrets.token_hex(8))
-        extra = folder / "udp.json"
-        extra.write_text(json.dumps({"services": {"omny-gateway": {"ports": [f"{port}:163/udp"]}}}))
-        invoke(other.pair("restore", pair, extra), "active dynamic UDP", "occupied port")
-        require(not any(other.resources().values()), "UDP conflict created resources")
-        intact()
-    finally:
-        run(["docker", "rm", "-fv", cid], "cleanup port fixture")
+    with negative_probe(target, intact):
+        name = target.name + "-postgres-1"
+        cid = run(
+            [
+                "docker",
+                "create",
+                "--name",
+                name,
+                "--tmpfs",
+                PGDATA,
+                "-p",
+                "127.0.0.1::162/udp",
+                "--entrypoint",
+                "sleep",
+                "postgres:16-alpine",
+                "300",
+            ],
+            "port fixture",
+        )
+        with verify_after(lambda: run(["docker", "rm", "-fv", cid], "cleanup port fixture")):
+            invoke(target.pair("restore", pair), "stopped automatic name", "occupied container")
+            intact()
+            run(["docker", "start", cid], "start port fixture")
+            (ports,) = inspect("container", [cid], [".NetworkSettings.Ports"])
+            port = ports[0]["162/udp"][0]["HostPort"]
+            other = Stack(folder, "omnyudp" + secrets.token_hex(8))
+            extra = folder / "udp.json"
+            extra.write_text(
+                json.dumps({"services": {"omny-gateway": {"ports": [f"{port}:163/udp"]}}})
+            )
+            with negative_probe(other, intact):
+                invoke(other.pair("restore", pair, extra), "active dynamic UDP", "occupied port")
 
 
 def partial_restore(folder, pair, intact):
@@ -566,11 +625,9 @@ def negative_cases(folder, src, pair, intact):
     ):
         target = Stack(folder, "omnyreject" + secrets.token_hex(8))
         extra = folder / "negative.json"
-        require(not any(target.resources().values()), "rejected fixture already exists")
         extra.write_text(json.dumps(override))
-        invoke(target.pair("restore", pair, extra), reason, reason)
-        require(not any(target.resources().values()), "rejected restore mutated Docker")
-        intact()
+        with negative_probe(target, intact):
+            invoke(target.pair("restore", pair, extra), reason, reason)
 
 
 def main():

@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import subprocess
@@ -282,7 +283,7 @@ class GuardTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
-    def check_inventory(self, container, expected, ports=()):
+    def check_inventory(self, container, expected, ports=(), *others):
         from backup.restore_plan import inventory, plan
 
         fixture = model()
@@ -292,17 +293,52 @@ class InventoryTests(unittest.TestCase):
             if argv == [*COMPOSE, "ps", "-a", "-q"]:
                 output = ""
             elif argv == ["docker", "ps", "-aq", "--no-trunc"]:
-                output = "cid"
+                output = "\n".join(f"cid{i}" for i in range(len(others) + 1))
             elif argv[:3] == ["docker", "container", "inspect"]:
                 if container is None:
                     raise subprocess.TimeoutExpired(argv, 10)
-                output = json.dumps(container)
+                output = "\n".join(map(json.dumps, (container, *others)))
+            elif argv[:3] in (["docker", "volume", "ls"], ["docker", "network", "ls"]):
+                output = ""
+            elif argv[:3] == ["docker", "image", "inspect"]:
+                output = f"sha256:test PGDATA={DATA} PG_MAJOR=16"
             else:
                 raise AssertionError(argv)
             return subprocess.CompletedProcess(argv, 0, stdout=output)
 
-        with patch("subprocess.run", fake), self.assertRaisesRegex(RuntimeError, expected):
-            inventory(COMPOSE, plan(fixture))
+        outcome = (
+            self.assertRaisesRegex(RuntimeError, expected) if expected else contextlib.nullcontext()
+        )
+        with patch("subprocess.run", fake), outcome:
+            result = inventory(COMPOSE, plan(fixture))
+            self.assertEqual(set(result), {"trial_postgres_data", "trial_logs_pgdata"})
+
+    def test_routed_and_published_bindings(self):
+        routed = {"HostIp": "::", "HostPort": ""}
+        for protocol, port in (("tcp", "8080"), ("udp", "10162")):
+            published = {"HostIp": "0.0.0.0", "HostPort": port}
+            fixed = [{"published": port, "target": 81, "protocol": protocol}]
+            for order in ([routed, published], [published, routed]):
+                with self.subTest(protocol=protocol, order=order):
+                    host = ["/other", "", {"80/" + protocol: order}, [], {}]
+                    self.check_inventory(host, None)
+                    self.check_inventory(host, f"occupied port.*{port}/{protocol}", fixed)
+
+    def test_routed_does_not_exempt_other_checks(self):
+        ports = {"80/tcp": [{"HostIp": "::", "HostPort": ""}]}
+        host = ["/other", "", ports, [], {}]
+        volume = ["/second", "", {}, [{"Name": "trial_postgres_data"}], {}]
+        self.check_inventory(host, "attached volume", (), volume)
+        self.check_inventory(["/trial-postgres-1", "", ports, [], {}], "occupied container")
+        self.check_inventory(["/other", "trial", ports, [], {}], "occupied container")
+        self.check_inventory(["/other", "", ports, [], {"trial_default": {}}], "attached network")
+        self.check_inventory(host, "fixed port", [{"published": "8080", "target": 80}])
+
+    def test_invalid_bindings_still_rejected(self):
+        for ip, port in (("::1", ""), ("::", "invalid"), ("0.0.0.0", "65536")):
+            host = ["/other", "", {"80/tcp": [{"HostIp": ip, "HostPort": port}]}, [], {}]
+            with self.subTest(ip=ip, port=port), self.assertRaises(ValueError):
+                self.check_inventory(host, None, [{"published": "8080", "target": 80}])
 
     def test_project_and_automatic_name(self):
         self.check_inventory(["/one-off", "trial", {}, [], {}], "occupied container")
@@ -332,6 +368,13 @@ class InventoryTests(unittest.TestCase):
             "fixed port.*10162/tcp",
             [{"published": "10162", "protocol": "tcp", "target": 162}],
         )
+
+    def test_unknown_routed_protocol_is_not_ignored(self):
+        ports = {"80/unknown": [{"HostIp": "::", "HostPort": ""}]}
+        with self.assertRaises(ValueError):
+            self.check_inventory(
+                ["/other", "", ports, [], {}], None, [{"published": "8080", "target": 80}]
+            )
 
     def test_inspect_timeout(self):
         self.check_inventory(None, "inspect.*TimeoutExpired")

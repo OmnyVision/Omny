@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import dataclass
 
 PGDATA = "/var/lib/postgresql/data"
+PROTOCOLS = ("tcp", "udp", "sctp")
 KEYS = {"postgres": "postgres_data", "postgres-logs": "logs_pgdata"}
 PROJECT = "com.docker.compose.project"
 OWNER = "omny.restore.id"
@@ -52,7 +53,7 @@ class Port:
 
 def binding(host, published, protocol):
     host = str(ipaddress.ip_address(host)) if host else ""
-    if protocol not in ("tcp", "udp", "sctp"):
+    if protocol not in PROTOCOLS:
         raise ValueError
     start, _, end = str(published).partition("-")
     first, last = int(start), int(end or start)
@@ -227,9 +228,21 @@ def inventory(compose, target, owned=None):
                 raise RuntimeError(f"{project}: attached volume {mount['Name']}")
         if target.networks.intersection(nets or {}):
             raise RuntimeError(f"{project}: attached network")
+        if not target.ports:
+            continue
         for key, bindings in (ports or {}).items():
+            container_port, protocol = key.split("/")
+            if (
+                protocol not in PROTOCOLS
+                or not container_port.isdecimal()
+                or not 1 <= int(container_port) <= 65535
+            ):
+                raise ValueError("invalid container port")
             for item in bindings or []:
-                actual = binding(item["HostIp"], item["HostPort"], key.split("/")[1])
+                # Routed Docker networks expose the container port without a host port.
+                if item["HostPort"] == "" and item["HostIp"] in ("::", "0.0.0.0"):
+                    continue
+                actual = binding(item["HostIp"], item["HostPort"], protocol)
                 for service, port in target.ports:
                     if port.overlaps(actual):
                         raise RuntimeError(f"{project}/{service}: occupied port {port} by {actual}")
