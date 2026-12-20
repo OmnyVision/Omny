@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backup import logs_pair
+from verify.tests.backup_peer import state
 
 DATA = "/var/lib/postgresql/data"
 COMPOSE = ["docker", "compose", "-p", "trial", "-f", "base", "-f", "last"]
@@ -47,7 +48,7 @@ class RestoreTests(unittest.TestCase):
         manifest = {"created": 0, "state": {}, "archives": {}}
         for service in logs_pair.DATABASES:
             (self.folder / (service + ".tar")).write_bytes(b"fixture")
-            manifest["state"][service] = {}
+            manifest["state"][service] = state(service, False)
             manifest["archives"][service] = hashlib.sha256(b"fixture").hexdigest()
         (self.folder / "pair.json").write_text(json.dumps(manifest))
 
@@ -89,6 +90,24 @@ class RestoreTests(unittest.TestCase):
         manifest.write_bytes(original)
         (self.folder / "postgres-logs.tar").unlink()
         self.reject("incomplete")
+        self.assertFalse(self.calls)
+
+    def test_incomplete_state_and_hashes(self):
+        manifest = self.folder / "pair.json"
+        original = manifest.read_bytes()
+        manifest.rename(self.folder / ".pending")
+        self.reject("incomplete")
+        for db in logs_pair.DATABASES:
+            for field in ("archives", "state"):
+                data = json.loads(original)
+                del data[field][db]
+                manifest.write_text(json.dumps(data))
+                self.reject("incomplete")
+            for key, value in (("schema", True), ("log_receipts", -1), ("is_called", 1)):
+                data = json.loads(original)
+                data["state"][db][key] = value
+                manifest.write_text(json.dumps(data))
+                self.reject("incomplete")
         self.assertFalse(self.calls)
 
     def test_rejects_unsafe_models_before_ps(self):

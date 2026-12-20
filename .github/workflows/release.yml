@@ -147,6 +147,7 @@ jobs:
             OmnyDeploy/docker-compose.logs.yml \
             OmnyDeploy/docker-compose.logs-ingest.yml \
             OmnyDeploy/docker-compose.restore.yml \
+            OmnyDeploy/backup/backup_session.py \
             OmnyDeploy/backup/logs_pair.py \
             OmnyDeploy/backup/restore_plan.py \
             OmnyDeploy/backup/restore_pair.py \

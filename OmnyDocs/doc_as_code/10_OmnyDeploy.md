@@ -21,7 +21,7 @@ OmnyDeploy/
 └── backup/                      # физическая пара PostgreSQL и восстановление
 ```
 
-`backup/logs_pair.py` предоставляет CLI и Python API. `backup/restore_plan.py` проверяет итоговую модель и ресурсы Docker. `backup/restore_pair.py` резервирует назначение и последовательно извлекает оба архива. `docker-compose.restore.yml` снимает публикации портов. `verify/scenarios/restore_isolation.py` проверяет отдельный проект рядом с работающим источником.
+`backup/logs_pair.py` предоставляет CLI и Python API. `backup/backup_session.py` контролирует три транзакции и завершение процессов во время физической копии. `backup/restore_plan.py` проверяет итоговую модель и ресурсы Docker. `backup/restore_pair.py` резервирует назначение и последовательно извлекает оба архива. `docker-compose.restore.yml` снимает публикации портов. `verify/scenarios/restore_isolation.py` проверяет отдельный проект рядом с работающим источником.
 
 ## Ключевые компоненты
 

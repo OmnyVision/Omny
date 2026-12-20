@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from backup.restore_plan import KEYS, OWNER, PGDATA, PROJECT, inspect, label, plan, render, run
+from verify.scenarios import backup_failures
 
 DEPLOY = Path(__file__).resolve().parents[2]
 FILES = ("docker-compose.prod.yml", "docker-compose.prod-logs.yml", "docker-compose.restore.yml")
@@ -430,6 +431,21 @@ def rehearse(folder):
         print("source", initial, flush=True)
         for db, (_, _, tag) in ROLES.items():
             src.sql(db, FIXTURES[db], tag + "_" + nonce)
+
+        def rejected_backup(incomplete):
+            def unchanged():
+                require(src.snapshot() == initial, "source changed after refusal")
+                verify_data(src, backup_failures.metadata(src), nonce, False)
+
+            target = Stack(folder, "omnyincomplete" + secrets.token_hex(8))
+            with negative_probe(target, unchanged):
+                invoke(
+                    target.pair("restore", incomplete),
+                    "incomplete pair",
+                    "incomplete or invalid pair",
+                )
+
+        backup_failures.exercise(src, initial, folder, invoke, rejected_backup)
         invoke(src.pair("backup", pair), "backup")
         manifest = json.loads((pair / "pair.json").read_text())
         state = manifest["state"]

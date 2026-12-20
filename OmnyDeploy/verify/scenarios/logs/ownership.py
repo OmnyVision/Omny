@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 
-from backup.logs_pair import backup, restore
+from backup.logs_pair import backup, restore, state_queries
 from verify.harness.fixtures import logs_model
 from verify.harness.gotest import LogsTests
 from verify.harness.ingest import IngestFixture
@@ -14,6 +14,14 @@ from verify.harness.project import (
     workspace,
 )
 from verify.harness.transfer import TransferTool
+
+
+def check_metadata(project, state):
+    queries = state_queries(legacy=False)
+    for service, query in (("postgres", project.sql), ("postgres-logs", project.logs_sql)):
+        require(
+            json.loads(query(queries[service])) == state[service], f"{service}: metadata mismatch"
+        )
 
 
 def recovery(project, folder, config):
@@ -29,12 +37,14 @@ def recovery(project, folder, config):
     backup(project.command, pair)
     state = json.loads((pair / "pair.json").read_text())["state"]
     require(state["postgres-logs"]["extended_receipts"] == 2, "missing exclusive receipts")
+    check_metadata(project, state)
     name = project.name + "-restore"
     with Project(
         name, folder, json.loads(json.dumps(config).replace(project.name, name))
     ) as target:
         restore(target.command, pair)
         target.up("postgres", "postgres-logs")
+        check_metadata(target, state)
         require(
             target.sql("SELECT ownership_generation FROM logs_route")
             == state["postgres"]["ownership_generation"],
