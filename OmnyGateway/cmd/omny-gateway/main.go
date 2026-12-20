@@ -29,7 +29,29 @@ import (
 
 func main() {
 	configPath := flag.String("config", "", "path to YAML config file")
+	var status bool
+	flag.BoolFunc("trap-queue-status", "inspect a stopped trap queue without sending", func(value string) error {
+		if value != "true" || status {
+			return errors.New("specify -trap-queue-status once without a value")
+		}
+		status = true
+		return nil
+	})
+	var original string
+	var adopt bool
+	flag.Func("adopt-legacy-traps", "confirm original host:port for unbound pending traps", func(value string) error {
+		if adopt {
+			return errors.New("duplicate confirmation")
+		}
+		adopt = true
+		original = value
+		return nil
+	})
 	flag.Parse()
+	if flag.NArg() != 0 || (status && adopt) {
+		fmt.Fprintln(os.Stderr, "expected one queue mode and no positional arguments")
+		os.Exit(2)
+	}
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -39,6 +61,31 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
 		os.Exit(1)
+	}
+
+	if status || adopt {
+		path := cfg.Traps.Path
+		if status {
+			var s snmptrap.QueueStatus
+			s, err = snmptrap.Status(path)
+			if err == nil {
+				state := "bound"
+				if s.Recipient == "" {
+					state = "unbound"
+				}
+				fmt.Printf("pending=%d state=%s version=%d recipient=%q\n", s.Pending, state, s.Version, s.Recipient)
+			}
+		} else {
+			err = snmptrap.AdoptLegacy(cfg.Traps, original)
+			if err == nil {
+				fmt.Println("trap queue bound, restart Gateway separately")
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "trap queue %q: %v\n", path, err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	log := zerolog.New(zerolog.ConsoleWriter{Out: os.Stderr}).With().Timestamp().Logger()
@@ -64,7 +111,11 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("trap forwarding config")
 	}
-	defer forward.Close()
+	defer func() {
+		if err := forward.Close(); err != nil {
+			log.Error().Err(err).Msg("close trap queue")
+		}
+	}()
 	gatewayv1.RegisterGatewayServiceServer(grpcServer, grpcapi.New(jolokia, snmp.New()))
 	lis, err := net.Listen("tcp", cfg.GRPCListen)
 	if err != nil {
