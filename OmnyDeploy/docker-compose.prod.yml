@@ -5,7 +5,6 @@
 services:
   postgres:
     image: timescale/timescaledb:2.16.1-pg16
-    container_name: omny-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-omny}
@@ -22,7 +21,6 @@ services:
 
   nats:
     image: nats:2.10.22-alpine
-    container_name: omny-nats
     restart: unless-stopped
     command: ["-js", "-m", "8222", "-sd", "/data"]
     volumes:
@@ -35,7 +33,6 @@ services:
 
   omny-server:
     image: omny-server:0.1.0
-    container_name: omny-server
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-server.yaml"]
     environment:
@@ -63,7 +60,6 @@ services:
 
   omny-frontend:
     image: omny-frontend:0.1.0
-    container_name: omny-frontend
     restart: unless-stopped
     ports:
       - "808:80"
@@ -73,7 +69,6 @@ services:
 
   omny-webservice:
     image: omny-webservice:0.1.0
-    container_name: omny-webservice
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-webservice.yaml"]
     volumes:
@@ -91,7 +86,6 @@ services:
 
   omny-gateway:
     image: omny-gateway:0.1.0
-    container_name: omny-gateway
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-gateway.yaml"]
     volumes:
@@ -112,7 +106,6 @@ services:
 
   omny-proxy:
     image: omny-proxy:0.1.0
-    container_name: omny-proxy
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-proxy.yaml"]
     volumes:
@@ -132,7 +125,6 @@ services:
 
   omny-agent:
     image: omny-agent:0.1.0
-    container_name: omny-agent
     restart: unless-stopped
     command: ["-config", "/etc/omny/omny-agent.yaml"]
     volumes:

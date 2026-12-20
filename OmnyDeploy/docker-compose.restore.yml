@@ -1,0 +1,20 @@
+# Apply last to a complete two-database stack. Start only postgres and postgres-logs.
+services:
+  postgres:
+    ports: !reset []
+  nats:
+    ports: !reset []
+  omny-server:
+    ports: !reset []
+  omny-frontend:
+    ports: !reset []
+  omny-webservice:
+    ports: !reset []
+  omny-gateway:
+    ports: !reset []
+  omny-proxy:
+    ports: !reset []
+  omny-agent:
+    ports: !reset []
+  omny-logs:
+    ports: !reset []
