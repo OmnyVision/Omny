@@ -186,10 +186,15 @@ func bind(tx *bolt.Tx, server string, fresh, adopt bool) error {
 
 // bbolt normally creates missing files and initializes zero-length files.
 func openFile(path string, fresh, readOnly bool) (*bolt.DB, error) {
+	var temporary string
 	opts := &bolt.Options{Timeout: time.Second, ReadOnly: readOnly}
 	opts.OpenFile = func(path string, flags int, mode os.FileMode) (*os.File, error) {
-		if fresh {
-			return os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, mode)
+		if fresh && temporary == "" {
+			file, err := os.CreateTemp(filepath.Dir(path), ".trap-queue-*")
+			if err == nil {
+				temporary = file.Name()
+			}
+			return file, err
 		}
 		entry, err := os.Stat(path)
 		if err != nil {
@@ -211,7 +216,26 @@ func openFile(path string, fresh, readOnly bool) (*bolt.DB, error) {
 		}
 		return file, nil
 	}
-	return bolt.Open(path, 0600, opts)
+	db, err := bolt.Open(path, 0600, opts)
+	if err != nil && temporary != "" {
+		err = errors.Join(err, os.Remove(temporary))
+	}
+	return db, err
+}
+
+// Link publishes the committed inode without replacing a concurrent winner.
+// The original bbolt descriptor keeps its exclusive lock across publication.
+func publishQueue(temporary, path string) error {
+	linkErr := os.Link(temporary, path)
+	removeErr := os.Remove(temporary)
+	if linkErr != nil {
+		return errors.Join(linkErr, removeErr)
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return errors.Join(removeErr, err)
+	}
+	return errors.Join(removeErr, dir.Sync(), dir.Close())
 }
 
 func openBound(c config.Traps, fresh, adopt bool) (*bolt.DB, error) {
@@ -225,6 +249,12 @@ func openBound(c config.Traps, fresh, adopt bool) (*bolt.DB, error) {
 		return nil, err
 	}
 	err = db.Update(func(tx *bolt.Tx) error { return bind(tx, c.Server, fresh, adopt) })
+	if fresh {
+		if err != nil {
+			return nil, errors.Join(err, os.Remove(db.Path()), db.Close())
+		}
+		err = publishQueue(db.Path(), c.Path)
+	}
 	if err != nil && !errors.Is(err, errUnchanged) {
 		return nil, errors.Join(err, db.Close())
 	}

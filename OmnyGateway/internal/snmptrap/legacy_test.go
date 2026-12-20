@@ -92,8 +92,9 @@ func TestLegacyMigration(t *testing.T) {
 }
 
 // The parent waits for the transaction boundary before killing this test process.
-func migrationChild(t *testing.T, phase string) {
-	db, err := openFile(os.Getenv("TRAP_TEST_PATH"), false, false)
+func queueChild(t *testing.T, phase string, fresh bool) {
+	path := os.Getenv("TRAP_TEST_PATH")
+	db, err := openFile(path, fresh, false)
 	check(t, err)
 	signal := func() {
 		_, err := os.Stdout.Write([]byte{1})
@@ -101,7 +102,7 @@ func migrationChild(t *testing.T, phase string) {
 		time.Sleep(time.Minute)
 	}
 	check(t, db.Update(func(tx *bolt.Tx) error {
-		if err := bind(tx, os.Getenv("TRAP_TEST_SERVER"), false, true); err != nil {
+		if err := bind(tx, os.Getenv("TRAP_TEST_SERVER"), fresh, !fresh); err != nil {
 			return err
 		}
 		if phase == "before" {
@@ -109,14 +110,21 @@ func migrationChild(t *testing.T, phase string) {
 		}
 		return nil
 	}))
+	if phase == "published" {
+		check(t, publishQueue(db.Path(), path))
+	}
 	signal()
 }
 
-func interruptMigration(t *testing.T, c config.Traps, phase string) {
+func interruptQueue(t *testing.T, c config.Traps, phase string, fresh bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLegacyInterruption$")
+	test := "TestLegacyInterruption"
+	if fresh {
+		test = "TestTrapCreationInterruption"
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+test+"$")
 	cmd.Env = append(os.Environ(), "TRAP_TEST_PATH="+c.Path, "TRAP_TEST_PHASE="+phase, "TRAP_TEST_SERVER="+c.Server)
 	pipe, e := cmd.StdoutPipe()
 	check(t, e)
@@ -137,7 +145,7 @@ func interruptMigration(t *testing.T, c config.Traps, phase string) {
 	if signal[0] != 1 {
 		t.Fatal("missing child signal")
 	}
-	if phase == "before" {
+	if phase == "published" || (phase == "before" && !fresh) {
 		_, err := Open(c, zerolog.Nop())
 		if !errors.Is(err, bolt.ErrTimeout) {
 			t.Fatal(err)
@@ -148,7 +156,7 @@ func interruptMigration(t *testing.T, c config.Traps, phase string) {
 
 func TestLegacyInterruption(t *testing.T) {
 	if phase := os.Getenv("TRAP_TEST_PHASE"); phase == "before" || phase == "after" {
-		migrationChild(t, phase)
+		queueChild(t, phase, false)
 		return
 	}
 	for _, phase := range []string{"rollback", "before", "after"} {
@@ -176,7 +184,7 @@ func TestLegacyInterruption(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				interruptMigration(t, c, phase)
+				interruptQueue(t, c, phase, false)
 			}
 			s, err := Status(c.Path)
 			check(t, err)
