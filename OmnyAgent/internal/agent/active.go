@@ -263,7 +263,7 @@ func envelope(host, kind, id string) (delivery, int) {
 	b, _ := json.Marshal(d)
 	return d, (1 << 20) - len(b) - 1
 }
-func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, value any, pos *outbox.Position, end int64) error {
+func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, value any, pos *outbox.LogBoundary, end int64) error {
 	b, err := json.Marshal(value)
 	if err != nil {
 		return err

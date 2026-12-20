@@ -4,6 +4,7 @@ package outbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -37,10 +38,10 @@ func TestSQLiteRestart(t *testing.T) {
 	initial := Position{"auth", "generation-1", 50}
 	if path := os.Getenv("OMNY_OUTBOX_TEST_DB"); path != "" {
 		s := localStore(t, path)
-		if err := s.StartSource(ctx, initial); err != nil {
+		if err := s.Initialize(ctx, initial, sha256.Sum256(make([]byte, 50)), true); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Append(ctx, "log data", "log-1", []byte(`{"message":"first"}`), &initial, 56); err != nil {
+		if err := s.Append(ctx, "log data", "log-1", []byte(`{"message":"first"}`), &LogBoundary{From: initial, Window: sha256.Sum256([]byte("first\n"))}, 56); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Append(ctx, "agent data", "metric-1", []byte(`{"value":"42"}`), nil, 0); err != nil {
@@ -65,11 +66,14 @@ func TestSQLiteRestart(t *testing.T) {
 		t.Fatalf("writer exit: %s %v", output, err)
 	}
 	s := localStore(t, path)
-	p, err := s.Position(ctx, initial.Source)
+	p, digest, err := s.Checkpoint(ctx, initial.Source)
+	if digest == nil || *digest != sha256.Sum256([]byte("first\n")) {
+		t.Fatal("lost committed fingerprint", err)
+	}
 	if err != nil || p.Offset != 56 {
 		t.Fatal(p, err)
 	}
-	if err := s.Append(ctx, "log data", "stale", []byte(`{}`), &initial, 80); err == nil {
+	if err := s.Append(ctx, "log data", "stale", []byte(`{}`), &LogBoundary{From: initial}, 80); err == nil {
 		t.Fatal("accepted stale cursor")
 	}
 	logs, err := s.Pending(ctx, "log data", 1024)
@@ -101,18 +105,18 @@ func TestSQLiteQuotaAndPartialAck(t *testing.T) {
 	ctx := t.Context()
 	s := localStore(t, filepath.Join(t.TempDir(), "outbox.db"))
 	p := Position{"syslog", "generation-1", 0}
-	if err := s.StartSource(ctx, p); err != nil {
+	if err := s.Initialize(ctx, p, sha256.Sum256(nil), true); err != nil {
 		t.Fatal(err)
 	}
 	payload := json.RawMessage(strconv.Quote(strings.Repeat("x", 382)))
 	for i, id := range []string{"a", "b"} {
 		end := int64(i + 1)
-		if err := s.Append(ctx, "log data", id, payload, &p, end); err != nil {
+		if err := s.Append(ctx, "log data", id, payload, &LogBoundary{From: p}, end); err != nil {
 			t.Fatal(err)
 		}
 		p.Offset = end
 	}
-	if err := s.Append(ctx, "log data", "c", payload, &p, 3); !errors.Is(err, ErrQueueQuota) {
+	if err := s.Append(ctx, "log data", "c", payload, &LogBoundary{From: p}, 3); !errors.Is(err, ErrQueueQuota) {
 		t.Fatalf("want temporary total quota error, got %v", err)
 	}
 	if got, err := s.Position(ctx, p.Source); err != nil || got != p {
@@ -137,7 +141,7 @@ func TestSQLiteQuotaAndPartialAck(t *testing.T) {
 	if err != nil || len(left) != 1 || left[0].ID != "a" {
 		t.Fatal(len(left), err)
 	}
-	if err := s.Append(ctx, "log data", "c", payload, &p, 3); err != nil {
+	if err := s.Append(ctx, "log data", "c", payload, &LogBoundary{From: p}, 3); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -209,7 +213,7 @@ func TestExtendedLogRecipientFence(t *testing.T) {
 	if err = s.Append(ctx, "agent data", id, payload, nil, 0); err == nil {
 		t.Fatal("extended metric")
 	}
-	if err = s.Append(ctx, "log data", id, payload, &Position{Source: "missing"}, 1); err == nil {
+	if err = s.Append(ctx, "log data", id, payload, &LogBoundary{From: Position{Source: "missing"}}, 1); err == nil {
 		t.Fatal("stale cursor")
 	}
 	check := func(expected string) {
