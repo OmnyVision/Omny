@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backup import logs_pair
+from verify.tests.backup_peer import state
 
 DATA = "/var/lib/postgresql/data"
 COMPOSE = ["docker", "compose", "-p", "trial", "-f", "base", "-f", "last"]
@@ -47,7 +48,7 @@ class RestoreTests(unittest.TestCase):
         manifest = {"created": 0, "state": {}, "archives": {}}
         for service in logs_pair.DATABASES:
             (self.folder / (service + ".tar")).write_bytes(b"fixture")
-            manifest["state"][service] = {}
+            manifest["state"][service] = state(service, False)
             manifest["archives"][service] = hashlib.sha256(b"fixture").hexdigest()
         (self.folder / "pair.json").write_text(json.dumps(manifest))
 
@@ -79,6 +80,69 @@ class RestoreTests(unittest.TestCase):
         self.reject("checksum mismatch for postgres-logs")
         self.assertFalse(self.calls)
 
+    def check_schema(self, db, data, valid):
+        path = self.folder / "pair.json"
+        manifest = json.loads(path.read_text())
+        manifest["state"][db] = data
+        path.write_text(json.dumps(manifest))
+        with patch.object(logs_pair, "restore_archives") as write:
+            if valid:
+                logs_pair.restore(COMPOSE, self.folder)
+                write.assert_called_once()
+            else:
+                with self.assertRaises(RuntimeError):
+                    logs_pair.restore(COMPOSE, self.folder)
+                write.assert_not_called()
+
+    def test_server_schema_boundaries(self):
+        db = "postgres"
+        legacy = state(db, False)
+        retired = state(db, True)
+        for version in (
+            34,
+            "00034_log_transfer",
+            "00035_retire_vm_logs",
+            36,
+            "00037_log_id_ownership",
+            38,
+        ):
+            with self.subTest(version=version):
+                old = version in (34, "00034_log_transfer")
+                self.check_schema(db, dict(legacy, schema=version), old)
+                self.check_schema(db, dict(retired, schema=version), not old)
+        for version in (True, "00037_", "37.0", "00037_bad name"):
+            with self.subTest(version=version):
+                self.check_schema(db, dict(retired, schema=version), False)
+        for version in (35, 36, 37):
+            for value in (None, False, 4, "wrong", "missing"):
+                with self.subTest(version=version, generation=value):
+                    data = dict(retired, schema=version, ownership_generation=value)
+                    if value == "missing":
+                        del data["ownership_generation"]
+                    self.check_schema(db, data, version < 37 and value in (None, "missing"))
+            for flag in (None, False, 1, "missing"):
+                with self.subTest(version=version, flag=flag):
+                    data = dict(retired, schema=version, legacy_logs_retired=flag)
+                    if flag == "missing":
+                        del data["legacy_logs_retired"]
+                    self.check_schema(db, data, False)
+
+    def test_logs_schema_boundaries(self):
+        db = "postgres-logs"
+        for version in (4, 5, 7):
+            for epoch in (None, 0, 4, -1, False, "4", "missing"):
+                with self.subTest(version=version, epoch=epoch):
+                    data = dict(
+                        state(db, False),
+                        schema=version,
+                        transfer_epoch=epoch,
+                        catalogue_revision=99,
+                    )
+                    if epoch == "missing":
+                        del data["transfer_epoch"]
+                    valid = (version < 5 and epoch is None) or (type(epoch) is int and epoch >= 0)
+                    self.check_schema(db, data, valid)
+
     def test_invalid_pairs(self):
         manifest = self.folder / "pair.json"
         original = manifest.read_bytes()
@@ -89,6 +153,24 @@ class RestoreTests(unittest.TestCase):
         manifest.write_bytes(original)
         (self.folder / "postgres-logs.tar").unlink()
         self.reject("incomplete")
+        self.assertFalse(self.calls)
+
+    def test_incomplete_state_and_hashes(self):
+        manifest = self.folder / "pair.json"
+        original = manifest.read_bytes()
+        manifest.rename(self.folder / ".pending")
+        self.reject("incomplete")
+        for db in logs_pair.DATABASES:
+            for field in ("archives", "state"):
+                data = json.loads(original)
+                del data[field][db]
+                manifest.write_text(json.dumps(data))
+                self.reject("incomplete")
+            for key, value in (("schema", True), ("log_receipts", -1), ("is_called", 1)):
+                data = json.loads(original)
+                data["state"][db][key] = value
+                manifest.write_text(json.dumps(data))
+                self.reject("incomplete")
         self.assertFalse(self.calls)
 
     def test_rejects_unsafe_models_before_ps(self):

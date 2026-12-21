@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 
 from backup.restore_plan import KEYS, OWNER, PGDATA, PROJECT, inspect, label, plan, render, run
+from verify.harness.project import verify_after
+from verify.scenarios import backup_failures
 
 DEPLOY = Path(__file__).resolve().parents[2]
 FILES = ("docker-compose.prod.yml", "docker-compose.prod-logs.yml", "docker-compose.restore.yml")
@@ -328,26 +330,6 @@ def check_rejected_target(target):
 
 
 @contextlib.contextmanager
-def verify_after(check):
-    """Report secondary failures without replacing the original probe failure."""
-    primary = None
-    try:
-        yield
-    except BaseException as error:
-        primary = error
-        raise
-    finally:
-        try:
-            check()
-        except Exception as error:
-            if primary is None:
-                raise
-            primary.add_note(str(error))
-            for note in getattr(error, "__notes__", ()):
-                primary.add_note(note)
-
-
-@contextlib.contextmanager
 def negative_probe(target, intact):
     require(not any(target.resources().values()), f"{target.name}: fixture already exists")
     with verify_after(intact), verify_after(lambda: check_rejected_target(target)):
@@ -430,6 +412,21 @@ def rehearse(folder):
         print("source", initial, flush=True)
         for db, (_, _, tag) in ROLES.items():
             src.sql(db, FIXTURES[db], tag + "_" + nonce)
+
+        def rejected_backup(incomplete):
+            def unchanged():
+                require(src.snapshot() == initial, "source changed after refusal")
+                verify_data(src, backup_failures.metadata(src), nonce, False)
+
+            target = Stack(folder, "omnyincomplete" + secrets.token_hex(8))
+            with negative_probe(target, unchanged):
+                invoke(
+                    target.pair("restore", incomplete),
+                    "incomplete pair",
+                    "incomplete or invalid pair",
+                )
+
+        backup_failures.exercise(src, initial, folder, invoke, rejected_backup)
         invoke(src.pair("backup", pair), "backup")
         manifest = json.loads((pair / "pair.json").read_text())
         state = manifest["state"]
