@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from backup.restore_plan import KEYS, OWNER, PGDATA, PROJECT, inspect, label, plan, render, run
+from verify.harness.project import verify_after
 from verify.scenarios import backup_failures
 
 DEPLOY = Path(__file__).resolve().parents[2]
@@ -326,26 +327,6 @@ def check_rejected_target(target):
     except (RuntimeError, ValueError, TypeError, KeyError, AttributeError) as cleanup:
         error.add_note(f"Cleanup failed: {cleanup}")
     raise error
-
-
-@contextlib.contextmanager
-def verify_after(check):
-    """Report secondary failures without replacing the original probe failure."""
-    primary = None
-    try:
-        yield
-    except BaseException as error:
-        primary = error
-        raise
-    finally:
-        try:
-            check()
-        except Exception as error:
-            if primary is None:
-                raise
-            primary.add_note(str(error))
-            for note in getattr(error, "__notes__", ()):
-                primary.add_note(note)
 
 
 @contextlib.contextmanager

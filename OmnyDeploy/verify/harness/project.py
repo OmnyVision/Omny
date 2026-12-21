@@ -23,6 +23,26 @@ def output(*args):
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
+@contextmanager
+def verify_after(check):
+    """Report secondary failures without replacing the original probe failure."""
+    primary = None
+    try:
+        yield
+    except BaseException as error:
+        primary = error
+        raise
+    finally:
+        try:
+            check()
+        except Exception as error:
+            if primary is None:
+                raise
+            primary.add_note(str(error))
+            for note in getattr(error, "__notes__", ()):
+                primary.add_note(note)
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)

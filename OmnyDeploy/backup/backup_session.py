@@ -17,41 +17,60 @@ POLL_SECONDS = 0.1
 LINE_LIMIT = 256
 META_LIMIT = 65536
 
-PSQL = 'exec psql -XqAt -w -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"'
-# Docker exec can outlive the local CLI. Keep stdin as the cancellation
-# channel and signal only the child started by this shell.
-BASEBACKUP = """
+PSQL = 'psql -XqAt -w -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"'
+
+
+def cancellable(command, signal_name):
+    # Docker exec can outlive the local CLI. EOF on stdin cancels only this child.
+    return f"""
 exec 3<&0
-pg_basebackup -w -U "${POSTGRES_USER:-postgres}" -Ft -D - -X fetch --checkpoint=fast </dev/null 3<&- &
-copy=$!
+{command} </dev/null 3<&- &
+worker=$!
 ( read -r cancel <&3 || :
-  kill -TERM "$copy" 2>/dev/null || :
+  kill -{signal_name} "$worker" 2>/dev/null || :
 ) >/dev/null &
 watcher=$!
 status=0
-wait "$copy" || status=$?
+wait "$worker" || status=$?
 kill "$watcher" 2>/dev/null || :
 wait "$watcher" || :
 exit "$status"
 """
+
+
+BASEBACKUP = cancellable(
+    'pg_basebackup -w -U "${POSTGRES_USER:-postgres}" -Ft -D - -X fetch --checkpoint=fast', "TERM"
+)
+# SIGINT asks psql to cancel the running SQL through libpq.
+READ_QUERY = cancellable(PSQL + ' -c "$1" -c "$2"', "INT")
+
 # pg_settings exposes these units in milliseconds. Cap, never extend, an existing limit.
-BEGIN = """
+IDLE_LIMIT = """
 DO $$ BEGIN
  IF (SELECT setting::int NOT BETWEEN 1 AND 60000 FROM pg_settings
      WHERE name='idle_in_transaction_session_timeout') THEN
    SET idle_in_transaction_session_timeout='60s';
  END IF;
 END $$;
-BEGIN;
+"""
+
+
+def query_limits(*, local):
+    scope = "LOCAL " if local else ""
+    return f"""
 DO $$ BEGIN
  IF (SELECT setting::int NOT BETWEEN 1 AND 5000 FROM pg_settings WHERE name='lock_timeout') THEN
-   SET LOCAL lock_timeout='5s';
+   SET {scope}lock_timeout='5s';
  END IF;
  IF (SELECT setting::int NOT BETWEEN 1 AND 10000 FROM pg_settings WHERE name='statement_timeout') THEN
-   SET LOCAL statement_timeout='10s';
+   SET {scope}statement_timeout='10s';
  END IF;
 END $$;
 """
+
+
+QUERY_LIMITS = query_limits(local=False)
+BEGIN = IDLE_LIMIT + "BEGIN;" + query_limits(local=True)
 
 
 @dataclass
@@ -232,7 +251,7 @@ class BackupSession:
         self.pump(0)
 
     def acquire(self, role, service, lock):
-        gate = Gate(role, self.start(service, role, PSQL, interactive=True))
+        gate = Gate(role, self.start(service, role, "exec " + PSQL, interactive=True))
         self.gates.append(gate)
         gate.request("acquire", lock)
         self.await_answers()
@@ -244,7 +263,9 @@ class BackupSession:
         if archive:
             child = self.start(service, phase, BASEBACKUP, stdout=archive, interactive=True)
         else:
-            child = self.start(service, phase, PSQL + ' -c "$1"', "psql", query)
+            child = self.start(
+                service, phase, READ_QUERY, "psql", QUERY_LIMITS, query, interactive=True
+            )
         output = child.stdout
         data = bytearray()
         while output or child.poll() is None:

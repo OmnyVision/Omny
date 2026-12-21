@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import signal
 import tempfile
 import time
@@ -48,31 +49,43 @@ def number(value):
     return type(value) is int and value >= 0
 
 
+def schema_version(service, version):
+    if number(version):
+        return version
+    if service == "postgres" and isinstance(version, str):
+        # Server records the migration filename without the .up.sql suffix.
+        match = re.fullmatch(r"([0-9]+)(?:_[a-z0-9]+)*", version)
+        if match:
+            return int(match[1])
+    raise ValueError
+
+
 def validate_state(service, data):
     if not isinstance(data, dict):
         raise TypeError
-    version = data["schema"]
-    if not (
-        number(version)
-        or (service == "postgres" and isinstance(version, str) and version.split("_")[0].isdigit())
-    ):
-        raise ValueError
+    version = schema_version(service, data["schema"])
     if service == "postgres":
         if not isinstance(data["installation"], str):
             raise ValueError
         uuid.UUID(data["installation"])
         if not number(data["catalogue_revision"]):
             raise ValueError
-        if data.get("legacy_logs_retired") is True:
-            if data.get("ownership_generation") is not None:
-                if not isinstance(data["ownership_generation"], str):
+        retired = version >= 35
+        if data.get("legacy_logs_retired", False) is not retired:
+            raise ValueError
+        if retired:
+            generation = data.get("ownership_generation")
+            if version >= 37 or generation is not None:
+                if not isinstance(generation, str):
                     raise ValueError
-                uuid.UUID(data["ownership_generation"])
+                uuid.UUID(generation)
             return
     else:
-        for key in ("catalogue_revision", "transfer_epoch"):
-            if data[key] is not None and not number(data[key]):
-                raise ValueError
+        if data["catalogue_revision"] is not None and not number(data["catalogue_revision"]):
+            raise ValueError
+        epoch = data["transfer_epoch"]
+        if (version >= 5 or epoch is not None) and not number(epoch):
+            raise ValueError
         if data["installed_run"] is not None and not isinstance(data["installed_run"], str):
             raise ValueError
         if (

@@ -163,6 +163,11 @@ class BackupTests(unittest.TestCase):
                 self.assertIn("exit-route-0", self.events())
                 self.assertIn(event, self.events())
 
+    def test_incomplete_modern_metadata(self):
+        for fault in ("retired.null", "epoch.null"):
+            with self.subTest(fault=fault):
+                self.refused(fault, "metadata: invalid state")
+
     def test_bad_output(self):
         for step, actions in (
             ("schema", ("bad", "error")),

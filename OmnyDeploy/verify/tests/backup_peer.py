@@ -41,7 +41,9 @@ def state(service, retired):
         for key in ("sequence", "is_called", "log_receipts"):
             del data[key]
         data.update(
-            schema="00037_log_id_ownership", legacy_logs_retired=True, ownership_generation=None
+            schema="00037_log_id_ownership",
+            legacy_logs_retired=True,
+            ownership_generation="3d2c4cd2-a836-49d2-a76a-ab1b46c39e0e",
         )
     return data
 
@@ -161,9 +163,14 @@ def main():
     if fault == event + ".bad":
         print("PRIVATE_MARKER")
     elif event == "schema":
-        print("f" if fault == "retired" else "t")
+        print("f" if fault.startswith("retired") else "t")
     else:
-        print(json.dumps({} if fault == event + ".missing" else state(service, fault == "retired")))
+        data = state(service, fault.startswith("retired"))
+        if fault == "retired.null" and service == "postgres":
+            data["ownership_generation"] = None
+        if fault == "epoch.null" and service == "postgres-logs":
+            data["schema"] = 5
+        print(json.dumps({} if fault == event + ".missing" else data))
 
 
 if __name__ == "__main__":

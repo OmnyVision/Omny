@@ -80,6 +80,69 @@ class RestoreTests(unittest.TestCase):
         self.reject("checksum mismatch for postgres-logs")
         self.assertFalse(self.calls)
 
+    def check_schema(self, db, data, valid):
+        path = self.folder / "pair.json"
+        manifest = json.loads(path.read_text())
+        manifest["state"][db] = data
+        path.write_text(json.dumps(manifest))
+        with patch.object(logs_pair, "restore_archives") as write:
+            if valid:
+                logs_pair.restore(COMPOSE, self.folder)
+                write.assert_called_once()
+            else:
+                with self.assertRaises(RuntimeError):
+                    logs_pair.restore(COMPOSE, self.folder)
+                write.assert_not_called()
+
+    def test_server_schema_boundaries(self):
+        db = "postgres"
+        legacy = state(db, False)
+        retired = state(db, True)
+        for version in (
+            34,
+            "00034_log_transfer",
+            "00035_retire_vm_logs",
+            36,
+            "00037_log_id_ownership",
+            38,
+        ):
+            with self.subTest(version=version):
+                old = version in (34, "00034_log_transfer")
+                self.check_schema(db, dict(legacy, schema=version), old)
+                self.check_schema(db, dict(retired, schema=version), not old)
+        for version in (True, "00037_", "37.0", "00037_bad name"):
+            with self.subTest(version=version):
+                self.check_schema(db, dict(retired, schema=version), False)
+        for version in (35, 36, 37):
+            for value in (None, False, 4, "wrong", "missing"):
+                with self.subTest(version=version, generation=value):
+                    data = dict(retired, schema=version, ownership_generation=value)
+                    if value == "missing":
+                        del data["ownership_generation"]
+                    self.check_schema(db, data, version < 37 and value in (None, "missing"))
+            for flag in (None, False, 1, "missing"):
+                with self.subTest(version=version, flag=flag):
+                    data = dict(retired, schema=version, legacy_logs_retired=flag)
+                    if flag == "missing":
+                        del data["legacy_logs_retired"]
+                    self.check_schema(db, data, False)
+
+    def test_logs_schema_boundaries(self):
+        db = "postgres-logs"
+        for version in (4, 5, 7):
+            for epoch in (None, 0, 4, -1, False, "4", "missing"):
+                with self.subTest(version=version, epoch=epoch):
+                    data = dict(
+                        state(db, False),
+                        schema=version,
+                        transfer_epoch=epoch,
+                        catalogue_revision=99,
+                    )
+                    if epoch == "missing":
+                        del data["transfer_epoch"]
+                    valid = (version < 5 and epoch is None) or (type(epoch) is int and epoch >= 0)
+                    self.check_schema(db, data, valid)
+
     def test_invalid_pairs(self):
         manifest = self.folder / "pair.json"
         original = manifest.read_bytes()
