@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"omny.dev/server/internal/model"
@@ -45,12 +46,13 @@ func (e *CorrelationEngine) Correlate(ctx context.Context, in CorrelationInput) 
 		if rule.Status != 0 {
 			continue
 		}
-		if (rule.Action != "link" && rule.Action != "suppress") || (rule.GroupBy != "tag" && rule.GroupBy != "trigger" && rule.GroupBy != "host") {
-			return model.CorrelationResult{}, errors.New("invalid correlation rule")
-		}
+		rule.SetDefaults()
 		key := groupKey(rule, in)
-		if key == "" {
+		if key == "" && (rule.GroupBy == "host" || rule.GroupBy == "trigger" || rule.GroupBy == "tag") {
 			continue
+		}
+		if err := rule.Validate(); err != nil {
+			return model.CorrelationResult{}, &planningError{fmt.Sprintf("invalid_correlation:%d", rule.CorrelationID), err}
 		}
 		root, err := e.store.FindCorrelationRoot(ctx, rule.CorrelationID, key)
 		if err == nil {

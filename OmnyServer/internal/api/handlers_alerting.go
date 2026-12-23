@@ -436,7 +436,7 @@ func (s *Server) createEventSuppression(w http.ResponseWriter, r *http.Request) 
 	sup.CreatedBy = s.createdBy(r)
 	created, err := s.store.CreateEventSuppression(r.Context(), sup)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, err.Error()))
+		writeStoreError(w, err)
 		return
 	}
 	s.audit(r, "create", "suppression", &created.SuppressionID, created.Name)
@@ -519,7 +519,7 @@ func (s *Server) createEventCorrelation(w http.ResponseWriter, r *http.Request) 
 	c.CreatedBy = s.createdBy(r)
 	created, err := s.store.CreateEventCorrelation(r.Context(), c)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, err.Error()))
+		writeStoreError(w, err)
 		return
 	}
 	s.audit(r, "create", "correlation", &created.CorrelationID, created.Name)
@@ -556,6 +556,7 @@ func (s *Server) updateEventCorrelation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	c.CorrelationID = id
+	c.SetDefaults()
 	if err := s.store.UpdateEventCorrelation(r.Context(), c); err != nil {
 		writeStoreError(w, err)
 		return

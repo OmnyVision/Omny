@@ -172,10 +172,14 @@ func (p *Postgres) EnqueueAlert(ctx context.Context, j AlertJob, key string) (bo
 func (p *Postgres) CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error) {
 	var active bool
 	err := p.pool.QueryRow(ctx, `WITH state AS (
- SELECT p.r_eventid IS NULL AS open FROM problem p JOIN events e USING(eventid)
- WHERE p.eventid=$2 AND e.value=1
+ SELECT EXISTS (
+   SELECT FROM problem p JOIN events e USING(eventid)
+   WHERE p.eventid=$2 AND p.r_eventid IS NULL AND e.value=1
+ ) AS open
  ), cancelled AS (
- UPDATE alerts SET status=3 WHERE alertid=$1 AND eventid=$2 AND status=0 AND NOT (SELECT open FROM state))
+ UPDATE alerts SET status=3,last_error='opening no longer active'
+ WHERE alertid=$1 AND eventid=$2 AND status=0 AND dedupe_key NOT LIKE 'recovery:%'
+ AND NOT (SELECT open FROM state))
  SELECT open AND EXISTS(SELECT FROM alerts WHERE alertid=$1 AND eventid=$2 AND status=0) FROM state`, id, event).Scan(&active)
 	return active, err
 }

@@ -135,6 +135,9 @@ func (p *Postgres) GetTriggerTags(ctx context.Context, triggerID uint64) (map[st
 func (p AlertQueries) GetTriggerTags(ctx context.Context, triggerID uint64) (map[string]string, error) {
 	var raw []byte
 	err := p.pool.QueryRow(ctx, `SELECT tags FROM triggers WHERE triggerid = $1`, triggerID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

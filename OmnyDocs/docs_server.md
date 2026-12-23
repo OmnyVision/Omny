@@ -116,10 +116,15 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
   `retry opening notification` содержит этап, попытку, возраст и задержку.
   При `scheduled=false` проверьте итог в БД и срок аренды. Ошибки `host`, `tags`,
   `correlation`, `timeperiod` требуют проверки соответствующих данных и прав.
-  Исправьте повреждённые правила при `invalid_*`. При `enqueue` сверьте
+  В `invalid_suppression:17` и `invalid_correlation:23` число указывает на
+  `suppressionid` или `correlationid`. Проверьте указанное правило. При
+  `planning_timeout` или `enqueue_timeout` проверьте задержки и блокировки БД.
+  После 40 секунд работы сервер отводит до 3 секунд на запись повтора,
+  пока активен родительский контекст и действует аренда.
+  При `enqueue` сверьте
   ссылки плана и существующие ключи, не сбрасывайте отправленные записи.
 - `maintenance`, `suppressed`, `linked`, `correlated`, `no_actions`,
-  `no_operations` и `closed` — конечные решения. `queued` подтверждает
+  `no_operations`, `trigger_removed` и `closed` — конечные решения. `queued` подтверждает
   завершение постановки. Отдельный счётчик `delivery_pending` показывает
   уже созданные уведомления, ожидающие доставки или шага эскалации.
 

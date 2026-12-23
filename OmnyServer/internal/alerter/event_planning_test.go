@@ -244,6 +244,7 @@ func TestAlertEventCancellation(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	f.sql("rollback")
+	f.expect("select lease_until>now() and last_error='' from alert_event_jobs")
 	f.sql("update alert_event_jobs set attempt=1000000,lease_until=now()")
 	f.inject("alerts", fmt.Sprintf("new.eventid=%d", id))
 	f.open(f.another())

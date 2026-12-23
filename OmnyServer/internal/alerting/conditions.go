@@ -94,6 +94,9 @@ func compareString(actual string, op int, expected string) bool {
 // Учитываются jsonb-условия (severity_min/name_contains/host_contains) и явные
 // поля item_id/host_id/trigger_id/tag_key/tag_value/active_until.
 func matchSuppression(s model.EventSuppression, ev EventContext, now int64) bool {
+	if s.Status != 0 || s.ActiveUntil > 0 && now > s.ActiveUntil {
+		return false
+	}
 	cond := s.Conditions
 	if len(cond) == 0 && s.ItemID == nil && s.HostID == nil && s.TriggerID == nil && s.TagKey == nil && s.ActiveUntil == 0 {
 		return false
@@ -130,9 +133,6 @@ func matchSuppression(s model.EventSuppression, ev EventContext, now int64) bool
 		if s.TagValue != nil && v != *s.TagValue {
 			return false
 		}
-	}
-	if s.ActiveUntil > 0 && now > s.ActiveUntil {
-		return false
 	}
 	return true
 }

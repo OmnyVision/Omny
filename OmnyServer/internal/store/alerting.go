@@ -616,11 +616,17 @@ func scanSuppression(row pgx.Row) (model.EventSuppression, error) {
 }
 
 func (p *Postgres) ListEventSuppressions(ctx context.Context) ([]model.EventSuppression, error) {
-	return (AlertQueries{p.pool}).ListEventSuppressions(ctx)
+	return (AlertQueries{p.pool}).listSuppressions(ctx, nil)
 }
 
-func (p AlertQueries) ListEventSuppressions(ctx context.Context) ([]model.EventSuppression, error) {
-	rows, err := p.pool.Query(ctx, `SELECT `+suppressionColumns+` FROM event_suppressions ORDER BY suppressionid`)
+func (p AlertQueries) OpeningSuppressions(ctx context.Context, clock int64) ([]model.EventSuppression, error) {
+	return p.listSuppressions(ctx, &clock)
+}
+
+func (p AlertQueries) listSuppressions(ctx context.Context, clock *int64) ([]model.EventSuppression, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+suppressionColumns+` FROM event_suppressions
+ WHERE $1::bigint IS NULL OR (status=0 AND (active_until<=0 OR active_until>=$1))
+ ORDER BY suppressionid`, clock)
 	if err != nil {
 		return nil, err
 	}
@@ -645,6 +651,9 @@ func (p *Postgres) GetEventSuppression(ctx context.Context, id uint64) (model.Ev
 }
 
 func (p *Postgres) CreateEventSuppression(ctx context.Context, s model.EventSuppression) (model.EventSuppression, error) {
+	if err := s.Validate(); err != nil {
+		return s, err
+	}
 	cond, err := marshalJSONB(s.Conditions)
 	if err != nil {
 		return s, err
@@ -657,6 +666,9 @@ func (p *Postgres) CreateEventSuppression(ctx context.Context, s model.EventSupp
 }
 
 func (p *Postgres) UpdateEventSuppression(ctx context.Context, s model.EventSuppression) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
 	cond, err := marshalJSONB(s.Conditions)
 	if err != nil {
 		return err
@@ -733,6 +745,10 @@ func (p *Postgres) GetEventCorrelation(ctx context.Context, id uint64) (model.Ev
 }
 
 func (p *Postgres) CreateEventCorrelation(ctx context.Context, c model.EventCorrelation) (model.EventCorrelation, error) {
+	c.SetDefaults()
+	if err := c.Validate(); err != nil {
+		return c, err
+	}
 	cond, err := marshalJSONB(c.Conditions)
 	if err != nil {
 		return c, err
@@ -740,12 +756,6 @@ func (p *Postgres) CreateEventCorrelation(ctx context.Context, c model.EventCorr
 	ops, err := marshalJSONB(c.Operations)
 	if err != nil {
 		return c, err
-	}
-	if c.GroupBy == "" {
-		c.GroupBy = "tag"
-	}
-	if c.Action == "" {
-		c.Action = "link"
 	}
 	err = p.pool.QueryRow(ctx, `
 		INSERT INTO event_correlations (name, conditions, operations, group_by, group_key, action, status, created_by)
@@ -755,6 +765,10 @@ func (p *Postgres) CreateEventCorrelation(ctx context.Context, c model.EventCorr
 }
 
 func (p *Postgres) UpdateEventCorrelation(ctx context.Context, c model.EventCorrelation) error {
+	c.SetDefaults()
+	if err := c.Validate(); err != nil {
+		return err
+	}
 	cond, err := marshalJSONB(c.Conditions)
 	if err != nil {
 		return err

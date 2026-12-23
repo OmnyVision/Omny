@@ -38,11 +38,18 @@ func PlanOpening(ctx context.Context, q store.AlertQueries, pr model.Problem) (s
 		return fail("host", err)
 	}
 	ev.Tags, err = q.GetTriggerTags(ctx, pr.ObjectID)
+	if errors.Is(err, store.ErrNotFound) {
+		return finish("trigger_removed")
+	}
 	if err != nil {
 		return fail("tags", err)
 	}
 	res, err := NewCorrelationEngine(q).Correlate(ctx, CorrelationInput{EventID: pr.EventID, TriggerID: pr.ObjectID, HostID: ev.HostID, Tags: ev.Tags})
 	if err != nil {
+		var invalid *planningError
+		if errors.As(err, &invalid) {
+			return store.AlertPlan{}, err
+		}
 		return fail("correlation", err)
 	}
 	if res.Linked {
@@ -76,24 +83,18 @@ func planNotifications(ctx context.Context, q store.AlertQueries, pr model.Probl
 			return finish("maintenance")
 		}
 	}
-	rules, err := q.ListEventSuppressions(ctx)
+	rules, err := q.OpeningSuppressions(ctx, pr.Clock)
 	if err != nil {
 		return fail("suppression", err)
 	}
 	for _, s := range rules {
-		if s.Status != 0 {
+		if !matchSuppression(s, ev, pr.Clock) {
 			continue
 		}
-		for k, v := range s.Conditions {
-			_, number := v.(float64)
-			_, str := v.(string)
-			if !(k == "severity_min" && number || (k == "name_contains" || k == "host_contains") && str) {
-				return fail("invalid_suppression", store.ErrConflict)
-			}
+		if err := s.Validate(); err != nil {
+			return fail(fmt.Sprintf("invalid_suppression:%d", s.SuppressionID), err)
 		}
-		if matchSuppression(s, ev, pr.Clock) {
-			return finish("suppressed")
-		}
+		return finish("suppressed")
 	}
 	return planActions(ctx, q, pr, ev)
 }

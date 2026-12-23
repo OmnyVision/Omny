@@ -363,7 +363,7 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 	f := setup(t)
 	f.extra()
 	mt := f.media()
-	f.sql("insert into escalation_steps(escalationid,step,mediatypeid,message) select escalation_id,1,$1,'step' from actions", mt)
+	f.sql("insert into escalation_steps(escalationid,step,mediatypeid,message,severity) select escalation_id,1,$1,'step',5 from actions", mt)
 	a := f.open(f.tr)
 	f.inject("alerts", fmt.Sprintf("new.dedupe_key='%d:%d:%d'", a, f.action, f.op+1))
 	f.next(true)
@@ -392,9 +392,10 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		}
 	}
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
+	b := f.open(f.tr)
 	close(release)
 	wg.Wait()
-	b := f.open(f.tr)
+	f.expect("select bool_and(severity=0) from problem where eventid in ($1,$2)", a, b)
 	f.sql("update alert_event_jobs set available_at=now() where eventid=$1", a)
 	f.next(false)
 	f.next(false)
@@ -408,7 +409,8 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 	if len(r.bodies) != 3 || !slices.Contains(r.bodies, fmt.Sprint(b)) || !slices.Contains(r.bodies, "step") {
 		t.Fatal(r.bodies)
 	}
-	if !d.active(ctx, model.Alert{DedupeKey: "recovery:1", EventID: a}) {
+	f.expect("select severity=5 from problem where eventid=$1", b)
+	if active, err := d.active(ctx, model.Alert{DedupeKey: "recovery:1", EventID: a}); err != nil || !active {
 		t.Fatal("recovery blocked")
 	}
 	t.Log("closed", a, "received", r.bodies)

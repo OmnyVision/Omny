@@ -24,8 +24,8 @@ func retryDelay(attempt int64) time.Duration {
 	return time.Second<<min(max(attempt-1, 0), 8) + rand.N(time.Second)
 }
 
-func ProcessNext(ctx context.Context, db JobStore, log zerolog.Logger) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+func ProcessNext(parent context.Context, db JobStore, log zerolog.Logger) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 40*time.Second)
 	defer cancel()
 	j, err := db.ClaimAlertJob(ctx)
 	if errors.Is(err, store.ErrNotFound) {
@@ -59,6 +59,8 @@ func ProcessNext(ctx context.Context, db JobStore, log zerolog.Logger) (bool, er
 	var failure *planningError
 	var sqlErr *pgconn.PgError
 	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		reason += "_timeout"
 	case errors.As(err, &failure):
 		reason = failure.stage
 	case errors.Is(err, context.DeadlineExceeded):
@@ -71,7 +73,9 @@ func ProcessNext(ctx context.Context, db JobStore, log zerolog.Logger) (bool, er
 		reason += "_foreign_key"
 	}
 	delay := retryDelay(j.Attempt)
-	retryErr := db.RetryAlertJob(ctx, j, reason, delay)
+	retryCtx, stop := context.WithTimeout(parent, 3*time.Second)
+	defer stop()
+	retryErr := db.RetryAlertJob(retryCtx, j, reason, delay)
 	log.Warn().Uint64("eventid", j.EventID).
 		Int64("attempt", j.Attempt).Str("reason", reason).Dur("age", time.Since(j.Created)).
 		Dur("delay", delay).Bool("scheduled", retryErr == nil).Msg("retry opening notification")
