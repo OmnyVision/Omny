@@ -65,3 +65,33 @@ for bad in ' ' 'a b' 'data/db' '.abc' 'a..b' 'abc-' 'UPPER' 'false' '123' '{"nam
   fi
   grep -Fq 'postgres.existingClaim must be' <<<"$result"
 done
+
+# Compare effective names in both directions, including external siblings.
+collision() {
+  local component=$1 result
+  shift
+  if result=$(helm template probe "$chart" "${base[@]}" "${logs[@]}" "$@" 2>&1); then
+    echo "shared PostgreSQL storage accepted for $component" >&2
+    exit 1
+  fi
+  grep -Fq "PostgreSQL: PVC also used by $component" <<<"$result"
+}
+collision NATS --set-string postgres.existingClaim=probe-nats-data
+collision NATS --set-string postgres.existingClaim=shared,nats.persistence.existingClaim=shared
+collision NATS --set-string nats.persistence.existingClaim=probe-postgres
+collision poll-journal --set-string postgres.existingClaim=probe-poll-journal
+collision poll-journal --set-string postgres.existingClaim=shared,server.pollJournal.existingClaim=shared
+collision poll-journal --set-string server.pollJournal.existingClaim=probe-postgres
+collision Logs --set-string postgres.existingClaim=probe-logs-db
+for off in nats.enabled=false nats.persistence.enabled=false server.enabled=false logs.enabled=false; do
+  case $off in
+    nats.*) pvc=probe-nats-data ;;
+    server.*) pvc=probe-poll-journal ;;
+    logs.*) pvc=probe-logs-db ;;
+  esac
+  helm template probe "$chart" "${base[@]}" "${logs[@]}" --set "$off" --set-string "postgres.existingClaim=$pvc" |
+    yq -N -o=json -I=0 '.' - |
+    jq -se --arg pvc "$pvc" '[.[] | select(.kind=="Deployment") |
+      select(any(.spec.template.spec.volumes[]?; .persistentVolumeClaim.claimName==$pvc)) |
+      .metadata.name]==["probe-postgres"]'
+done

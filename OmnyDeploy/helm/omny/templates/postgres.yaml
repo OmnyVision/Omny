@@ -7,8 +7,12 @@
   {{- fail "postgres.existingClaim must be a valid PVC name in this namespace" }}
 {{- end }}
 {{- $claim := default $name $external }}
+{{- $storage := dict "root" . "name" $name "claim" $claim "external" $external }}
+{{- if .Values.postgres.enabled }}
+  {{- include "omny.postgres.exclusive" $storage }}
+{{- end }}
 {{- if .Release.IsUpgrade }}
-  {{- include "omny.postgres.transition" (dict "root" . "name" $name "claim" $claim "external" $external) }}
+  {{- include "omny.postgres.transition" $storage }}
 {{- end }}
 {{- if .Values.postgres.enabled }}
 {{- if not $external }}

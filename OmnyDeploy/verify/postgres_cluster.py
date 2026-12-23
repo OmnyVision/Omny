@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -48,6 +51,7 @@ class Trial:
         require(
             ctx == "kind-omny-pg-" + marker[:16] and ns.startswith("omny-pg-"), "unexpected context"
         )
+        self.ctx = ctx
         self.ns = ns
         self.k = ("kubectl", "--context", ctx, "-n", ns)
         self.h = ("helm", "--kube-context", ctx, "-n", ns)
@@ -462,6 +466,95 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
             )
         return dest
 
+    def disable(self):
+        pod = self.pod()["metadata"]["name"]
+        output(*self.k, "scale", "deployment/" + self.name, "--replicas=0")
+        output(*self.k, "wait", "--for=delete", "pod/" + pod, "--timeout=90s")
+        output(*self.k, "rollout", "status", "deployment/" + self.name, "--timeout=90s")
+        output(
+            *self.h,
+            "upgrade",
+            self.rel,
+            self.chart,
+            *self.base,
+            "--set",
+            "postgres.enabled=false",
+            "--wait",
+        )
+        require(
+            self.revision()["status"] == "deployed" and not self.deployment_exists(),
+            "disable failed",
+        )
+
+    def deployment_exists(self):
+        return bool(
+            output(*self.k, "get", "deployment", self.name, "--ignore-not-found", "-o", "name")
+        )
+
+    def reconnect(self, external):
+        binding = self.binding(self.claim)
+        self.disable()
+        revision = self.revision()
+        claim = self.claim if external else ""
+
+        def blocked(reason, target, confirmation=""):
+            result = run(
+                *self.h,
+                "upgrade",
+                self.rel,
+                self.chart,
+                *self.base,
+                "--set-string",
+                f"postgres.existingClaim={target},postgres.confirmClaimUID={confirmation}",
+            )
+            require(
+                result.returncode and reason in result.stderr,
+                f"expected {reason}: {result.stderr[:350]}",
+            )
+            require(
+                not self.deployment_exists()
+                and revision == self.revision()
+                and binding == self.binding(self.claim),
+                "rejected activation changed resources",
+            )
+            print("disabled", self.claim, "refused", reason)
+
+        sleeper = self.mount(self.claim, True)
+        blocked("still referenced by a Pod", claim, binding[0])
+        output(*self.k, "delete", "pod", sleeper, "--timeout=90s")
+        blocked("target PVC missing", "absent", binding[0])
+        blocked("verify the restored data", claim, "wrong")
+        blocked("verify the restored data", claim)
+        self.deploy("upgrade", claim, "--set-string", "postgres.confirmClaimUID=" + binding[0])
+        require(binding == self.binding(self.claim), "new binding after enable")
+        self.verify()
+        print("reactivated", self.claim, binding)
+
+    def first_enable(self):
+        self.rel = "fresh"
+        output(
+            *self.h,
+            "install",
+            self.rel,
+            self.chart,
+            *self.base,
+            "--set",
+            "postgres.enabled=false",
+            "--wait",
+        )
+        revision = self.revision()
+        result = run(*self.h, "upgrade", self.rel, self.chart, *self.base)
+        require(
+            result.returncode
+            and "no managed PVC" in result.stderr
+            and not self.deployment_exists()
+            and revision == self.revision(),
+            "unexpected empty database creation",
+        )
+        self.deploy("upgrade", "", "--set", "postgres.createNewClaim=true")
+        self.initialize()
+        self.uninstall()
+
     def managed(self):
         dep = self.deploy("install", legacy=True)
         self.initialize()
@@ -475,6 +568,7 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
         )
         self.verify()
         self.restart("")
+        self.reconnect(external=False)
         self.create_claim("external")
         for opt in ("postgres.existingClaim=external", "postgres.enabled=false"):
             self.reject(STOP_REQUIRED, "--set", opt)
@@ -505,6 +599,102 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
         self.deploy("upgrade", self.name)
         require(before == self.binding(self.name), "same-name handoff lost PVC")
         self.verify()
+        self.uninstall()
+
+    def runbook(self, snapshot):
+        """Use the operator's commands with a separate Bash and private inventory."""
+        self.rel = "ignored"  # also has a retained managed claim from ignored_values()
+        self.deploy("install", "probe-postgres")
+        self.verify()
+        blocks = dict(
+            re.findall(
+                r"<!-- ([a-z]+) -->\n```bash\n(.*?)\n```",
+                (Path(self.chart) / "postgres.md").read_text(),
+                re.DOTALL,
+            )
+        )
+        target = "external" if snapshot else "omny-restored-01"
+        # local-path has no snapshot driver. Its existing restored B exercises
+        # the snapshot consumer and trial without relying on the tar branch.
+        steps = [
+            "set -euo pipefail\numask 077\ntrap 'echo \"runbook failed at $LINENO\" >&2' ERR",
+            "ctx=$1 ns=$2 rel=$3 chart=$4",
+            blocks["inspect"],
+            """echo 'SELECT token FROM public.is25_marker ORDER BY id;' >> "$dir/check.sql"
+sql "$db" < "$dir/check.sql" > "$dir/before.sql.out" """,
+            blocks["stop"],
+            blocks["target"],
+            "target=$5" if snapshot else 'test "$target" = "$5"',
+            blocks["helpers"],
+            blocks["snapshot"] if snapshot else blocks["archive"] + "\n" + blocks["extract"],
+            blocks["destination"],
+            blocks["trial"],
+        ]
+        if not snapshot:
+            steps.extend(
+                [
+                    blocks["switch"],
+                    """sql "$db" <<SQL
+CREATE TABLE public.post_switch_marker AS SELECT '$6'::text AS token;
+SQL
+echo 'SELECT token FROM public.post_switch_marker;' >> "$dir/check.sql"
+before=$("${k[@]}" get deploy "$db" -o jsonpath='{.metadata.uid}')
+if (approved=$dir/source.binding
+"""
+                    + blocks["active"]
+                    + """
+) 2>"$dir/refusal"; then exit 1; fi
+grep -Fq 'Active PVC differs from approved inventory' "$dir/refusal"
+test "$before" = "$("${k[@]}" get deploy "$db" -o jsonpath='{.metadata.uid}')" """,
+                    blocks["active"],
+                    blocks["offline"],
+                    blocks["reinstall"],
+                ]
+            )
+        extra = secrets.token_hex(16)
+        with tempfile.TemporaryDirectory() as home:
+            output(
+                "env",
+                "-i",
+                "HOME=" + home,
+                "PATH=" + os.environ["PATH"],
+                "KUBECONFIG=" + os.environ["KUBECONFIG"],
+                "bash",
+                "--noprofile",
+                "--norc",
+                "-c",
+                "\n".join(steps),
+                "runbook",
+                self.ctx,
+                self.ns,
+                self.rel,
+                self.chart,
+                target,
+                extra,
+                timeout=420,
+            )
+        if snapshot:
+            print("Snapshot consumer and trial passed on pre-restored PVC")
+        else:
+            self.claim = target
+            self.manifest("external")
+            self.ready()
+            self.verify()
+            require(
+                self.sql("SELECT token FROM public.post_switch_marker;") == extra,
+                "post-switch data lost",
+            )
+            print(
+                "stale inventory refused; reinstalled",
+                self.binding(target),
+                "marker hashes",
+                *[hashlib.sha256(m.encode()).hexdigest() for m in (self.marker, extra)],
+            )
+            self.reconnect(external=True)
+            require(
+                self.sql("SELECT token FROM public.post_switch_marker;") == extra,
+                "post-switch data lost after enable",
+            )
         self.uninstall()
 
     def transition(self, original):
@@ -577,6 +767,7 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.spec.containers[0].l
         self.reject(STOP_REQUIRED, "--set-string", "postgres.existingClaim=")
         self.reject(STOP_REQUIRED, "--set-string", "postgres.existingClaim=probe-postgres")
         self.restart("external")
+        self.reconnect(external=True)
         self.uninstall()
         self.deploy("install", "external")
         self.verify()
@@ -603,3 +794,6 @@ if __name__ == "__main__":
     binding = test.managed()
     copy(test).ignored_values()
     test.transition(binding)
+    copy(test).first_enable()
+    copy(test).runbook(snapshot=True)
+    copy(test).runbook(snapshot=False)

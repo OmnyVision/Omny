@@ -5,7 +5,9 @@
 Строка с именем PVC в том же namespace подключает его без создания или изменения заявки,
 даже при совпадении имён. Размер внешнего тома задаёт владелец. Service и порт 5432
 остаются прежними. В обоих случаях одна реплика монтирует `data` в
-`/var/lib/postgresql/data`. Смена имени ничего не копирует.
+`/var/lib/postgresql/data`. Смена имени ничего не копирует. Для PostgreSQL нужен отдельный PVC.
+Чарт отклоняет совпадение с активным хранилищем NATS, журналом опросов
+или БД OmnyLogs этого релиза. Другие релизы и внешних писателей проверяйте отдельно.
 
 Recreate предусматривает перерыв при штатном обновлении Pod. ReadWriteOnce допускает
 несколько Pod на одном узле. Второй релиз, ручное удаление Pod, другой контроллер
@@ -20,14 +22,21 @@ OmnyDeploy. Согласуйте окно, запретите параллель
 масштабирование. Подготовьте защищённое хранилище вне репозитория. Все команды
 ниже выполняйте по шагам и останавливайтесь при любой ошибке или расхождении.
 
+<!-- inventory -->
 ```bash
 set -euo pipefail
 umask 077
 ctx=lab-east
 ns=monitoring
 rel=omny
-db=$rel-postgres
 chart=./helm/omny
+```
+
+Следующий блок обязателен для всех способов восстановления, включая CSI.
+
+<!-- inspect -->
+```bash
+db=$rel-postgres
 dir=$(mktemp -d "$HOME/omny-recovery.XXXXXXXX")
 k=(kubectl --context "$ctx" -n "$ns")
 h=(helm --kube-context "$ctx" -n "$ns")
@@ -38,8 +47,34 @@ h=(helm --kube-context "$ctx" -n "$ns")
 "${k[@]}" get secret "$rel-secret" -o yaml > "$dir/secret.yaml"
 yq '.postgres.existingClaim' "$dir/values.yaml"
 "${k[@]}" get deploy "$db" -o json > "$dir/deployment.json"
-claim=$(jq -er '[.spec.template.spec.volumes[]|select(.name=="data").persistentVolumeClaim.claimName]
-  | if length==1 then .[0] else error("data") end' "$dir/deployment.json")
+data_claim() {
+  jq -er '[.spec.template.spec.volumes[]|select(.name=="data").persistentVolumeClaim.claimName]
+    | if length==1 and (.[0]|type=="string" and length>0) then .[0] else error("data") end' "$1"
+}
+db_image() {
+  jq -er '[.spec.template.spec.containers[]|select(.name=="postgres").image]
+    | if length==1 then .[0] else error("postgres") end' "$1"
+}
+binding() {
+  local pvc volume
+  pvc=$("${k[@]}" get pvc "$1" -o json)
+  volume=$(jq -er 'select(.status.phase=="Bound" and .metadata.deletionTimestamp==null)
+    | .spec.volumeName | select(length>0)' <<<"$pvc")
+  "${k[@]}" get pv "$volume" -o json | jq -ec --argjson c "$pvc" '
+    select(.status.phase=="Bound" and .metadata.deletionTimestamp==null and
+      .spec.claimRef.uid==$c.metadata.uid and .spec.claimRef.name==$c.metadata.name and
+      .spec.claimRef.namespace==$c.metadata.namespace) |
+    {namespace:$c.metadata.namespace,claim:$c.metadata.name,uid:$c.metadata.uid,
+     pv:.metadata.name,pvUID:.metadata.uid,claimRef:.spec.claimRef.uid}'
+}
+unused() {
+  "${k[@]}" get pods -o json | jq -e --arg c "$1" '
+    [.items[].spec.volumes[]? | select(.persistentVolumeClaim.claimName==$c)] | length==0'
+}
+claim=$(data_claim "$dir/deployment.json")
+image=$(db_image "$dir/deployment.json")
+binding "$claim" > "$dir/source.binding"
+approved=$dir/source.binding
 jq '.spec.template.spec.containers[]|select(.name=="postgres")|{image,volumeMounts}' "$dir/deployment.json"
 "${k[@]}" get pvc "$claim" -o json > "$dir/source.json"
 pv=$(jq -er 'select(.status.phase=="Bound" and .metadata.deletionTimestamp==null)|.spec.volumeName' "$dir/source.json")
@@ -83,23 +118,58 @@ sql "$db" < "$dir/check.sql" > "$dir/before.sql.out"
 при запуске сервисов. Приостановите GitOps и HPA. Для копии и любой смены источника
 выполните следующее.
 
+<!-- stop -->
 ```bash
-unused() {
-  "${k[@]}" get pods -o json | jq -e --arg c "$1" '
-    [.items[].spec.volumes[]? | select(.persistentVolumeClaim.claimName==$c)] | length==0'
-}
 "${k[@]}" scale "deploy/$db" --replicas=0
 "${k[@]}" rollout status "deploy/$db" --timeout=3m
-"${k[@]}" get pods -l "app=$db"
+"${k[@]}" wait --for=delete pod -l "app=$db" --timeout=3m
 unused "$claim"
 ```
 
 Дождитесь исчезновения всех Pod, включая Terminating, и подтверждения отсоединения
-тома у драйвера. При наличии CSI snapshots нужны CRD VolumeSnapshot,
-VolumeSnapshotContent и VolumeSnapshotClass, snapshot-controller и поддержка
-у драйвера. Для остановленной БД создайте снимок исходного PVC с совместимым
-классом, дождитесь `status.readyToUse=true`, восстановите отдельный PVC через
-`dataSource` VolumeSnapshot. Сохраните независимую копию вне исходного хранилища.
+тома у драйвера. Выберите имя новой копии и выполните общий блок.
+Следующие два способа взаимоисключающие. Не используйте имя старого тома.
+
+<!-- target -->
+```bash
+target=omny-restored-01
+```
+
+<!-- helpers -->
+```bash
+test -n "$target" && test "$target" != "$claim" || exit 1
+helper() {
+  jq -n --arg claim "$1" --arg image "$image" --argjson ro "$2" '
+   {apiVersion:"v1",kind:"Pod",metadata:{generateName:"pg-copy-"},
+    spec:{restartPolicy:"Never",terminationGracePeriodSeconds:5,containers:[{name:"copy",image:$image,command:["sleep","3600"],
+    volumeMounts:[{name:"disk",mountPath:"/disk",readOnly:$ro}]}],
+    volumes:[{name:"disk",persistentVolumeClaim:{claimName:$claim}}]}}' |
+    "${k[@]}" create -f - -o jsonpath='{.metadata.name}'
+}
+```
+
+### Вариант 1. CSI
+
+Нужны CRD VolumeSnapshot, VolumeSnapshotContent и VolumeSnapshotClass,
+snapshot-controller и поддержка у драйвера. Создайте снимок остановленного
+источника, проверьте его идентичность и status.readyToUse=true. Создайте
+новую заявку с именем "$target" из этого VolumeSnapshot через dataSource.
+Сохраните независимую копию вне исходного хранилища. Проверьте драйвер, класс,
+топологию, размер и режим доступа. При WaitForFirstConsumer сначала подключите
+том к служебному Pod только для чтения. Не запускайте PostgreSQL на пустом диске.
+
+<!-- snapshot -->
+```bash
+unused "$target"
+reader=$(helper "$target" true)
+"${k[@]}" wait --for=condition=Ready "pod/$reader" --timeout=3m
+"${k[@]}" exec "$reader" -- sh -ec 'test -s /disk/PG_VERSION && test ! -f /disk/postmaster.pid'
+"${k[@]}" delete pod "$reader" --wait --timeout=3m
+```
+
+Перейдите непосредственно к общей проверке назначения.
+
+### Вариант 2. Холодная файловая копия
 
 Ниже альтернативная процедура для одного файлового тома без внешних tablespace,
 WAL и символьных ссылок на другие диски. Нужны разрешение на служебный Pod,
@@ -108,17 +178,8 @@ tar с сохранением UID/GID и прав, совместимый обр
 используйте средства драйвера. Проверьте владельца корневой директории и права
 после распаковки. Не меняйте права на исходнике.
 
+<!-- archive -->
 ```bash
-image=$(jq -er '.spec.template.spec.containers[]|select(.name=="postgres").image' "$dir/deployment.json")
-target=omny-restored-01
-helper() {
-  jq -n --arg claim "$1" --arg image "$image" --argjson ro "$2" '
-   {apiVersion:"v1",kind:"Pod",metadata:{generateName:"pg-copy-"},
-    spec:{restartPolicy:"Never",containers:[{name:"copy",image:$image,command:["sleep","3600"],
-    volumeMounts:[{name:"disk",mountPath:"/disk",readOnly:$ro}]}],
-    volumes:[{name:"disk",persistentVolumeClaim:{claimName:$claim}}]}}' |
-    "${k[@]}" create -f - -o jsonpath='{.metadata.name}'
-}
 reader=$(helper "$claim" true)
 "${k[@]}" wait --for=condition=Ready "pod/$reader" --timeout=3m
 "${k[@]}" exec "$reader" -- sh -ec 'cd /disk; test ! -f postmaster.pid; test -s PG_VERSION; tar cf - .' > "$dir/db.tar"
@@ -131,6 +192,7 @@ reader=$(helper "$claim" true)
 размера и режима тома. При WaitForFirstConsumer привязка происходит после создания
 служебного Pod. Создавайте только новую пустую заявку.
 
+<!-- extract -->
 ```bash
 (cd "$dir" && shasum -a 256 -c db.sha256)
 jq --arg name "$target" '{apiVersion:"v1",kind:"PersistentVolumeClaim",metadata:{name:$name},
@@ -140,14 +202,27 @@ writer=$(helper "$target" false)
 "${k[@]}" wait --for=condition=Ready "pod/$writer" --timeout=3m
 "${k[@]}" exec -i "$writer" -- sh -ec 'cd /disk; test -z "$(ls -A)"; tar xpf -; test -s PG_VERSION; ls -ldn .' < "$dir/db.tar"
 "${k[@]}" delete pod "$writer" --wait --timeout=3m
+```
+
+### Общая проверка назначения для обоих вариантов
+
+Сверьте полученную опись с данными хранилища перед пробным запуском.
+Новая заявка и PV должны отличаться от исходных.
+
+<!-- destination -->
+```bash
 unused "$target"
-target_uid=$("${k[@]}" get pvc "$target" -o json | jq -er 'select(.status.phase=="Bound" and .metadata.deletionTimestamp==null)|.metadata.uid')
+binding "$target" > "$dir/target.binding"
+cat "$dir/target.binding"
+target_uid=$(jq -er .uid "$dir/target.binding")
+test "$(jq -er .pvUID "$dir/target.binding")" != "$(jq -er .pvUID "$dir/source.binding")"
 test "$source_uid" != "$target_uid"
 ```
 
 В изолированной сети запустите пробный релиз без прикладных сервисов. Убедитесь,
 что имя свободно, образ, пароли и настройки совпадают, а PVC подключён только здесь.
 
+<!-- trial -->
 ```bash
 trial=pg-restore-check
 "${h[@]}" install "$trial" "$chart" -f "$dir/values.yaml" \
@@ -208,9 +283,11 @@ cmp "$dir/before.sql.out" "$dir/current.out"
 Сверьте с описью UID назначения, его PV, режим, владельца, версию PostgreSQL
 и расширений, каталог и права. Не вычисляйте подтверждение заново по одному имени.
 
+<!-- switch -->
 ```bash
 unused "$claim"
 unused "$target"
+binding "$target" | cmp "$dir/target.binding" -
 "${k[@]}" get pvc "$target" -o json | jq -e --arg id "$target_uid" '
  .metadata.uid==$id and .metadata.deletionTimestamp==null and .status.phase=="Bound"'
 switch=(upgrade "$rel" "$chart" -f "$dir/values.yaml" --set-string "postgres.image=$image"
@@ -223,19 +300,48 @@ switch=(upgrade "$rel" "$chart" -f "$dir/values.yaml" --set-string "postgres.ima
 "${k[@]}" get pvc "$target" -o json | jq -e --arg id "$target_uid" '.metadata.uid==$id'
 sql "$db" < "$dir/check.sql" > "$dir/switched.out"
 cmp "$dir/before.sql.out" "$dir/switched.out"
+binding "$target" | cmp "$dir/target.binding" -
+approved=$dir/target.binding
 "${k[@]}" get events --sort-by=.metadata.creationTimestamp
 ```
 
 Верните клиентов только после проверки данных и зависимых систем. В следующей
 конфигурации оставьте точное имя и очистите одноразовое подтверждение.
-Для отключения БД также требуется полная остановка. Для возврата после неудачи
+Для отключения БД также требуется полная остановка. После отключения
+Deployment отсутствует. Для повторного включения задайте enabled=true в
+секции postgres и confirmClaimUID из подтверждённой описи активного PVC.
+Пример для подключения внешнего тома после отключения. Файл values должен
+содержать проверенные параметры и прежние секреты. Передайте путь к сохранённой
+подтверждённой описи в approved. Не выполняйте этот блок при обычной смене источника.
+
+```bash
+resume_claim=$(jq -er .claim "$approved")
+resume_uid=$(jq -er .uid "$approved")
+binding "$resume_claim" | cmp "$approved" -
+unused "$resume_claim"
+"${h[@]}" upgrade "$rel" "$chart" -f "$dir/values.yaml" \
+  --set postgres.enabled=true,postgres.createNewClaim=false \
+  --set-string "postgres.existingClaim=$resume_claim,postgres.confirmClaimUID=$resume_uid" \
+  --wait --timeout 5m
+binding "$resume_claim" | cmp "$approved" -
+```
+
+Сверьте SQL с актуальной контрольной выборкой до открытия доступа.
+Для внешнего источника явно укажите его имя. Для управляемого оставьте
+existingClaim пустым. Старый сохранённый том может содержать устаревшие данные.
+Если в существующем релизе БД создаётся впервые и управляемой заявки нет,
+явно разрешите создание пустой БД через postgres.createNewClaim=true без UID.
+Для восстановления этот параметр запрещён. После первого запуска верните
+его в false. При чистом install этого параметра не требуется.
+
+Для возврата после неудачи
 изолируйте клиентов, сохраните новые записи отдельно и согласуйте их перенос.
 Проверьте фактически смонтированный том и исключите второго писателя. С исправленным
 чартом повторите процедуру переключения на проверенный прежний PVC с его прежним UID.
 При возврате в управляемый режим задайте пустое имя только для подтверждённого
 стандартного PVC этого релиза. Не создавайте пустой том для обхода отказа.
 
-Для online upgrade нужны get Deployment и PVC в namespace, при переходе также
+Для online upgrade нужны get Deployment, PVC и Secret релиза в namespace, при переходе также
 list Pod, помимо обычных прав Helm. Шаблон проверяет доступные живые объекты.
 По ним нельзя надёжно восстановить историю релиза, особенно при ручном удалении
 ресурсов или изменении метаданных. Остановитесь и сверяйте сохранённый манифест.
@@ -245,23 +351,88 @@ lookup не блокирует гонки и не проверяет содер�
 
 ## Переустановка и аварии
 
-Перед штатным uninstall сохраните актуальную копию, повторите проверки ревизии,
-манифеста, UID и SQL, остановите клиентов и БД. Для полной установки отдельно
-проверьте сохранность и порядок подключения остальных томов и секретов.
-Оставьте namespace и PVC. Для исходного тома ожидаются те же UID PVC и PV.
+Выберите один сценарий. При переустановке без переноса используйте исходную
+подтверждённую опись source.binding. После успешного переключения на B используйте
+только target.binding, выбранную блоком переключения. Переменные claim, source_uid,
+pv и исходный каталог с values хранятся для явного возврата на A. Если оболочка
+закрывалась, восстановите контекст, функции и путь approved к ранее утверждённой
+описи. Не выбирайте PVC по наличию keep или по имени релиза.
 
+Остановите клиентов, оставив PostgreSQL доступной для контрольных запросов.
+Проверьте независимую копию и актуальность сверочных запросов, включая последние
+записи после перехода. Отключите автоматические контроллеры. Для полной установки
+согласуйте действия с остальными сервисами. Оставьте namespace и PVC.
+
+<!-- active -->
 ```bash
-"${h[@]}" uninstall "$rel" --cascade foreground --wait --timeout 5m
-unused "$claim"
-"${k[@]}" get pvc "$claim" -o json | jq -e --arg u "$source_uid" --arg pv "$pv" '
-  .metadata.uid==$u and .spec.volumeName==$pv and .status.phase=="Bound" and .metadata.deletionTimestamp==null'
-"${h[@]}" install "$rel" "$chart" -f "$dir/values.yaml" \
-  --set-string "postgres.image=$image,postgres.existingClaim=$claim" --wait --timeout 5m
-sql "$db" < "$dir/check.sql" > "$dir/reattached.out"
-cmp "$dir/before.sql.out" "$dir/reattached.out"
+active=$(mktemp -d "$HOME/omny-active.XXXXXXXX")
+deployed_revision() {
+  "${h[@]}" history "$rel" -o json | jq -er '.[-1]|select(.status=="deployed")|.revision'
+}
+active_revision=$(deployed_revision)
+printf '%s\n' "$active_revision" > "$active/revision"
+"${k[@]}" get deploy "$db" -o json > "$active/deployment.json"
+active_claim=$(data_claim "$active/deployment.json")
+active_image=$(db_image "$active/deployment.json")
+binding "$active_claim" > "$active/binding"
+if ! cmp -s "$approved" "$active/binding"; then
+  echo 'Active PVC differs from approved inventory' >&2
+  exit 1
+fi
+"${h[@]}" get values "$rel" -o yaml > "$active/values.yaml"
+"${h[@]}" get manifest "$rel" > "$active/manifest.yaml"
+export active_claim db
+yq -N 'select(.kind=="Deployment" and .metadata.name==strenv(db)) |
+  .spec.template.spec.volumes[] | select(.name=="data") | .persistentVolumeClaim.claimName' \
+  "$active/manifest.yaml" | grep -Fx "$active_claim"
+yq -N 'select(.kind=="PersistentVolumeClaim") | .metadata.name' "$active/manifest.yaml" > "$active/claims"
+if grep -Fx "$active_claim" "$active/claims"; then
+  yq -N 'select(.kind=="PersistentVolumeClaim" and .metadata.name==strenv(active_claim)) |
+    .metadata.annotations."helm.sh/resource-policy"' "$active/manifest.yaml" | grep -Fx keep
+  "${k[@]}" get pvc "$active_claim" -o json | jq -e '.metadata.annotations["helm.sh/resource-policy"]=="keep"'
+fi
+cp "$dir/check.sql" "$active/check.sql"
+sql "$db" < "$active/check.sql" > "$active/current.out"
 ```
 
-Повторите сверку UID и проверьте отсутствие основного PVC в новом манифесте.
+Сверьте актуальные секреты и образ с активной установкой. При любом расхождении
+остановитесь. Убедитесь, что ревизия не менялась. После остановки дождитесь
+освобождения тома у драйвера.
+
+<!-- offline -->
+```bash
+"${k[@]}" scale "deploy/$db" --replicas=0
+"${k[@]}" rollout status "deploy/$db" --timeout=3m
+"${k[@]}" wait --for=delete pod -l "app=$db" --timeout=3m
+unused "$active_claim"
+```
+
+<!-- reinstall -->
+```bash
+"${k[@]}" get deploy "$db" -o json > "$active/stopped.json"
+test "$(deployed_revision)" = "$active_revision"
+jq -e --slurpfile live "$active/deployment.json" '
+  .metadata.uid==$live[0].metadata.uid and .spec.replicas==0 and
+  (.status.replicas // 0)==0 and .status.observedGeneration==.metadata.generation' "$active/stopped.json"
+test "$(data_claim "$active/stopped.json")" = "$active_claim"
+test "$(db_image "$active/stopped.json")" = "$active_image"
+unused "$active_claim"
+binding "$active_claim" | cmp "$active/binding" -
+"${h[@]}" uninstall "$rel" --cascade foreground --wait --timeout 5m
+unused "$active_claim"
+binding "$active_claim" | cmp "$active/binding" -
+"${h[@]}" install "$rel" "$chart" -f "$active/values.yaml" \
+  --set-string "postgres.image=$active_image,postgres.existingClaim=$active_claim" \
+  --set-string postgres.confirmClaimUID= --set postgres.createNewClaim=false --wait --timeout 5m
+"${k[@]}" get deploy "$db" -o json > "$active/installed.json"
+test "$(data_claim "$active/installed.json")" = "$active_claim"
+binding "$active_claim" | cmp "$active/binding" -
+sql "$db" < "$active/check.sql" > "$active/reattached.out"
+cmp "$active/current.out" "$active/reattached.out"
+```
+
+Убедитесь, что основной PVC отсутствует в новом манифесте.
+
 При Pending проверьте имя, namespace, StorageClass, квоты и события PVC.
 При FailedMount, Multi-Attach или таймауте проверьте Pod, привязку PV, узел
 и завершение отсоединения. При неожиданно пустой БД немедленно закройте запись,

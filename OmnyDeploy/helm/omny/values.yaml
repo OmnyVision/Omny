@@ -13,6 +13,8 @@ postgres:
   existingClaim: ""
   # При смене источника укажите проверенный UID назначения (см. postgres.md).
   confirmClaimUID: ""
+  # Только для первого создания пустой БД при включении через upgrade.
+  createNewClaim: false
 
 nats:
   enabled: true

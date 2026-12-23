@@ -1,3 +1,19 @@
+{{- define "omny.postgres.exclusive" -}}
+{{- $values := .root.Values -}}
+{{- $prefix := include "omny.fullname" .root -}}
+{{- $nats := mergeOverwrite (dict "enabled" true) (default dict $values.nats.persistence) -}}
+{{- if and $values.nats.enabled $nats.enabled (eq .claim (toString (default (printf "%s-nats-data" $prefix) $nats.existingClaim))) -}}
+  {{- fail "PostgreSQL: PVC also used by NATS; choose separate claims" -}}
+{{- end -}}
+{{- $journal := default dict $values.server.pollJournal -}}
+{{- if and $values.server.enabled (eq .claim (toString (default (printf "%s-poll-journal" $prefix) $journal.existingClaim))) -}}
+  {{- fail "PostgreSQL: PVC also used by poll-journal; choose separate claims" -}}
+{{- end -}}
+{{- if and $values.logs.enabled (eq .claim (printf "%s-logs-db" $prefix)) -}}
+  {{- fail "PostgreSQL: PVC also used by Logs; choose separate claims" -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Inspect the actual data mount, including releases that ignored existingClaim. */}}
 {{- define "omny.postgres.source" -}}
 {{- $claims := list -}}
@@ -33,11 +49,10 @@
   {{- fail "PostgreSQL: managed PVC lacks keep; upgrade with postgres.enabled=true and empty postgres.existingClaim first, then verify the saved manifest" -}}
 {{- end -}}
 
-{{- if and (not $db) $ours $pg.enabled .external -}}
-  {{- fail "PostgreSQL: missing Deployment for retained PVC; restore the original managed configuration and verify its data first" -}}
-{{- end -}}
+{{- $old := "" -}}
+{{- $target := ternary .claim "" $pg.enabled -}}
 {{- if $db -}}
-  {{- $old := include "omny.postgres.source" $db.spec.template.spec -}}
+  {{- $old = include "omny.postgres.source" $db.spec.template.spec -}}
   {{- $mode := dig "metadata" "annotations" "omny.dev/postgres-storage" "" $db -}}
   {{- if and (eq $old .name) (ne $mode "external") (or .external (not $pg.enabled)) (or (not $ours) (ne $mode "managed")) -}}
     {{- fail "PostgreSQL: verify PVC ownership and complete a managed upgrade with keep before removing the claim" -}}
@@ -49,11 +64,19 @@
   {{- if or (not $source) $source.metadata.deletionTimestamp (ne $source.status.phase "Bound") -}}
     {{- fail "PostgreSQL: current PVC missing, deleting or not Bound; recover and verify the source first" -}}
   {{- end -}}
-  {{- $target := ternary .claim "" $pg.enabled -}}
-  {{- if ne $old $target -}}
-    {{- if or $db.metadata.deletionTimestamp (ne (int $db.spec.replicas) 0) (ne (int $db.status.replicas) 0) (ne (int $db.status.observedGeneration) (int $db.metadata.generation)) -}}
-      {{- fail "PostgreSQL: stop clients, scale the Deployment to zero and wait for observed replicas to reach zero" -}}
-    {{- end -}}
+  {{- if and (ne $old $target) (or $db.metadata.deletionTimestamp (ne (int $db.spec.replicas) 0) (ne (int $db.status.replicas) 0) (ne (int $db.status.observedGeneration) (int $db.metadata.generation))) -}}
+    {{- fail "PostgreSQL: stop clients, scale the Deployment to zero and wait for observed replicas to reach zero" -}}
+  {{- end -}}
+{{- end -}}
+
+{{/* A disabled release still has its Secret. Offline template --is-upgrade has revision 1 and empty lookups. */}}
+{{- if ne $old $target -}}
+  {{- $dest := dict -}}
+  {{- if $target -}}
+    {{- $dest = lookup "v1" "PersistentVolumeClaim" $ns $target -}}
+  {{- end -}}
+  {{- $secret := printf "%s-secret" (include "omny.fullname" .root) -}}
+  {{- if or $db $managed $dest (gt (int .root.Release.Revision) 1) (lookup "v1" "Secret" $ns $secret) -}}
     {{- range (lookup "v1" "Pod" $ns "").items -}}
       {{- range .spec.volumes -}}
         {{- if and .persistentVolumeClaim (has .persistentVolumeClaim.claimName (list $old $target)) -}}
@@ -61,8 +84,11 @@
         {{- end -}}
       {{- end -}}
     {{- end -}}
-    {{- if $target -}}
-      {{- $dest := lookup "v1" "PersistentVolumeClaim" $ns $target -}}
+    {{- if and $target (not $db) (not .external) (not $dest) -}}
+      {{- if or (not (kindIs "bool" $pg.createNewClaim)) (not $pg.createNewClaim) $pg.confirmClaimUID -}}
+        {{- fail "PostgreSQL: no managed PVC; restore it or set postgres.createNewClaim=true only for a new empty database" -}}
+      {{- end -}}
+    {{- else if $target -}}
       {{- if or (not $dest) $dest.metadata.deletionTimestamp (ne $dest.status.phase "Bound") -}}
         {{- fail "PostgreSQL: target PVC missing, deleting or not Bound; prepare a verified copy first" -}}
       {{- end -}}
