@@ -71,3 +71,20 @@ func TestTimePeriodDayOfWeek(t *testing.T) {
 		t.Error("Sunday should not be active")
 	}
 }
+
+func TestAlertEventPeriod(t *testing.T) {
+	entries, err := checkedPeriods(map[string]any{"periods": []any{map[string]any{"start": "22:00", "end": "02:00"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for h, want := range map[int]bool{21: false, 22: true, 0: true, 1: true, 2: false} {
+		if TimePeriodIsActive(entries, monday(t, h, 0)) != want {
+			t.Fatal(h)
+		}
+	}
+	for _, bad := range []string{"-1:00", "25:30", "22:60", "x"} {
+		if _, err := parseClock(bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}

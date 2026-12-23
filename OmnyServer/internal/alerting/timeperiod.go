@@ -77,5 +77,8 @@ func parseClock(s string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if h < 0 || h > 24 || m < 0 || m > 59 || h == 24 && m != 0 {
+		return 0, strconv.ErrSyntax
+	}
 	return h*60 + m, nil
 }

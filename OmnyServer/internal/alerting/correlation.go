@@ -2,9 +2,11 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/store"
 )
 
 // CorrelationInput — контекст события для корреляции.
@@ -43,18 +45,29 @@ func (e *CorrelationEngine) Correlate(ctx context.Context, in CorrelationInput) 
 		if rule.Status != 0 {
 			continue
 		}
+		if (rule.Action != "link" && rule.Action != "suppress") || (rule.GroupBy != "tag" && rule.GroupBy != "trigger" && rule.GroupBy != "host") {
+			return model.CorrelationResult{}, errors.New("invalid correlation rule")
+		}
 		key := groupKey(rule, in)
 		if key == "" {
 			continue
 		}
 		root, err := e.store.FindCorrelationRoot(ctx, rule.CorrelationID, key)
 		if err == nil {
+			if root == in.EventID {
+				return model.CorrelationResult{IsRoot: true}, nil
+			}
 			// Есть активный root — событие вторичное.
 			if rule.Action == "link" {
-				_ = e.store.RecordCorrelationLink(ctx, rule.CorrelationID, root, in.EventID)
+				if err := e.store.RecordCorrelationLink(ctx, rule.CorrelationID, root, in.EventID); err != nil {
+					return model.CorrelationResult{}, err
+				}
 				return model.CorrelationResult{IsRoot: false, RootEventID: &root, Linked: true}, nil
 			}
 			return model.CorrelationResult{IsRoot: false, RootEventID: &root, Suppressed: true}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return model.CorrelationResult{}, err
 		}
 		// Root не найден — событие становится root.
 		if err := e.store.RecordCorrelationRoot(ctx, rule.CorrelationID, key, in.EventID); err != nil {

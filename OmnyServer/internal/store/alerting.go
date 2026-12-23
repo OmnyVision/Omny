@@ -154,6 +154,10 @@ func scanAction(row pgx.Row) (model.Action, error) {
 }
 
 func (p *Postgres) ListActions(ctx context.Context) ([]model.Action, error) {
+	return (AlertQueries{p.pool}).ListActions(ctx)
+}
+
+func (p AlertQueries) ListActions(ctx context.Context) ([]model.Action, error) {
 	rows, err := p.pool.Query(ctx, `SELECT `+actionColumns+` FROM actions ORDER BY actionid`)
 	if err != nil {
 		return nil, err
@@ -213,6 +217,10 @@ func (p *Postgres) DeleteAction(ctx context.Context, id uint64) error {
 }
 
 func (p *Postgres) ListActionConditions(ctx context.Context, actionID uint64) ([]model.ActionCondition, error) {
+	return (AlertQueries{p.pool}).ListActionConditions(ctx, actionID)
+}
+
+func (p AlertQueries) ListActionConditions(ctx context.Context, actionID uint64) ([]model.ActionCondition, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT conditionid, actionid, conditiontype, operator, value
 		FROM action_conditions WHERE actionid = $1 ORDER BY conditionid`, actionID)
@@ -232,6 +240,10 @@ func (p *Postgres) ListActionConditions(ctx context.Context, actionID uint64) ([
 }
 
 func (p *Postgres) ListActionOperations(ctx context.Context, actionID uint64) ([]model.ActionOperation, error) {
+	return (AlertQueries{p.pool}).ListActionOperations(ctx, actionID)
+}
+
+func (p AlertQueries) ListActionOperations(ctx context.Context, actionID uint64) ([]model.ActionOperation, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT operationid, actionid, operationtype, op_type, mediatypeid, userid, send_to, subject, message, close_problem, ack_problem, set_severity
 		FROM action_operations WHERE actionid = $1 ORDER BY operationid`, actionID)
@@ -293,6 +305,10 @@ func (p *Postgres) AlertExistsByDedupeKey(ctx context.Context, dedupeKey string)
 }
 
 func (p *Postgres) CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error) {
+	return (AlertQueries{p.pool}).CreateAlert(ctx, a)
+}
+
+func (p AlertQueries) CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error) {
 	err := p.pool.QueryRow(ctx, `
 		INSERT INTO alerts (eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -456,6 +472,10 @@ func (p *Postgres) CreateTimePeriod(ctx context.Context, t model.TimePeriod) (mo
 }
 
 func (p *Postgres) GetTimePeriod(ctx context.Context, id uint64) (model.TimePeriod, error) {
+	return (AlertQueries{p.pool}).GetTimePeriod(ctx, id)
+}
+
+func (p AlertQueries) GetTimePeriod(ctx context.Context, id uint64) (model.TimePeriod, error) {
 	var t model.TimePeriod
 	var cfg []byte
 	err := p.pool.QueryRow(ctx, `SELECT timeperiodid, name, config, created_at, updated_at FROM timeperiods WHERE timeperiodid = $1`, id).
@@ -559,10 +579,14 @@ func (p *Postgres) DeleteMaintenanceWindow(ctx context.Context, id uint64) error
 
 // ListActiveMaintenanceWindows возвращает активные окна обслуживания.
 func (p *Postgres) ListActiveMaintenanceWindows(ctx context.Context) ([]model.MaintenanceWindow, error) {
+	return (AlertQueries{p.pool}).ListActiveMaintenanceWindows(ctx, time.Now().Unix())
+}
+
+func (p AlertQueries) ListActiveMaintenanceWindows(ctx context.Context, clock int64) ([]model.MaintenanceWindow, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT `+maintenanceColumns+` FROM maintenance_windows
 		WHERE status = 0 AND active_since <= $1 AND (active_till = 0 OR active_till >= $1)
-		ORDER BY maintenanceid`, time.Now().Unix())
+		ORDER BY maintenanceid`, clock)
 	if err != nil {
 		return nil, err
 	}
@@ -592,6 +616,10 @@ func scanSuppression(row pgx.Row) (model.EventSuppression, error) {
 }
 
 func (p *Postgres) ListEventSuppressions(ctx context.Context) ([]model.EventSuppression, error) {
+	return (AlertQueries{p.pool}).ListEventSuppressions(ctx)
+}
+
+func (p AlertQueries) ListEventSuppressions(ctx context.Context) ([]model.EventSuppression, error) {
 	rows, err := p.pool.Query(ctx, `SELECT `+suppressionColumns+` FROM event_suppressions ORDER BY suppressionid`)
 	if err != nil {
 		return nil, err
@@ -676,6 +704,10 @@ func scanCorrelation(row pgx.Row) (model.EventCorrelation, error) {
 }
 
 func (p *Postgres) ListEventCorrelations(ctx context.Context) ([]model.EventCorrelation, error) {
+	return (AlertQueries{p.pool}).ListEventCorrelations(ctx)
+}
+
+func (p AlertQueries) ListEventCorrelations(ctx context.Context) ([]model.EventCorrelation, error) {
 	rows, err := p.pool.Query(ctx, `SELECT `+correlationColumns+` FROM event_correlations ORDER BY correlationid`)
 	if err != nil {
 		return nil, err
@@ -757,12 +789,16 @@ func (p *Postgres) DeleteEventCorrelation(ctx context.Context, id uint64) error 
 
 // FindCorrelationRoot возвращает активный root-событие по ключу группировки.
 func (p *Postgres) FindCorrelationRoot(ctx context.Context, correlationID uint64, groupKey string) (uint64, error) {
+	return (AlertQueries{p.pool}).FindCorrelationRoot(ctx, correlationID, groupKey)
+}
+
+func (p AlertQueries) FindCorrelationRoot(ctx context.Context, correlationID uint64, groupKey string) (uint64, error) {
 	var root uint64
 	err := p.pool.QueryRow(ctx, `
 		SELECT cs.root_eventid
 		FROM correlation_state cs
 		JOIN problem pr ON pr.eventid = cs.root_eventid AND pr.r_eventid IS NULL
-		WHERE cs.correlationid = $1 AND cs.group_key = $2`, correlationID, groupKey).Scan(&root)
+		WHERE cs.correlationid = $1 AND cs.group_key = $2 FOR SHARE OF pr`, correlationID, groupKey).Scan(&root)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -771,6 +807,10 @@ func (p *Postgres) FindCorrelationRoot(ctx context.Context, correlationID uint64
 
 // RecordCorrelationRoot записывает root-событие по ключу группировки.
 func (p *Postgres) RecordCorrelationRoot(ctx context.Context, correlationID uint64, groupKey string, rootEventID uint64) error {
+	return (AlertQueries{p.pool}).RecordCorrelationRoot(ctx, correlationID, groupKey, rootEventID)
+}
+
+func (p AlertQueries) RecordCorrelationRoot(ctx context.Context, correlationID uint64, groupKey string, rootEventID uint64) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO correlation_state (correlationid, group_key, root_eventid)
 		VALUES ($1, $2, $3)
@@ -781,10 +821,14 @@ func (p *Postgres) RecordCorrelationRoot(ctx context.Context, correlationID uint
 
 // RecordCorrelationLink записывает связь root -> child.
 func (p *Postgres) RecordCorrelationLink(ctx context.Context, correlationID, rootEventID, childEventID uint64) error {
+	return (AlertQueries{p.pool}).RecordCorrelationLink(ctx, correlationID, rootEventID, childEventID)
+}
+
+func (p AlertQueries) RecordCorrelationLink(ctx context.Context, correlationID, rootEventID, childEventID uint64) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO event_correlation_links (correlationid, root_eventid, child_eventid)
-		VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING`, correlationID, rootEventID, childEventID)
+		SELECT $1,$2,$3 WHERE $2::bigint <> $3::bigint AND NOT EXISTS (
+ SELECT FROM event_correlation_links WHERE correlationid=$1 AND root_eventid=$2 AND child_eventid=$3)`, correlationID, rootEventID, childEventID)
 	return err
 }
 

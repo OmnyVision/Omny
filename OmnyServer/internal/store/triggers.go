@@ -129,6 +129,10 @@ func (p *Postgres) DeleteTrigger(ctx context.Context, id uint64) error {
 
 // GetTriggerTags возвращает теги триггера (tag -> value) из jsonb.
 func (p *Postgres) GetTriggerTags(ctx context.Context, triggerID uint64) (map[string]string, error) {
+	return (AlertQueries{p.pool}).GetTriggerTags(ctx, triggerID)
+}
+
+func (p AlertQueries) GetTriggerTags(ctx context.Context, triggerID uint64) (map[string]string, error) {
 	var raw []byte
 	err := p.pool.QueryRow(ctx, `SELECT tags FROM triggers WHERE triggerid = $1`, triggerID).Scan(&raw)
 	if err != nil {
@@ -150,10 +154,14 @@ func (p *Postgres) GetTriggerTags(ctx context.Context, triggerID uint64) (map[st
 
 // GetHostIDByTrigger возвращает hostid первого элемента, связанного с триггером.
 func (p *Postgres) GetHostIDByTrigger(ctx context.Context, triggerID uint64) (uint64, error) {
+	return (AlertQueries{p.pool}).GetHostIDByTrigger(ctx, triggerID)
+}
+
+func (p AlertQueries) GetHostIDByTrigger(ctx context.Context, triggerID uint64) (uint64, error) {
 	var hostID uint64
 	err := p.pool.QueryRow(ctx, `
 		SELECT i.hostid FROM functions f JOIN items i ON i.itemid = f.itemid
-		WHERE f.triggerid = $1 LIMIT 1`, triggerID).Scan(&hostID)
+		WHERE f.triggerid = $1 AND i.hostid IS NOT NULL LIMIT 1`, triggerID).Scan(&hostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotFound
 	}

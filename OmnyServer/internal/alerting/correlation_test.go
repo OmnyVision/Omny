@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/store"
 )
 
 type fakeCorrStore struct {
@@ -16,15 +17,17 @@ type fakeCorrStore struct {
 func (f *fakeCorrStore) ListEventCorrelations(context.Context) ([]model.EventCorrelation, error) {
 	return f.rules, nil
 }
+
 func (f *fakeCorrStore) FindCorrelationRoot(_ context.Context, correlationID uint64, groupKey string) (uint64, error) {
 	if f.roots == nil {
-		return 0, errNotFound
+		return 0, store.ErrNotFound
 	}
 	if r, ok := f.roots[corrKey(correlationID, groupKey)]; ok {
 		return r, nil
 	}
-	return 0, errNotFound
+	return 0, store.ErrNotFound
 }
+
 func (f *fakeCorrStore) RecordCorrelationRoot(_ context.Context, correlationID uint64, groupKey string, rootEventID uint64) error {
 	if f.roots == nil {
 		f.roots = map[string]uint64{}
@@ -32,6 +35,7 @@ func (f *fakeCorrStore) RecordCorrelationRoot(_ context.Context, correlationID u
 	f.roots[corrKey(correlationID, groupKey)] = rootEventID
 	return nil
 }
+
 func (f *fakeCorrStore) RecordCorrelationLink(_ context.Context, correlationID, rootEventID, childEventID uint64) error {
 	f.links = append(f.links, model.EventCorrelationLink{CorrelationID: correlationID, RootEventID: rootEventID, ChildEventID: childEventID})
 	return nil
@@ -40,12 +44,6 @@ func (f *fakeCorrStore) RecordCorrelationLink(_ context.Context, correlationID, 
 func corrKey(cid uint64, key string) string {
 	return string(rune(cid)) + ":" + key
 }
-
-var errNotFound = &notFoundError{}
-
-type notFoundError struct{}
-
-func (e *notFoundError) Error() string { return "not found" }
 
 func TestCorrelateRootThenChild(t *testing.T) {
 	f := &fakeCorrStore{
@@ -138,5 +136,16 @@ func TestCorrelateDeterministicOrder(t *testing.T) {
 	res, err := eng.Correlate(ctx, CorrelationInput{EventID: 2, HostID: 42})
 	if err != nil || res.IsRoot || !res.Suppressed {
 		t.Fatalf("first rule (suppress) should win: %+v err=%v", res, err)
+	}
+}
+
+func TestAlertEventSameRoot(t *testing.T) {
+	f := &fakeCorrStore{rules: []model.EventCorrelation{{CorrelationID: 1, GroupBy: "host", Action: "link"}}}
+	engine := NewCorrelationEngine(f)
+	for range 3 {
+		result, err := engine.Correlate(t.Context(), CorrelationInput{EventID: 17, HostID: 8})
+		if err != nil || !result.IsRoot || len(f.links) > 0 {
+			t.Fatal(result, err, f.links)
+		}
 	}
 }

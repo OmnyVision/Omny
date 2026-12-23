@@ -249,6 +249,7 @@ type Store interface {
 	HasEscalationStepDelivered(ctx context.Context, alertID uint64, step int) (bool, error)
 	LastEscalationStepDeliveredAt(ctx context.Context, alertID uint64, step int) (int64, error)
 	ListActiveAlertsByObject(ctx context.Context, objectID uint64) ([]model.Alert, error)
+	CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error)
 	MarkAlertRecovered(ctx context.Context, alertID uint64) error
 
 	ListNotificationTemplates(ctx context.Context) ([]model.NotificationTemplate, error)
