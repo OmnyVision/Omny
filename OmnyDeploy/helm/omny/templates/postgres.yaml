@@ -1,8 +1,27 @@
+{{- $name := printf "%s-postgres" (include "omny.fullname" .) }}
+{{- $external := get .Values.postgres "existingClaim" }}
+{{- if not (kindIs "string" $external) }}
+  {{- fail "postgres.existingClaim must be a string (use --set-string)" }}
+{{- end }}
+{{- if and $external (or (gt (len $external) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $external))) }}
+  {{- fail "postgres.existingClaim must be a valid PVC name in this namespace" }}
+{{- end }}
+{{- $claim := default $name $external }}
+{{- $storage := dict "root" . "name" $name "claim" $claim "external" $external }}
 {{- if .Values.postgres.enabled }}
+  {{- include "omny.postgres.exclusive" $storage }}
+{{- end }}
+{{- if .Release.IsUpgrade }}
+  {{- include "omny.postgres.transition" $storage }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+{{- if not $external }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "omny.fullname" . }}-postgres
+  name: {{ $name | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   accessModes:
     - ReadWriteOnce
@@ -10,19 +29,25 @@ spec:
     requests:
       storage: {{ .Values.postgres.storage }}
 ---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "omny.fullname" . }}-postgres
+  name: {{ $name | quote }}
+  annotations:
+    omny.dev/postgres-storage: {{ ternary "external" "managed" (ne $external "") | quote }}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   selector:
     matchLabels:
-      app: {{ include "omny.fullname" . }}-postgres
+      app: {{ $name | quote }}
   template:
     metadata:
       labels:
-        app: {{ include "omny.fullname" . }}-postgres
+        app: {{ $name | quote }}
     spec:
       containers:
         - name: postgres
@@ -50,15 +75,15 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: {{ include "omny.fullname" . }}-postgres
+            claimName: {{ $claim | quote }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "omny.fullname" . }}-postgres
+  name: {{ $name | quote }}
 spec:
   selector:
-    app: {{ include "omny.fullname" . }}-postgres
+    app: {{ $name | quote }}
   ports:
     - port: 5432
       targetPort: 5432
