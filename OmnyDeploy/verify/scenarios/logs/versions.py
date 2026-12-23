@@ -81,6 +81,17 @@ def verify_incompatible_readers(project, config):
         )
 
 
+def verify_server_upgrade(project, migrations: Path) -> None:
+    # Match OmnyServer's migrator: sort version names after stripping .up.sql.
+    versions = (
+        path.name.removesuffix(".up.sql") for path in migrations.glob("*.up.sql") if path.is_file()
+    )
+    expected = max(versions, default=None)
+    require(expected, f"No server migrations found in {migrations}")
+    actual = project.sql('SELECT max(version COLLATE "C") FROM schema_migrations')
+    require(actual == expected, f"Server upgrade: expected {expected}, found {actual!r}")
+
+
 def upgrade_pair(project, folder, config):
     services = config["services"]
     project.compose("stop", "omny-logs", "omny-server")
@@ -89,10 +100,7 @@ def upgrade_pair(project, folder, config):
     services["logs-migrate"]["image"] = os.environ["STAND_LOGS_IMAGE"]
     project.configure(config)
     project.up("omny-server")
-    require(
-        project.sql("SELECT max(version) FROM schema_migrations") == "00037_log_id_ownership",
-        "Server upgrade",
-    )
+    verify_server_upgrade(project, ROOT / "OmnyServer/internal/store/migrations")
     migrate_logs(project)
     verify_incompatible_readers(project, config)
     services["omny-server"]["image"] = previous
