@@ -1,0 +1,75 @@
+name: Omny Wiki
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'OmnyDocs/**'
+      - '.github/scripts/*wiki*.py'
+      - '.github/workflows/wiki.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'OmnyDocs/**'
+      - '.github/scripts/*wiki*.py'
+      - '.github/workflows/wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Validate Wiki
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_*wiki*.py'
+      - run: python3 .github/scripts/sync_wiki.py "$RUNNER_TEMP/preview"
+
+  publish:
+    name: Publish Wiki
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'OmnyVision/Omny'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: omny-wiki-publish
+      cancel-in-progress: false
+    steps:
+      # Read the latest main after acquiring the lock, including on re-runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_*wiki*.py'
+      - name: Build and verify all pages
+        run: python3 .github/scripts/sync_wiki.py "$RUNNER_TEMP/preview"
+      - name: Update the default branch of the Wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_ASKPASS="$RUNNER_TEMP/wiki-askpass"
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$GH_TOKEN"' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+
+          wiki="$RUNNER_TEMP/wiki"
+          git clone --depth=1 "https://x-access-token@github.com/${GITHUB_REPOSITORY}.wiki.git" "$wiki"
+          python3 .github/scripts/sync_wiki.py --install "$RUNNER_TEMP/preview" "$wiki"
+          git -C "$wiki" add -A -- .
+          if git -C "$wiki" diff --cached --quiet; then
+            echo "Wiki is up to date."
+            exit 0
+          fi
+          git -C "$wiki" -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "docs: sync OmnyDocs from $(git rev-parse --short HEAD)"
+          git -C "$wiki" push origin HEAD
