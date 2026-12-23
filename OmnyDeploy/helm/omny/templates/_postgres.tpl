@@ -69,15 +69,15 @@
   {{- end -}}
 {{- end -}}
 
-{{/* A disabled release still has its Secret. Offline template --is-upgrade has revision 1 and empty lookups. */}}
+{{/* Client previews have empty lookups even on later revisions. A live LIST includes items even with zero Pods. */}}
 {{- if ne $old $target -}}
   {{- $dest := dict -}}
   {{- if $target -}}
     {{- $dest = lookup "v1" "PersistentVolumeClaim" $ns $target -}}
   {{- end -}}
-  {{- $secret := printf "%s-secret" (include "omny.fullname" .root) -}}
-  {{- if or $db $managed $dest (gt (int .root.Release.Revision) 1) (lookup "v1" "Secret" $ns $secret) -}}
-    {{- range (lookup "v1" "Pod" $ns "").items -}}
+  {{- $pods := lookup "v1" "Pod" $ns "" -}}
+  {{- if and (hasKey $pods "items") (kindIs "slice" $pods.items) -}}
+    {{- range $pods.items -}}
       {{- range .spec.volumes -}}
         {{- if and .persistentVolumeClaim (has .persistentVolumeClaim.claimName (list $old $target)) -}}
           {{- fail "PostgreSQL: source or target PVC still referenced by a Pod; wait for termination and volume release" -}}
@@ -96,6 +96,8 @@
         {{- fail "PostgreSQL: verify the restored data and set postgres.confirmClaimUID to the target PVC UID" -}}
       {{- end -}}
     {{- end -}}
+  {{- else if or $pods $db $managed $dest (lookup "v1" "Secret" $ns (printf "%s-secret" (include "omny.fullname" .root))) -}}
+    {{- fail "PostgreSQL: incomplete Pod list; verify API access before changing storage" -}}
   {{- end -}}
 {{- end -}}
 {{- end -}}

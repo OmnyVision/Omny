@@ -224,6 +224,33 @@ class Trial:
         print(action, self.rel, self.claim, "to SQL", round(time.monotonic() - started, 2))
         return self.manifest("legacy" if legacy else "external" if claim else "managed")
 
+    def preview_upgrade(self):
+        def identity():
+            return self.revision(), self.binding(self.claim), uid(self.pod())
+
+        before = identity()
+        for mode in ("--dry-run", "--dry-run=client", "--dry-run=server"):
+            result = run(*self.h, "upgrade", self.rel, self.chart, mode, "--hide-secret")
+            require(before == identity(), f"{mode} changed release, volume or Pod")
+            self.verify()
+            require(result.returncode == 0, f"{self.claim} {mode}: exit {result.returncode}")
+            print("preview", self.claim, mode, "OK")
+
+    def reject_activation(self, revision, reason, *args, binding=None):
+        for flags in (("--dry-run=server", "--hide-secret"), ()):
+            result = run(*self.h, "upgrade", self.rel, self.chart, *self.base, *args, *flags)
+            require(
+                result.returncode and reason in result.stderr,
+                f"expected {reason}: {result.stderr[:350]}",
+            )
+            require(
+                not self.deployment_exists()
+                and revision == self.revision()
+                and (binding is None or binding == self.binding(self.claim)),
+                "rejected activation changed resources",
+            )
+            print("activation", flags[0] if flags else "upgrade", "refused", reason)
+
     def reject(self, reason, *args, live=True):
         def identity():
             dep = self.get("deployment", self.name)
@@ -498,26 +525,13 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
         claim = self.claim if external else ""
 
         def blocked(reason, target, confirmation=""):
-            result = run(
-                *self.h,
-                "upgrade",
-                self.rel,
-                self.chart,
-                *self.base,
+            self.reject_activation(
+                revision,
+                reason,
                 "--set-string",
                 f"postgres.existingClaim={target},postgres.confirmClaimUID={confirmation}",
+                binding=binding,
             )
-            require(
-                result.returncode and reason in result.stderr,
-                f"expected {reason}: {result.stderr[:350]}",
-            )
-            require(
-                not self.deployment_exists()
-                and revision == self.revision()
-                and binding == self.binding(self.claim),
-                "rejected activation changed resources",
-            )
-            print("disabled", self.claim, "refused", reason)
 
         sleeper = self.mount(self.claim, True)
         blocked("still referenced by a Pod", claim, binding[0])
@@ -542,15 +556,7 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
             "postgres.enabled=false",
             "--wait",
         )
-        revision = self.revision()
-        result = run(*self.h, "upgrade", self.rel, self.chart, *self.base)
-        require(
-            result.returncode
-            and "no managed PVC" in result.stderr
-            and not self.deployment_exists()
-            and revision == self.revision(),
-            "unexpected empty database creation",
-        )
+        self.reject_activation(self.revision(), "no managed PVC")
         self.deploy("upgrade", "", "--set", "postgres.createNewClaim=true")
         self.initialize()
         self.uninstall()
@@ -567,6 +573,7 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.metadata.annotations
             "upgrade changed identity",
         )
         self.verify()
+        self.preview_upgrade()
         self.restart("")
         self.reconnect(external=False)
         self.create_claim("external")
@@ -721,15 +728,16 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.spec.containers[0].l
             "--resource=deployments.apps,persistentvolumeclaims,secrets",
         )
         output(*self.k, "create", "rolebinding", "observer", "--role=observer", "--user=observer")
-        self.reject(
-            'cannot list resource "pods"',
-            "--kube-as-user",
-            "observer",
-            "--dry-run=server",
-            "--set-string",
-            "postgres.existingClaim=external",
-            live=False,
-        )
+        for flags in (("--dry-run=server", "--hide-secret"), ()):
+            self.reject(
+                'cannot list resource "pods"',
+                "--kube-as-user",
+                "observer",
+                *flags,
+                "--set-string",
+                "postgres.existingClaim=external",
+                live=False,
+            )
         self.create_claim("retiring")
         consumer = self.mount("retiring", True)
         output(*self.k, "delete", "pvc", "retiring", "--wait=false")
@@ -771,6 +779,7 @@ exec yq eval '(select(.kind=="Deployment") | .spec.template.spec.containers[0].l
         self.uninstall()
         self.deploy("install", "external")
         self.verify()
+        self.preview_upgrade()
         self.uninstall()
         require(
             not output(*self.k, "get", "pvc", self.name, "--ignore-not-found", "-o", "name"),
