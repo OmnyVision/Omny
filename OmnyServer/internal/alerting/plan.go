@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"omny.dev/server/internal/model"
@@ -115,16 +114,11 @@ func planActions(ctx context.Context, q store.AlertQueries, pr model.Problem, ev
 		if err != nil {
 			return fail("conditions", err)
 		}
-		for _, c := range conds {
-			if c.ConditionType == CondSeverity {
-				if _, err := strconv.Atoi(strings.TrimSpace(c.Value)); err != nil || c.Operator == OpContains || c.Operator < 0 || c.Operator > OpLTE {
-					return fail("invalid_condition", store.ErrConflict)
-				}
-			} else if (c.ConditionType != CondName && c.ConditionType != CondHost) || c.Operator < 0 || c.Operator > OpContains {
-				return fail("invalid_condition", store.ErrConflict)
-			}
+		matched, err := evaluateConditions(conds, ev)
+		if err != nil {
+			return fail(fmt.Sprintf("invalid_condition:%d", act.ActionID), err)
 		}
-		if !MatchConditions(conds, ev) {
+		if !matched {
 			continue
 		}
 		empty = "no_operations"

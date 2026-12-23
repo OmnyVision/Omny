@@ -20,6 +20,9 @@ func (f *fakeEscStore) GetEscalation(_ context.Context, id uint64) (model.Escala
 func (f *fakeEscStore) ListEscalationSteps(_ context.Context, id uint64) ([]model.EscalationStep, error) {
 	return f.steps[id], nil
 }
+func (f *fakeEscStore) UnfinishedEscalationSteps(context.Context, uint64) ([]int, error) {
+	return nil, nil
+}
 func (f *fakeEscStore) HasEscalationStepDelivered(_ context.Context, alertID uint64, step int) (bool, error) {
 	if m, ok := f.delivered[alertID]; ok {
 		_, ok := m[step]
