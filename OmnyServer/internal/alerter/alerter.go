@@ -2,6 +2,9 @@ package alerter
 
 import (
 	"context"
+	"crypto/sha256"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -20,6 +23,7 @@ const (
 
 // Alerter периодически обрабатывает pending alerts и доставляет их через media types.
 type Alerter struct {
+	sender      func(model.MediaType) (notification.Sender, error)
 	store       store.Store
 	log         zerolog.Logger
 	engine      *EscalationEngine
@@ -31,6 +35,7 @@ type Alerter struct {
 
 func New(st store.Store, log zerolog.Logger) *Alerter {
 	return &Alerter{
+		sender:      notification.NewSender,
 		store:       st,
 		log:         log,
 		engine:      NewEscalationEngine(st),
@@ -67,6 +72,9 @@ func (a *Alerter) processPending(ctx context.Context) {
 }
 
 func (a *Alerter) deliver(ctx context.Context, alert model.Alert) {
+	if active, err := a.active(ctx, alert); err != nil || !active {
+		return
+	}
 	if alert.EscalationID != nil {
 		a.deliverEscalation(ctx, alert)
 		return
@@ -101,7 +109,10 @@ func (a *Alerter) deliverEscalation(ctx context.Context, alert model.Alert) {
 		a.log.Error().Err(err).Uint64("alertid", alert.AlertID).Msg("get media type")
 		return
 	}
-	sender, err := notification.NewSender(mt)
+	if mt.Status != 0 {
+		return
+	}
+	sender, err := a.sender(mt)
 	if err != nil {
 		a.fail(ctx, alert, err.Error())
 		return
@@ -112,34 +123,40 @@ func (a *Alerter) deliverEscalation(ctx context.Context, alert model.Alert) {
 		recipients = []string{a.recipient(ctx, alert)}
 	}
 
-	// Шаг может переопределять severity проблемы.
 	if step.Severity != nil && alert.EventID != 0 {
-		if err := a.store.UpdateProblemSeverityByEvent(ctx, alert.EventID, *step.Severity); err != nil {
-			a.log.Error().Err(err).Uint64("eventid", alert.EventID).Msg("set escalation severity")
+		changed, err := a.store.SetEscalationSeverity(ctx, alert.EventID, *step.Severity)
+		if err != nil {
+			a.log.Warn().Uint64("eventid", alert.EventID).Msg("set escalation severity")
+			return
+		}
+		if !changed {
+			// Recheck to cancel only a still-pending opening.
+			a.active(ctx, alert)
+			return
 		}
 	}
 
+	status, err := a.sendStep(ctx, alert, step, *mtID, recipients, sender)
+	if err != nil {
+		a.log.Warn().Uint64("alertid", alert.AlertID).Int("step", step.Step).Msg("escalation progress unavailable")
+		return
+	}
+	if status == stepStopped {
+		return
+	}
+	delivered := status == stepSent
 	now := time.Now().Unix()
-	delivered := true
-	for _, to := range recipients {
-		msg := notification.Message{Subject: step.Subject, Body: step.Message, To: to}
-		if err := sender.Send(ctx, msg); err != nil {
-			delivered = false
-			a.log.Warn().Err(err).Uint64("alertid", alert.AlertID).Int("step", step.Step).Msg("escalation step delivery failed")
-		}
-	}
-
-	status := 1
-	if !delivered {
-		status = 2
-	}
-	_, _ = a.store.CreateAlertDelivery(ctx, model.AlertDelivery{
+	_, err = a.store.CreateAlertDelivery(ctx, model.AlertDelivery{
 		AlertID:        alert.AlertID,
 		Attempt:        alert.Retries + 1,
 		Status:         status,
 		SentAt:         now,
 		EscalationStep: step.Step,
 	})
+	if err != nil {
+		a.log.Warn().Uint64("alertid", alert.AlertID).Msg("record escalation delivery")
+		return
+	}
 
 	if !delivered {
 		// Retry с экспоненциальным backoff; после лимита — failed.
@@ -171,7 +188,10 @@ func (a *Alerter) deliverNormal(ctx context.Context, alert model.Alert) {
 		a.log.Error().Err(err).Uint64("alertid", alert.AlertID).Msg("get media type")
 		return
 	}
-	sender, err := notification.NewSender(mt)
+	if mt.Status != 0 {
+		return
+	}
+	sender, err := a.sender(mt)
 	if err != nil {
 		a.fail(ctx, alert, err.Error())
 		return
@@ -183,6 +203,9 @@ func (a *Alerter) deliverNormal(ctx context.Context, alert model.Alert) {
 		To:      a.recipient(ctx, alert),
 	}
 
+	if active, err := a.active(ctx, alert); err != nil || !active {
+		return
+	}
 	err = sender.Send(ctx, msg)
 	if err != nil {
 		a.log.Warn().Err(err).Uint64("alertid", alert.AlertID).Msg("alert delivery failed")
@@ -249,4 +272,54 @@ func (a *Alerter) backoff(attempt int) time.Duration {
 		d *= 2
 	}
 	return d
+}
+
+func (a *Alerter) active(ctx context.Context, alert model.Alert) (bool, error) {
+	if alert.EventID == 0 || strings.HasPrefix(alert.DedupeKey, "recovery:") {
+		return true, nil
+	}
+	ok, err := a.store.CheckOpeningAlert(ctx, alert.AlertID, alert.EventID)
+	if err != nil {
+		a.log.Warn().Uint64("alertid", alert.AlertID).Msg("cannot verify opening before delivery")
+	}
+	return ok, err
+}
+
+const (
+	stepStopped = iota
+	stepSent
+	stepFailed
+)
+
+func (a *Alerter) sendStep(ctx context.Context, alert model.Alert, step *model.EscalationStep, media uint64, recipients []string, sender notification.Sender) (int, error) {
+	previous, confirmed, err := a.store.EscalationProgress(ctx, alert.AlertID, step.Step)
+	if err != nil {
+		return stepStopped, err
+	}
+	sent := make(map[string]bool, len(confirmed))
+	for _, key := range confirmed {
+		sent[string(key)] = true
+	}
+	status := stepSent
+	for _, to := range recipients {
+		key := sha256.Sum256([]byte(strconv.FormatUint(media, 10) + ":" + to))
+		if sent[string(key[:])] {
+			continue
+		}
+		active, err := a.active(ctx, alert)
+		if err != nil || !active {
+			return stepStopped, err
+		}
+		msg := notification.Message{Subject: step.Subject, Body: step.Message, To: to}
+		if err = sender.Send(ctx, msg); err != nil {
+			status = stepFailed
+			a.log.Warn().Uint64("alertid", alert.AlertID).Int("step", step.Step).Msg("escalation step delivery failed")
+			continue
+		}
+		if err = a.store.ConfirmEscalationRecipient(ctx, alert.AlertID, step.Step, previous, key[:]); err != nil {
+			return stepStopped, err
+		}
+		sent[string(key[:])] = true
+	}
+	return status, nil
 }

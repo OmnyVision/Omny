@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,6 +54,7 @@ func TestIngestRecovery(t *testing.T) {
 	if err := db.QueryRow(ctx, "INSERT INTO items(hostid,name,key_) VALUES($1,'test','cpu') RETURNING itemid", host).Scan(&item); err != nil {
 		t.Fatal(err)
 	}
+	alerts, verifyAlerts := prepareAlertRestart(t, ctx, db, dsn)
 	db.Close(ctx)
 	pg, w := boot()
 	const n = 48
@@ -80,6 +82,9 @@ func TestIngestRecovery(t *testing.T) {
 			}
 		}
 	}()
+	if _, err := alerts.ClaimAlertJob(ctx); err == nil || errors.Is(err, store.ErrNotFound) || ctx.Err() != nil {
+		t.Fatal("expected database outage during alert claim", err)
+	}
 	var wg sync.WaitGroup
 	for _, s := range values[n/2:] {
 		wg.Add(1)
@@ -114,6 +119,7 @@ func TestIngestRecovery(t *testing.T) {
 		}
 	}
 	defer db.Close(ctx)
+	verifyAlerts()
 	pg, w = boot()
 	defer pg.Close()
 	for _, s := range values {

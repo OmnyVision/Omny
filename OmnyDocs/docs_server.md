@@ -81,6 +81,62 @@ Stateful-шаги (`delta`, `delta_per_second`, `throttling`) хранят со�
 - жизненный цикл проблем OK → PROBLEM → OK;
 - генерация событий/проблем, подтверждение (ack).
 
+#### Диагностика очереди
+
+Выполните запросы в основной БД с правом чтения. Первая выборка показывает
+до 100 самых старых заданий и счётчики по всей очереди. Пустая выборка
+означает отсутствие незавершённых заданий на постановку.
+
+```sql
+WITH queue AS (
+  SELECT eventid, CASE WHEN planned THEN 'enqueue' ELSE 'plan' END AS stage,
+         attempt, last_error, now() - created_at AS age, available_at, lease_until,
+         CASE WHEN lease_until > now() THEN 'leased'
+              WHEN available_at > now() THEN 'delayed' ELSE 'ready' END AS state
+  FROM alert_event_jobs WHERE finished_at IS NULL
+)
+SELECT *, count(*) FILTER (WHERE state = 'ready') OVER () AS ready_count,
+       count(*) FILTER (WHERE state = 'delayed') OVER () AS delayed_count,
+       max(age) OVER () AS oldest
+FROM queue ORDER BY age DESC, eventid LIMIT 100;
+
+SELECT outcome, count(*) FROM alert_event_jobs
+WHERE finished_at IS NOT NULL GROUP BY outcome;
+SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
+```
+
+- `plan` означает чтение правил, `enqueue` — запись оставшихся операций.
+  `attempt` меняется при выдаче, `lease_until` ограничивает владение одной
+  минутой. Поколение попытки защищает от позднего результата прежнего worker.
+- `ready` доступно сейчас, `leased` в работе, `delayed` ожидает `available_at`.
+  Повтор откладывается на 1, 2, 4 и далее до 256 секунд плюс менее секунды
+  случайного разброса. Ограничения в пять попыток для постановки нет.
+- При росте возраста проверьте доступность БД и роли worker. В журнале
+  `cannot claim opening notification` указывает на сбой выдачи,
+  `retry opening notification` содержит этап, попытку, возраст и задержку.
+  При `scheduled=false` проверьте итог в БД и срок аренды. Ошибки `host`, `tags`,
+  `correlation`, `timeperiod` требуют проверки соответствующих данных и прав.
+  В `invalid_suppression:17` и `invalid_correlation:23` число указывает на
+  `suppressionid` или `correlationid`. Проверьте указанное правило.
+  Для `invalid_condition:42` проверьте тип, оператор и значение условий
+  действия с `actionid=42` в `action_conditions`. Если хотя бы одно корректное
+  условие не совпало, сервер пропускает это действие независимо от порядка
+  условий. Если из-за ошибки нельзя определить применимость действия,
+  сервер повторяет планирование события после задержки.
+  При `planning_timeout` или `enqueue_timeout` проверьте задержки и блокировки БД.
+  После 40 секунд работы сервер отводит до 3 секунд на запись повтора,
+  пока активен родительский контекст и действует аренда.
+  При `enqueue` сверьте
+  ссылки плана и существующие ключи, не сбрасывайте отправленные записи.
+- `maintenance`, `suppressed`, `linked`, `correlated`, `no_actions`,
+  `no_operations`, `trigger_removed` и `closed` — конечные решения. `queued` подтверждает
+  завершение постановки. Отдельный счётчик `delivery_pending` показывает
+  уже созданные уведомления, ожидающие доставки или шага эскалации.
+
+После восстановления повторите запросы. Проверьте уменьшение отставания,
+появление итогов и записи `alerts` и `alert_deliveries` для интересующего события.
+Для обновления и отката см. [схему БД](docs_database.md).
+
 Подробно — [docs_triggers_events.md](docs_triggers_events.md).
 
 ### 2.6 Discoverer (обнаружение)
@@ -107,7 +163,13 @@ global). Глобальный retention истории/трендов задаё
 
 ### 2.8 Alerter (алертинг)
 
-При создании проблемы сопоставляет событие с действиями и создаёт уведомления:
+При наличии основной БД роли `worker`, `all` и роль по умолчанию запускают
+обработчик заданий при старте. Роль `api` их не забирает. Если очередь пуста,
+следующая проверка происходит через секунду. При завершении сервер отменяет
+обработку и ждёт её в общем бюджете остановки. Новый процесс продолжит работу
+после освобождения задания или истечения аренды.
+
+При постановке и доставке используются следующие настройки и данные.
 
 - условия действий: severity, имя проблемы, имя хоста;
 - каналы доставки: webhook, SMTP, script (script выключен по умолчанию);
@@ -128,7 +190,7 @@ flowchart TD
     C --> D[Агрегация в trends*: по часам]
     C --> E[Триггеры: события / проблемы]
     E --> F[Публикация: WebSocket / NATS]
-    E --> G[Алертинг: action match -> alert -> delivery]
+    E --> G[Задание в PostgreSQL] --> H[План операций] --> I[Уведомления] --> J[Доставка]
 ```
 
 ---

@@ -31,7 +31,6 @@ import (
 	"omny.dev/server/internal/housekeeper"
 	"omny.dev/server/internal/logging"
 	"omny.dev/server/internal/metrics"
-	"omny.dev/server/internal/model"
 	"omny.dev/server/internal/poller"
 	"omny.dev/server/internal/scheduler"
 	"omny.dev/server/internal/store"
@@ -153,6 +152,8 @@ func run(configPath string) error {
 
 	}
 
+	startAlertWorker(cfg, pg, &ingestion, func() { alerting.Run(ctx, pg, log) })
+
 	// Конвейер обработки данных (только при наличии хранилища и роли worker/all).
 	if st != nil && isWorker {
 		engine := trigger.NewEngine(st, c, log)
@@ -163,11 +164,6 @@ func run(configPath string) error {
 			}
 		})
 		alertEngine := alerting.New(st, log)
-		engine.SetOnProblem(func(ctx context.Context, pr model.Problem) {
-			if err := alertEngine.ProcessEvent(ctx, pr); err != nil {
-				log.Error().Err(err).Msg("process alert event")
-			}
-		})
 		engine.SetOnRecovery(func(ctx context.Context, triggerID uint64, name string, severity int) {
 			if err := alertEngine.ProcessRecovery(ctx, triggerID, name, severity); err != nil {
 				log.Error().Err(err).Msg("process recovery event")
@@ -421,5 +417,11 @@ func collectDBStats(ctx context.Context, pg *store.Postgres, m *metrics.Registry
 				m.SetHypertableStats(s.Name, s.TotalBytes, s.Chunks, s.CompressedChunks)
 			}
 		}
+	}
+}
+
+func startAlertWorker(cfg config.Config, pg *store.Postgres, workers *sync.WaitGroup, run func()) {
+	if pg != nil && cfg.IsWorker() {
+		workers.Go(run)
 	}
 }

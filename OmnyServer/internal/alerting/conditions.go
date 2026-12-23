@@ -37,20 +37,33 @@ type EventContext struct {
 
 // MatchConditions возвращает true, если все условия выполняются для события.
 func MatchConditions(conds []model.ActionCondition, ev EventContext) bool {
-	for _, c := range conds {
-		if !matchCondition(c, ev) {
-			return false
-		}
-	}
-	return true
+	matched, err := evaluateConditions(conds, ev)
+	return err == nil && matched
 }
 
-func matchCondition(c model.ActionCondition, ev EventContext) bool {
+// Одного несовпадения достаточно, чтобы исключить действие даже при
+// ошибке в другом условии. Порядок условий в БД не влияет на решение.
+func evaluateConditions(conds []model.ActionCondition, ev EventContext) (bool, error) {
+	var invalid error
+	for _, c := range conds {
+		matched, err := matchCondition(c, ev)
+		if err != nil {
+			invalid = err
+			continue
+		}
+		if !matched {
+			return false, nil
+		}
+	}
+	return invalid == nil, invalid
+}
+
+func matchCondition(c model.ActionCondition, ev EventContext) (bool, error) {
 	switch c.ConditionType {
 	case CondSeverity:
 		sev, err := strconv.Atoi(strings.TrimSpace(c.Value))
 		if err != nil {
-			return false
+			return false, model.ErrInvalidRule
 		}
 		return compareInt(ev.Severity, c.Operator, sev)
 	case CondName:
@@ -58,35 +71,35 @@ func matchCondition(c model.ActionCondition, ev EventContext) bool {
 	case CondHost:
 		return compareString(ev.HostName, c.Operator, c.Value)
 	default:
-		return false
+		return false, model.ErrInvalidRule
 	}
 }
 
-func compareInt(actual, op, expected int) bool {
+func compareInt(actual, op, expected int) (bool, error) {
 	switch op {
 	case OpEqual:
-		return actual == expected
+		return actual == expected, nil
 	case OpNotEqual:
-		return actual != expected
+		return actual != expected, nil
 	case OpGTE:
-		return actual >= expected
+		return actual >= expected, nil
 	case OpLTE:
-		return actual <= expected
+		return actual <= expected, nil
 	default:
-		return false
+		return false, model.ErrInvalidRule
 	}
 }
 
-func compareString(actual string, op int, expected string) bool {
+func compareString(actual string, op int, expected string) (bool, error) {
 	switch op {
 	case OpEqual:
-		return actual == expected
+		return actual == expected, nil
 	case OpNotEqual:
-		return actual != expected
+		return actual != expected, nil
 	case OpContains:
-		return strings.Contains(actual, expected)
+		return strings.Contains(actual, expected), nil
 	default:
-		return false
+		return false, model.ErrInvalidRule
 	}
 }
 
@@ -94,6 +107,9 @@ func compareString(actual string, op int, expected string) bool {
 // Учитываются jsonb-условия (severity_min/name_contains/host_contains) и явные
 // поля item_id/host_id/trigger_id/tag_key/tag_value/active_until.
 func matchSuppression(s model.EventSuppression, ev EventContext, now int64) bool {
+	if s.Status != 0 || s.ActiveUntil > 0 && now > s.ActiveUntil {
+		return false
+	}
 	cond := s.Conditions
 	if len(cond) == 0 && s.ItemID == nil && s.HostID == nil && s.TriggerID == nil && s.TagKey == nil && s.ActiveUntil == 0 {
 		return false
@@ -130,9 +146,6 @@ func matchSuppression(s model.EventSuppression, ev EventContext, now int64) bool
 		if s.TagValue != nil && v != *s.TagValue {
 			return false
 		}
-	}
-	if s.ActiveUntil > 0 && now > s.ActiveUntil {
-		return false
 	}
 	return true
 }

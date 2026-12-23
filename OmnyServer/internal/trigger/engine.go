@@ -17,9 +17,6 @@ import (
 // BroadcastFunc отправляет realtime-событие в канал.
 type BroadcastFunc func(channel string, payload any)
 
-// ProblemFunc вызывается при создании новой проблемы (для alerting).
-type ProblemFunc func(ctx context.Context, pr model.Problem)
-
 // RecoveryFunc вызывается при восстановлении проблемы (для alerting).
 type RecoveryFunc func(ctx context.Context, triggerID uint64, name string, severity int)
 
@@ -30,7 +27,6 @@ type Engine struct {
 	log        zerolog.Logger
 	window     time.Duration
 	broadcast  BroadcastFunc
-	onProblem  ProblemFunc
 	onRecovery RecoveryFunc
 }
 
@@ -40,9 +36,6 @@ func NewEngine(st store.Store, c *cache.Config, log zerolog.Logger) *Engine {
 
 // SetBroadcast подключает колбэк realtime-вещания (необязательный).
 func (e *Engine) SetBroadcast(fn BroadcastFunc) { e.broadcast = fn }
-
-// SetOnProblem подключает колбэк создания проблемы (необязательный).
-func (e *Engine) SetOnProblem(fn ProblemFunc) { e.onProblem = fn }
 
 // SetOnRecovery подключает колбэк восстановления проблемы (необязательный).
 func (e *Engine) SetOnRecovery(fn RecoveryFunc) { e.onRecovery = fn }
@@ -105,9 +98,6 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 		if e.broadcast != nil {
 			e.broadcast("problems", pr)
 			e.broadcast("events", map[string]any{"eventid": pr.EventID, "value": 1, "name": tr.Description, "severity": tr.Priority})
-		}
-		if e.onProblem != nil {
-			e.onProblem(ctx, pr)
 		}
 
 	case !fired && open:

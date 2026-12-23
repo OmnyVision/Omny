@@ -246,9 +246,14 @@ type Store interface {
 	DeleteEscalation(ctx context.Context, id uint64) error
 	ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error)
 	AddEscalationStep(ctx context.Context, s model.EscalationStep) (model.EscalationStep, error)
+	EscalationProgress(ctx context.Context, alertID uint64, step int) (uint64, [][]byte, error)
+	ConfirmEscalationRecipient(ctx context.Context, alertID uint64, step int, previous uint64, recipient []byte) error
+	SetEscalationSeverity(ctx context.Context, eventID uint64, severity int) (bool, error)
+	UnfinishedEscalationSteps(ctx context.Context, alertID uint64) ([]int, error)
 	HasEscalationStepDelivered(ctx context.Context, alertID uint64, step int) (bool, error)
 	LastEscalationStepDeliveredAt(ctx context.Context, alertID uint64, step int) (int64, error)
 	ListActiveAlertsByObject(ctx context.Context, objectID uint64) ([]model.Alert, error)
+	CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error)
 	MarkAlertRecovered(ctx context.Context, alertID uint64) error
 
 	ListNotificationTemplates(ctx context.Context) ([]model.NotificationTemplate, error)

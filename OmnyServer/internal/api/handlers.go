@@ -526,6 +526,10 @@ func parseIDList(s string) ([]uint64, error) {
 }
 
 func writeStoreError(w http.ResponseWriter, err error) {
+	if errors.Is(err, model.ErrInvalidRule) {
+		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, err.Error()))
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, api.NewError(api.CodeNotFound, "not found"))
 		return

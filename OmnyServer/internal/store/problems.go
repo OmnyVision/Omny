@@ -44,6 +44,9 @@ func (p *Postgres) CreateProblem(ctx context.Context, pr model.Problem) (model.P
 	if err != nil {
 		return pr, err
 	}
+	if _, err = tx.Exec(ctx, "INSERT INTO alert_event_jobs(eventid) VALUES ($1)", eventID); err != nil {
+		return pr, err
+	}
 	pr.EventID = eventID
 	return pr, tx.Commit(ctx)
 }
