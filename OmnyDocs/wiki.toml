@@ -1,0 +1,22 @@
+# Порядок разделов в боковом меню. Новые каталоги добавляются автоматически.
+[sections]
+"." = "Обзор и руководства"
+settings = "Установка и настройка"
+api = "Справочник API"
+doc_as_code = "Устройство сервисов"
+
+# Необязательные короткие подписи. По умолчанию используется первый заголовок.
+[titles]
+"README.md" = "Главная"
+"Architecture.md" = "Архитектура"
+"docs_agent.md" = "Агент"
+"docs_agent_protocol.md" = "Протокол агентов"
+"docs_database.md" = "База данных"
+"docs_discovery.md" = "Обнаружение"
+"docs_frontend.md" = "Веб-интерфейс"
+"docs_monitoring.md" = "Объекты мониторинга"
+"docs_proxy.md" = "Прокси"
+"docs_server.md" = "Сервер"
+"docs_triggers_events.md" = "Триггеры, события и проблемы"
+"doc_as_code/00_index.md" = "Обзор кода"
+"settings/00_overview.md" = "Порядок развёртывания"
