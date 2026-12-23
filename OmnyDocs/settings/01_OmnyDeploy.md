@@ -45,8 +45,15 @@ FRONTEND_PORT=808
 - NATS JetStream — в Compose одна инсталляция; `nats.url` поддерживает список адресов через запятую (cluster), но готовый 3-нодный кластер в deploy не описан.
 
 ```bash
-helm install omny ./helm/omny --set postgres.password=<secret> --set nats.jetstream=true
+cd OmnyDeploy
+umask 077
+config=$(mktemp "$HOME/omny-values.XXXXXXXX")
+printf 'postgres:\n  password: "%s"\nserver:\n  jwtSecret: "%s"\n' \
+  "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > "$config"
+helm install omny ./helm/omny -f "$config"
 ```
+
+Перед обновлением и переустановкой изучите [порядок сохранения основной БД](../../OmnyDeploy/helm/omny/postgres.md). Сохраните исходные секреты для повторного подключения.
 
 ## Добавление сервисов
 

@@ -9,6 +9,10 @@ postgres:
   password: ""
   database: omny
   storage: 10Gi
+  # Пустая строка сохраняет управляемый PVC. Для подключения укажите имя в этом namespace.
+  existingClaim: ""
+  # При смене источника укажите проверенный UID назначения (см. postgres.md).
+  confirmClaimUID: ""
 
 nats:
   enabled: true

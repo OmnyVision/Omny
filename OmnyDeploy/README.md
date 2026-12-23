@@ -166,6 +166,8 @@ helm install omny ./helm/omny \
   --set server.jwtSecret="$JWT_SECRET"
 ```
 
+[Том PostgreSQL](helm/omny/postgres.md) — переход со старого чарта, резервирование, проверка и повторное подключение.
+
 Параметры тома JetStream, перенос действующего релиза и команды проверки описаны в [инструкции по хранилищу NATS](helm/omny/jetstream.md).
 Для HA/TLS/mTLS и остальных сервисов (proxy/gateway/webservice) chart нужно расширять.
 
