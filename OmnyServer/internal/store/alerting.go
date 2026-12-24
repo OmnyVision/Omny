@@ -309,8 +309,8 @@ func (p *Postgres) CreateAlert(ctx context.Context, a model.Alert) (model.Alert,
 
 func (p AlertQueries) CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error) {
 	err := p.pool.QueryRow(ctx, `
-		INSERT INTO alerts (eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		INSERT INTO alerts (eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, recipient_required)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $4::bigint IS NOT NULL)
 		ON CONFLICT (dedupe_key) WHERE dedupe_key != '' DO NOTHING
 		RETURNING alertid, created_at`,
 		a.EventID, a.ActionID, a.MediaTypeID, a.UserID, a.EscalationID, a.Status, a.Retries, a.NextAttemptAt, a.LastError, a.SentAt, a.DedupeKey, a.IdempotencyKey, a.Subject, a.Message,

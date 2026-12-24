@@ -57,23 +57,43 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 		return nil
 	}
 
-	// Pin the opening before evaluation can block on history reads.
-	opening, err := e.store.GetOpenProblemByObject(ctx, tr.TriggerID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	// Only re-evaluate a no-op. A stale close must never target a later opening.
+	opening, err := e.openingID(ctx, tr.TriggerID)
+	if err != nil {
 		return err
 	}
-	open := opening.EventID != 0
-	provider := &provider{ctx: ctx, cache: e.cache, store: e.store, window: e.window}
-	result, err := node.Eval(provider)
-	if err != nil {
-		e.log.Debug().Err(err).Uint64("triggerid", tr.TriggerID).Msg("eval trigger")
-		return provider.readErr
+	for attempt := 0; attempt < 3; attempt++ {
+		provider := &provider{ctx: ctx, cache: e.cache, store: e.store, window: e.window}
+		result, err := node.Eval(provider)
+		if err != nil {
+			e.log.Debug().Err(err).Uint64("triggerid", tr.TriggerID).Msg("eval trigger")
+			return provider.readErr
+		}
+		fired, open := result != 0, opening != 0
+		if fired != open {
+			return e.transition(ctx, tr, opening)
+		}
+		current, err := e.openingID(ctx, tr.TriggerID)
+		if err != nil || current == opening {
+			return err
+		}
+		opening = current
 	}
-	fired := result != 0
+	// Leave the ingest job available for another worker after lease expiry.
+	return store.ErrConflict
+}
 
+func (e *Engine) openingID(ctx context.Context, triggerID uint64) (uint64, error) {
+	pr, err := e.store.GetOpenProblemByObject(ctx, triggerID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, nil
+	}
+	return pr.EventID, err
+}
+
+func (e *Engine) transition(ctx context.Context, tr model.Trigger, opening uint64) error {
 	now := time.Now().Unix()
-	switch {
-	case fired && !open:
+	if opening == 0 {
 		pr, err := e.store.CreateProblem(ctx, model.Problem{
 			ObjectID: tr.TriggerID,
 			Clock:    now,
@@ -92,11 +112,10 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 			e.broadcast("problems", pr)
 			e.broadcast("events", map[string]any{"eventid": pr.EventID, "value": 1, "name": tr.Description, "severity": tr.Priority})
 		}
-
-	case !fired && open:
-		recoveryID, err := e.store.RecoverProblem(ctx, tr.TriggerID, opening.EventID, now)
+	} else {
+		recoveryID, err := e.store.RecoverProblem(ctx, tr.TriggerID, opening, now)
 		if err != nil {
-			e.log.Error().Uint64("opening", opening.EventID).Msg("close problem")
+			e.log.Error().Uint64("opening", opening).Msg("close problem")
 			return err
 		}
 		if recoveryID == 0 {
@@ -107,7 +126,6 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 			e.broadcast("problems", map[string]any{"objectid": tr.TriggerID, "recovered": true})
 			e.broadcast("events", map[string]any{"objectid": tr.TriggerID, "value": 0, "name": tr.Description})
 		}
-
 	}
 	return nil
 }

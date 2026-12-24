@@ -58,7 +58,7 @@ func TestAlertDeliveryMigration(t *testing.T) {
  create table original_history as select * from alert_deliveries`)
 	migrateAlertsConcurrently(t, p)
 	migrationCheck(t, p, "select count(*)=1 from schema_migrations where version='00040_alert_delivery_lease'")
-	migrationCheck(t, p, "select count(*)=4 and bool_and(delivery_generation=0 and delivery_lease_until is null and active_step_id is null and to_jsonb(a)-'active_step_id'-'delivery_generation'-'delivery_lease_until'=to_jsonb(o)) from alerts a join original_alerts o using(alertid)")
+	migrationCheck(t, p, "select count(*)=4 and bool_and(delivery_generation=0 and delivery_lease_until is null and active_step_id is null and not a.recipient_required and to_jsonb(a)-'recipient_required'-'active_step_id'-'delivery_generation'-'delivery_lease_until'=to_jsonb(o)) from alerts a join original_alerts o using(alertid)")
 	migrationCheck(t, p, "select count(*)=2 and bool_and(delivery_generation is null and to_jsonb(d)-'delivery_generation'=to_jsonb(o)) from alert_deliveries d join original_history o using(deliveryid)")
 	migrationCheck(t, p, "select count(*)=1 from escalation_recipient_progress where step=1 and previous_delivery=0")
 	migrationExec(t, p, "delete from actions")
@@ -88,6 +88,19 @@ func TestAlertRecoveryMigration(t *testing.T) {
 	migrationCheck(t, p, "select count(*)=1 from schema_migrations where version='00042_alert_recovery_jobs'")
 	migrationCheck(t, p, "select count(*)=1 and bool_and(recovery_of is null) from alert_event_jobs")
 	for _, name := range tables {
-		migrationCheck(t, p, "select (select jsonb_agg(to_jsonb(x)-'recovery_of' order by to_jsonb(x)) from "+name+" x)=(select jsonb_agg(to_jsonb(x) order by to_jsonb(x)) from original_"+name+" x)")
+		migrationCheck(t, p, "select (select jsonb_agg(to_jsonb(x)-'recipient_required'-'recovery_of' order by to_jsonb(x)) from "+name+" x)=(select jsonb_agg(to_jsonb(x) order by to_jsonb(x)) from original_"+name+" x)")
 	}
+}
+
+func TestAlertRecoveryRecipientMigration(t *testing.T) {
+	p := beforeAlertMigration(t, "00043")
+	migrationExec(t, p, `insert into events(objectid,clock,value) values (1,1,0);
+ insert into actions(name) values ('a');
+ insert into users(username,passwd) values ('receiver','disabled');
+ insert into alerts(eventid,actionid,userid,dedupe_key)
+ select 1,1,userid,'recovery:v2:1:1:1' from users where username='receiver';
+ insert into alerts(eventid,actionid,dedupe_key) values(1,1,'recovery:v2:1:1:2')`)
+	migrateAlertsConcurrently(t, p)
+	migrationExec(t, p, "delete from users where username='receiver'")
+	migrationCheck(t, p, "select count(*)=2 and bool_and(userid is null and recipient_required=(dedupe_key='recovery:v2:1:1:1')) from alerts")
 }

@@ -79,8 +79,8 @@ func (a *Alerter) attempt(ctx context.Context, d store.Delivery) (store.Delivery
 		if err != nil {
 			return a.deferRead(d, r, "recipient_read", err), nil
 		}
-		// A missing SMTP address must not redirect a recovery to the sender.
-		if strings.HasPrefix(d.DedupeKey, "recovery:v2:") && strings.TrimSpace(to) == "" && (mt.Type == "smtp" || d.UserID != nil) {
+		// Deleting a user clears the FK but must not turn a targeted recovery into a direct send.
+		if strings.HasPrefix(d.DedupeKey, "recovery:v2:") && strings.TrimSpace(to) == "" && (mt.Type == "smtp" || d.RecipientRequired || d.UserID != nil) {
 			r.Status = 2
 			r.Failure = "missing_recipient"
 			a.report(d, 0, r.Failure, nil)

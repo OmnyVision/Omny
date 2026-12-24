@@ -19,8 +19,9 @@ var (
 )
 
 type Delivery struct {
-	model.Alert `json:"-"`
-	Generation  int64 `json:"-"`
+	model.Alert       `json:"-"`
+	Generation        int64 `json:"-"`
+	RecipientRequired bool  `json:"-"`
 }
 
 type DeliveryResult struct {
@@ -45,9 +46,9 @@ func (p *Postgres) ClaimDelivery(ctx context.Context, ttl time.Duration) (Delive
    AND next_attempt_at<=floor(extract(epoch from statement_timestamp()))::bigint
    AND (delivery_lease_until IS NULL OR delivery_lease_until<=statement_timestamp())
    ORDER BY next_attempt_at,alertid LIMIT 1 FOR UPDATE SKIP LOCKED
- ) RETURNING `+alertColumns+`,delivery_generation`, ttl.Milliseconds())
+ ) RETURNING `+alertColumns+`,delivery_generation,recipient_required`, ttl.Milliseconds())
 	var err error
-	d.Alert, err = scanAlert(row, &d.Generation)
+	d.Alert, err = scanAlert(row, &d.Generation, &d.RecipientRequired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Delivery{}, ErrNotFound
 	}
@@ -179,7 +180,7 @@ func (p *Postgres) DeliveryRecorded(ctx context.Context, d Delivery) (bool, erro
 
 func (p *Postgres) RetryAlert(ctx context.Context, id uint64) (model.Alert, error) {
 	var result model.Alert
-	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var gen int64
 		var free bool
 		a, err := scanAlert(tx.QueryRow(ctx, "SELECT "+alertColumns+",delivery_generation,delivery_lease_until IS NULL FROM alerts WHERE alertid=$1", id), &gen, &free)
@@ -209,7 +210,21 @@ func (p *Postgres) RetryAlert(ctx context.Context, id uint64) (model.Alert, erro
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrConflict
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(a.DedupeKey, "recovery:v2:") {
+			// The UPDATE owns the alert lock. Check the link on a fresh snapshot
+			// in case cleanup won that lock and removed the closed problem.
+			var retained bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM problem WHERE r_eventid=$1)", a.EventID).Scan(&retained); err != nil {
+				return err
+			}
+			if !retained {
+				return ErrConflict
+			}
+		}
+		return nil
 	})
 	return result, err
 }
