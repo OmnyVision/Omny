@@ -97,11 +97,6 @@ func (a *Alerter) sendRecipients(ctx context.Context, d store.Delivery, r store.
 	var previous uint64
 	sent := map[string]bool{}
 	if step != nil {
-		if step.Severity != nil {
-			if err = a.store.SetEscalationSeverity(ctx, d, *step.Severity); err != nil {
-				return r, err
-			}
-		}
 		var confirmed [][]byte
 		previous, confirmed, err = a.store.BeginEscalationCycle(ctx, d, *step)
 		if err != nil {
@@ -141,7 +136,12 @@ func (a *Alerter) sendRecipients(ctx context.Context, d store.Delivery, r store.
 			continue
 		}
 		if step != nil {
-			if err = a.store.ConfirmEscalationRecipient(ctx, d, r.Step, previous, key[:]); err != nil {
+			// Send has acknowledged this recipient. Only the receipt may
+			// outlive cancellation, never the next send.
+			confirm, stop := context.WithTimeout(context.WithoutCancel(ctx), sqlBudget)
+			err = a.store.ConfirmEscalationRecipient(confirm, d, *step, previous, key[:])
+			stop()
+			if err != nil {
 				a.report(d, r.Step, "confirm", err)
 				return r, err
 			}

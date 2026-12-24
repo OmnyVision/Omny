@@ -169,12 +169,123 @@ func TestAlertDeliveryCycleStartFailure(t *testing.T) {
 	}
 	f.expect("select active_step_id is null and retries=0 and status=0 from alerts")
 	f.expect("select count(*)=0 from alert_deliveries")
+	f.expect("select severity=0 from problem")
 	f.sql("drop trigger reject_start on alerts")
 	f.expire()
 	a.processPending(t.Context())
 	if !slices.Equal(calls, []string{"A", "B"}) {
 		t.Fatal(calls)
 	}
+	f.expect("select severity=5 from problem")
 	f.expect("select active_step_id is null from alerts")
 	f.expect("select count(*)=1 and min(status)=1 from alert_deliveries")
+}
+
+func TestAlertDeliveryRecipientOwnership(t *testing.T) {
+	for _, state := range []string{"closed", "expired", "deleted", "last"} {
+		t.Run(state, func(t *testing.T) {
+			f := setup(t)
+			f.step()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls []string
+			a := New(f.Postgres, zerolog.Nop())
+			a.sender = senderFactory(sendFunc(func(m notification.Message) error {
+				calls = append(calls, m.To)
+				switch state {
+				case "closed":
+					f.check(f.CloseProblem(t.Context(), f.tr, time.Now().Unix()))
+				case "expired":
+					f.expire()
+				case "deleted":
+					f.sql("delete from escalation_steps")
+				case "last":
+					if m.To == "A" {
+						return nil
+					}
+				}
+				cancel()
+				return nil
+			}))
+			a.processPending(ctx)
+			if state == "last" {
+				f.expect("select count(*)=2 from escalation_recipient_progress")
+				f.expire()
+				f.sql("update alerts set next_attempt_at=0")
+				b := New(f.peer(), zerolog.Nop())
+				b.sender = a.sender
+				b.processPending(t.Context())
+				if !slices.Equal(calls, []string{"A", "B"}) {
+					t.Fatal(calls)
+				}
+				f.expect("select count(*)=1 and min(status)=1 from alert_deliveries")
+				f.expect("select active_step_id is null from alerts")
+				return
+			}
+			if !slices.Equal(calls, []string{"A"}) {
+				t.Fatal(calls)
+			}
+			f.expect("select count(*)=0 from escalation_recipient_progress")
+			f.expect("select count(*)=0 from alert_deliveries")
+		})
+	}
+}
+
+func TestAlertDeliveryResumeExactStep(t *testing.T) {
+	for _, order := range []string{"active-first", "active-last"} {
+		t.Run(order, func(t *testing.T) {
+			f := setup(t)
+			f.step()
+			ctx := t.Context()
+			steps, err := f.ListEscalationSteps(ctx, f.number("select escalationid from escalation_steps"))
+			f.check(err)
+			first := steps[0]
+			second := first
+			second.StepID = 0
+			if order == "active-first" {
+				f.sql(`update escalation_steps set send_to='["C"]', severity=null`)
+				second.DelaySeconds = 3600
+			} else {
+				f.sql("update escalation_steps set delay_seconds=3600")
+				second.SendTo = []string{"C"}
+				second.Severity = nil
+			}
+			second, err = f.AddEscalationStep(ctx, second)
+			f.check(err)
+			active, other := second, first
+			if order == "active-first" {
+				active, other = first, second
+			}
+			var calls, ids []string
+			factory := senderFactory(sendFunc(func(m notification.Message) error {
+				calls = append(calls, m.To)
+				ids = append(ids, m.ID)
+				if len(ids) == 1 {
+					return errors.New("temporary refusal")
+				}
+				return nil
+			}))
+			a := New(f.Postgres, zerolog.Nop())
+			a.sender = factory
+			a.processPending(ctx)
+			f.expect("select active_step_id=$1 and retries=1 and delivery_lease_until is null from alerts", active.StepID)
+			f.expect("select severity=0 from problem")
+			f.sql("update alerts set next_attempt_at=0")
+			d := f.claim()
+			if _, _, err = f.BeginEscalationCycle(ctx, d, other); !errors.Is(err, store.ErrConflict) {
+				t.Fatal(err)
+			}
+			f.expect("select severity=0 from problem")
+			f.expire()
+			b := New(f.peer(), zerolog.Nop())
+			b.sender = factory
+			b.processPending(ctx)
+			if !slices.Equal(calls, []string{"C", "C"}) || ids[0] == "" || ids[0] != ids[1] {
+				t.Fatal(calls, ids)
+			}
+			f.expect("select severity=0 from problem")
+			f.expect("select count(*)=2 and count(*) filter(where status=2)=1 and count(*) filter(where status=1)=1 from alert_deliveries")
+			f.expect("select active_step_id is null from alerts")
+		})
+	}
 }

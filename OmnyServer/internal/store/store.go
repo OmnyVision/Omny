@@ -251,9 +251,8 @@ type Store interface {
 	ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error)
 	AddEscalationStep(ctx context.Context, s model.EscalationStep) (model.EscalationStep, error)
 	BeginEscalationCycle(ctx context.Context, d Delivery, step model.EscalationStep) (uint64, [][]byte, error)
-	ConfirmEscalationRecipient(ctx context.Context, d Delivery, step int, previous uint64, recipient []byte) error
-	SetEscalationSeverity(ctx context.Context, d Delivery, severity int) error
-	UnfinishedEscalationSteps(ctx context.Context, alertID uint64) ([]int, error)
+	ConfirmEscalationRecipient(ctx context.Context, d Delivery, step model.EscalationStep, previous uint64, recipient []byte) error
+	UnfinishedEscalationStepIDs(ctx context.Context, alertID uint64) ([]uint64, error)
 	HasEscalationStepDelivered(ctx context.Context, alertID uint64, step int) (bool, error)
 	LastEscalationStepDeliveredAt(ctx context.Context, alertID uint64, step int) (int64, error)
 

@@ -9,20 +9,20 @@ import (
 )
 
 // Older deliveries may have confirmations but no active step yet.
-func (p *Postgres) UnfinishedEscalationSteps(ctx context.Context, alertID uint64) ([]int, error) {
-	var steps []int
+func (p *Postgres) UnfinishedEscalationStepIDs(ctx context.Context, alertID uint64) ([]uint64, error) {
+	var steps []uint64
 	err := p.pool.QueryRow(ctx, `
- SELECT ARRAY(
-   SELECT s.step FROM alerts a JOIN escalation_steps s ON s.stepid=a.active_step_id
-   WHERE a.alertid=$1
-   UNION ALL
-   SELECT r.step FROM escalation_recipient_progress r
-   WHERE r.alertid=$1 AND (SELECT active_step_id FROM alerts WHERE alertid=$1) IS NULL GROUP BY r.alertid, r.step
+ SELECT CASE WHEN a.active_step_id IS NOT NULL THEN ARRAY[a.active_step_id]
+ ELSE ARRAY(
+   SELECT s.stepid FROM escalation_steps s
+   JOIN escalation_recipient_progress r ON r.step=s.step AND r.alertid=a.alertid
+   WHERE s.escalationid=a.escalation_id
+   GROUP BY s.stepid,r.alertid,r.step
    HAVING max(r.previous_delivery)=(
      SELECT coalesce(max(d.deliveryid),0) FROM alert_deliveries d
      WHERE d.alertid=r.alertid AND d.escalation_step=r.step AND d.status=1
    )
- )`, alertID).Scan(&steps)
+ ) END FROM alerts a WHERE a.alertid=$1`, alertID).Scan(&steps)
 	return steps, err
 }
 
@@ -37,6 +37,11 @@ func (p *Postgres) BeginEscalationCycle(ctx context.Context, d Delivery, step mo
  AND s.escalationid=a.escalation_id AND (a.active_step_id IS NULL OR a.active_step_id=s.stepid)`,
 			d.AlertID, step.StepID, step.Step)); err != nil {
 			return err
+		}
+		if step.Severity != nil {
+			if err := oneDelivery(tx.Exec(ctx, "UPDATE problem SET severity=$2 WHERE eventid=$1 AND r_eventid IS NULL", d.EventID, *step.Severity)); err != nil {
+				return err
+			}
 		}
 		return tx.QueryRow(ctx, `
  WITH cycle AS (

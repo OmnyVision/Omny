@@ -108,6 +108,7 @@ jobs:
             TestAlertEventRetryAfterProblemRetention TestAlertEventWorkDeadlinePersistsRetry TestAlertEventStepCheckFailureAfterFirstRecipient TestAlertEventStepClosed \
             TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue TestAlertDeliveryCycleStartFailure \
             TestAlertDeliveryLease TestAlertDeliveryStaleOwner TestAlertDeliveryAtomicResult TestAlertDeliveryEscalation \
+            TestAlertDeliveryEscalationShutdownAfterDATA TestAlertDeliveryRecipientOwnership TestAlertDeliveryResumeExactStep \
             TestAlertDeliveryShutdownDuringRenew TestAlertDeliverySMTPAccepted TestAlertDeliveryWebhookRedirect TestAlertDeliverySMTP \
             TestAlertDeliveryRetryAPI TestAlertDeliveryMigration TestAlertDeliveryUnknownCommit TestAlertDeliveryProcessExit; do
             test "$(grep -c "^--- PASS: $test " "$RUNNER_TEMP/server-tests.log")" = 1

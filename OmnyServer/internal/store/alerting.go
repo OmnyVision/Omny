@@ -864,7 +864,7 @@ func (p *Postgres) DeleteEscalation(ctx context.Context, id uint64) error {
 func (p *Postgres) ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT stepid, escalationid, step, delay, delay_seconds, operationtype, mediatypeid, userid, send_to, severity, subject, message
-		FROM escalation_steps WHERE escalationid = $1 ORDER BY step`, escalationID)
+		FROM escalation_steps WHERE escalationid = $1 ORDER BY step, stepid`, escalationID)
 	if err != nil {
 		return nil, err
 	}

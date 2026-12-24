@@ -51,14 +51,16 @@ func (f *fixture) rejectOld(d store.Delivery) {
 	f.Helper()
 	ctx := f.Context()
 	before := f.snapshot()
-	_, _, cycleErr := f.BeginEscalationCycle(ctx, d, model.EscalationStep{StepID: 1, Step: 1})
+	severity := 4
+	step := model.EscalationStep{StepID: 1, Step: 1, Severity: &severity}
+	_, _, cycleErr := f.BeginEscalationCycle(ctx, d, step)
 	for _, err := range []error{
 		cycleErr,
 		f.RenewDelivery(ctx, d, time.Minute), f.CheckDelivery(ctx, d),
 		f.FinishDelivery(ctx, d, store.DeliveryResult{Delay: time.Minute}),
 		f.FinishDelivery(ctx, d, store.DeliveryResult{Status: 2, Outcome: 2, Retries: 5}),
 		f.FinishDelivery(ctx, d, store.DeliveryResult{Status: 1, Outcome: 1, Retries: 1}),
-		f.SetEscalationSeverity(ctx, d, 4), f.ConfirmEscalationRecipient(ctx, d, 1, 0, []byte("stale")),
+		f.ConfirmEscalationRecipient(ctx, d, step, 0, []byte("stale")),
 	} {
 		if !errors.Is(err, store.ErrLeaseLost) && !errors.Is(err, store.ErrOpeningClosed) {
 			f.Fatal(err)
