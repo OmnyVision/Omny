@@ -214,3 +214,28 @@ func TestDeltaPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("after restart got %q, want 50", out)
 	}
 }
+
+func TestDeltaPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, prev, cur, want string
+		step                  int
+		elapsed               int64
+	}{
+		{"fraction", "1.75", "1.25", "-0.5", StepDelta, 1},
+		{"negative overflow", "9223372036854775807", "-9223372036854775808", "-18446744073709551615", StepDelta, 1},
+		{"positive overflow", "-9223372036854775808", "9223372036854775807", "18446744073709551615", StepDelta, 1},
+		{"rate", "9007199254740992", "9007199254740993", "0.5", StepDeltaPerSecond, 2},
+		{"integer rate", "0", "9223372036854775807", "9223372036854775807", StepDeltaPerSecond, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newMemStateStore()
+			chain := Chain{{Type: tc.step}}
+			if _, err := chain.ApplyContext(t.Context(), 1, st, tc.prev, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, tc.cur, tc.elapsed); err != nil || got != tc.want {
+				t.Fatalf("got %q, %v want %q", got, err, tc.want)
+			}
+		})
+	}
+}

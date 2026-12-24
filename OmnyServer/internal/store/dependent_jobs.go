@@ -17,9 +17,9 @@ type dependentJob struct {
 	path                   []int64
 }
 
-// Seek to the next target in dependent_order before checking eligibility.
-// A locked head still blocks later work for the same target. Other targets
-// can make progress, including siblings of a delayed or failing edge.
+// Try a bounded prefix of dependent_ready first. A candidate must still
+// be first in dependent_order, even if its predecessor is delayed or locked.
+// If none can be locked, skip long tails by seeking once per target.
 const claimDependentSQL = `WITH RECURSIVE heads AS (
  (SELECT target_id,input_id,available_at FROM dependent_work
   WHERE outcome IS NULL ORDER BY target_id,input_id LIMIT 1)
@@ -29,11 +29,21 @@ const claimDependentSQL = `WITH RECURSIVE heads AS (
   WHERE outcome IS NULL AND target_id>h.target_id
   ORDER BY target_id,input_id LIMIT 1
  ) next
+), candidates AS (
+ SELECT r.target_id,r.input_id FROM (
+  SELECT target_id,input_id FROM dependent_work
+  WHERE outcome IS NULL AND available_at<=now()
+  ORDER BY available_at,input_id LIMIT 8
+ ) r
+ WHERE r.input_id=(
+  SELECT input_id FROM dependent_work
+  WHERE target_id=r.target_id AND outcome IS NULL ORDER BY input_id LIMIT 1
+ )
+ UNION ALL
+ (SELECT target_id,input_id FROM heads WHERE available_at<=now()
+  ORDER BY available_at,input_id,target_id)
 ), claimed AS (
- SELECT w.* FROM (
-  SELECT target_id,input_id FROM heads WHERE available_at<=now()
-  ORDER BY available_at,input_id,target_id
- ) ready CROSS JOIN LATERAL (
+ SELECT w.* FROM candidates ready CROSS JOIN LATERAL (
   SELECT input_id,target_id,rule_version FROM dependent_work
   WHERE target_id=ready.target_id AND input_id=ready.input_id
     AND outcome IS NULL AND available_at<=now()

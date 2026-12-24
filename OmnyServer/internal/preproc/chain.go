@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -64,12 +65,33 @@ func (c Chain) Apply(value string) (string, error) {
 	return c.ApplyContext(context.Background(), 0, nil, value, time.Now().Unix())
 }
 
+func (s Step) stateKey() string {
+	switch s.Type {
+	case StepDelta:
+		return "delta"
+	case StepDeltaPerSecond:
+		return "delta_per_second"
+	case StepThrottling:
+		return "throttling"
+	default:
+		return ""
+	}
+}
+
 // ApplyContext применяет цепочку с доступом к персистентному состоянию.
 // ts — текущее время (секунды эпохи), используется stateful-шагами.
 func (c Chain) ApplyContext(ctx context.Context, itemID uint64, st StateStore, value string, ts int64) (string, error) {
+	// Keep single-step keys compatible with persisted baselines. When a
+	// type repeats, even its first occurrence must ignore the old shared key.
+	counts := make(map[int]int)
+	for _, s := range c {
+		if s.stateKey() != "" {
+			counts[s.Type]++
+		}
+	}
 	var err error
 	failed := false
-	for _, s := range c {
+	for position, s := range c {
 		if s.Type == StepFallback {
 			// fallback перехватывает ошибку предыдущего шага и подставляет значение по умолчанию.
 			if failed {
@@ -83,7 +105,11 @@ func (c Chain) ApplyContext(ctx context.Context, itemID uint64, st StateStore, v
 			// после ошибки пропускаем шаги до fallback.
 			continue
 		}
-		value, err = applyStep(ctx, itemID, st, s, value, ts)
+		key := s.stateKey()
+		if counts[s.Type] > 1 {
+			key += ":" + strconv.Itoa(position)
+		}
+		value, err = applyStep(ctx, itemID, st, s, key, value, ts)
 		if err != nil {
 			failed = true
 			value = ""
@@ -111,7 +137,7 @@ func zabbixReplacementToGo(repl string) string {
 	return b.String()
 }
 
-func applyStep(ctx context.Context, itemID uint64, st StateStore, s Step, value string, ts int64) (string, error) {
+func applyStep(ctx context.Context, itemID uint64, st StateStore, s Step, key, value string, ts int64) (string, error) {
 	switch s.Type {
 	case StepMultiplier:
 		factor, err := strconv.ParseFloat(strings.TrimSpace(s.Params), 64)
@@ -149,11 +175,8 @@ func applyStep(ctx context.Context, itemID uint64, st StateStore, s Step, value 
 		}
 		return re.ReplaceAllString(value, zabbixReplacementToGo(replacement)), nil
 
-	case StepDelta:
-		return applyDelta(ctx, itemID, st, s, value, ts)
-
-	case StepDeltaPerSecond:
-		return applyDeltaPerSecond(ctx, itemID, st, s, value, ts)
+	case StepDelta, StepDeltaPerSecond:
+		return applyDelta(ctx, itemID, st, s, key, value, ts)
 
 	case StepJavaScript:
 		out, err := runJavaScript(s.Params, value)
@@ -170,7 +193,7 @@ func applyStep(ctx context.Context, itemID uint64, st StateStore, s Step, value 
 		return out, nil
 
 	case StepThrottling:
-		return applyThrottling(ctx, itemID, st, s, value, ts)
+		return applyThrottling(ctx, itemID, st, s, key, value, ts)
 
 	case StepValidation:
 		return validate(s.Params, value)
@@ -189,61 +212,71 @@ func statefulErr(t int) error {
 	return &StepError{StepType: t, Err: errors.New("stateful step requires state store")}
 }
 
-// applyDelta вычисляет разницу с предыдущим значением (stateful).
-func applyDelta(ctx context.Context, itemID uint64, st StateStore, s Step, value string, ts int64) (string, error) {
-	if st == nil {
-		return "", statefulErr(s.Type)
+// Subtract signed bigint operands before any rounding. Even when both
+// fit in int64, their difference can require an extra bit.
+func deltaValue(current, previous string, seconds uint64) (string, error) {
+	current = strings.TrimSpace(current)
+	previous = strings.TrimSpace(previous)
+	if previous == "" {
+		previous = "0"
 	}
-	cur, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil {
-		return "", &StepError{s.Type, fmt.Errorf("delta value: %w", err)}
-	}
-	prev := 0.0
-	state, err := st.GetPreprocessingState(ctx, itemID, "delta")
-	if err != nil {
-		return "", &StepError{s.Type, err}
-	}
-	if state.LastValue != "" {
-		prev, err = strconv.ParseFloat(state.LastValue, 64)
-		if err != nil {
-			return "", &StepError{s.Type, fmt.Errorf("delta prev: %w", err)}
+	x, ex := strconv.ParseInt(current, 10, 64)
+	y, ey := strconv.ParseInt(previous, 10, 64)
+	if ex == nil && ey == nil {
+		diff := new(big.Int).Sub(big.NewInt(x), big.NewInt(y))
+		if seconds == 1 {
+			return diff.String(), nil
 		}
+		rate := new(big.Rat).SetFrac(diff, new(big.Int).SetUint64(seconds))
+		if rate.IsInt() {
+			return rate.Num().String(), nil
+		}
+		f, _ := rate.Float64()
+		return strconv.FormatFloat(f, 'f', -1, 64), nil
 	}
-	if err := st.SetPreprocessingState(ctx, itemID, "delta", model.PreprocessingState{LastValue: value, LastTimestamp: ts}); err != nil {
-		return "", &StepError{s.Type, err}
+	cur, err := strconv.ParseFloat(current, 64)
+	if err != nil {
+		return "", fmt.Errorf("current value: %w", err)
 	}
-	return strconv.FormatFloat(cur-prev, 'f', -1, 64), nil
+	prev, err := strconv.ParseFloat(previous, 64)
+	if err != nil {
+		return "", fmt.Errorf("previous value: %w", err)
+	}
+	return strconv.FormatFloat((cur-prev)/float64(seconds), 'f', -1, 64), nil
 }
 
-// applyDeltaPerSecond вычисляет скорость изменения значения (stateful).
-func applyDeltaPerSecond(ctx context.Context, itemID uint64, st StateStore, s Step, value string, ts int64) (string, error) {
+func applyDelta(ctx context.Context, itemID uint64, st StateStore, s Step, key, value string, ts int64) (string, error) {
 	if st == nil {
 		return "", statefulErr(s.Type)
 	}
-	cur, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	if err != nil {
-		return "", &StepError{s.Type, fmt.Errorf("delta_per_second value: %w", err)}
-	}
-	state, err := st.GetPreprocessingState(ctx, itemID, "delta_per_second")
+	state, err := st.GetPreprocessingState(ctx, itemID, key)
 	if err != nil {
 		return "", &StepError{s.Type, err}
 	}
-	rate := 0.0
-	if state.LastValue != "" && ts > state.LastTimestamp {
-		prev, err := strconv.ParseFloat(state.LastValue, 64)
-		if err != nil {
-			return "", &StepError{s.Type, fmt.Errorf("delta_per_second prev: %w", err)}
+	result := "0"
+	if s.Type == StepDeltaPerSecond && (state.LastValue == "" || ts <= state.LastTimestamp) {
+		// A new baseline must be numeric even when the rate is zero.
+		if _, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err != nil {
+			return "", &StepError{s.Type, fmt.Errorf("rate baseline: %w", err)}
 		}
-		rate = (cur - prev) / float64(ts-state.LastTimestamp)
+	} else {
+		seconds := uint64(1)
+		if s.Type == StepDeltaPerSecond {
+			seconds = uint64(ts) - uint64(state.LastTimestamp)
+		}
+		result, err = deltaValue(value, state.LastValue, seconds)
+		if err != nil {
+			return "", &StepError{s.Type, err}
+		}
 	}
-	if err := st.SetPreprocessingState(ctx, itemID, "delta_per_second", model.PreprocessingState{LastValue: value, LastTimestamp: ts}); err != nil {
+	if err := st.SetPreprocessingState(ctx, itemID, key, model.PreprocessingState{LastValue: value, LastTimestamp: ts, HasTimestamp: true}); err != nil {
 		return "", &StepError{s.Type, err}
 	}
-	return strconv.FormatFloat(rate, 'f', -1, 64), nil
+	return result, nil
 }
 
 // applyThrottling подавляет значения, приходящие чаще заданного интервала (stateful).
-func applyThrottling(ctx context.Context, itemID uint64, st StateStore, s Step, value string, ts int64) (string, error) {
+func applyThrottling(ctx context.Context, itemID uint64, st StateStore, s Step, key, value string, ts int64) (string, error) {
 	if st == nil {
 		return "", statefulErr(s.Type)
 	}
@@ -251,14 +284,14 @@ func applyThrottling(ctx context.Context, itemID uint64, st StateStore, s Step, 
 	if err != nil || interval <= 0 {
 		return "", &StepError{s.Type, fmt.Errorf("throttling param: %w", err)}
 	}
-	state, err := st.GetPreprocessingState(ctx, itemID, "throttling")
+	state, err := st.GetPreprocessingState(ctx, itemID, key)
 	if err != nil {
 		return "", &StepError{s.Type, err}
 	}
 	if state.HasTimestamp && ts-state.LastTimestamp < interval {
 		return "", ErrDrop
 	}
-	if err := st.SetPreprocessingState(ctx, itemID, "throttling", model.PreprocessingState{HasTimestamp: true, LastTimestamp: ts}); err != nil {
+	if err := st.SetPreprocessingState(ctx, itemID, key, model.PreprocessingState{HasTimestamp: true, LastTimestamp: ts}); err != nil {
 		return "", &StepError{s.Type, err}
 	}
 	return value, nil

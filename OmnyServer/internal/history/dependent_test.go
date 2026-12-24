@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -433,4 +434,127 @@ func TestDependentBlockedHead(t *testing.T) {
 	for _, id := range []int{2, 3} {
 		s.expect("select count(*)=$2 and count(distinct ns)=$2 and min(ns)=0 and max(ns)=$2-1 and bool_and(value=1) from history where itemid=$1", id, n)
 	}
+}
+
+func TestDependentUintDelta(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		inputs, want []int64
+	}{
+		{"above float precision", []int64{9007199254740992, 9007199254740993, 9007199254740994}, []int64{9007199254740992, 1, 1}},
+		{"bigint boundary", []int64{9223372036854775806, 9223372036854775807}, []int64{9223372036854775806, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSeries(t)
+			s.exec(`update items set value_type=3;
+ update items set preprocessing='[{"type":5}]' where itemid=2`)
+			for i, v := range tc.inputs {
+				a := s.point(fmt.Sprint(i), int64(i+1), fmt.Sprint(v)).Value
+				a.Clock += int64(i)
+				a.ValueType = model.ValueTypeUint
+				s.write(LocalSample("test", fmt.Sprint(i), a))
+				s.drain()
+			}
+			for _, id := range []int{2, 3} {
+				var got []int64
+				s.check(s.db.QueryRow(s.ctx, "select array_agg(value order by clock,ns) from history_uint where itemid=$1", id).Scan(&got))
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("item %d: got %v want %v", id, got, tc.want)
+				}
+				s.expect("select count(*)=$2 and bool_and(clock=$3::bigint+ns-1) and count(distinct ns)=$2 and min(ns)=1 and max(ns)=$2 from history_uint where itemid=$1", id, len(tc.want), s.clock)
+			}
+			s.expect("select count(*)=$1 and bool_and(outcome='stored' and attempt=1) from dependent_work", len(tc.want)*2)
+		})
+	}
+}
+
+func TestDependentCounterReset(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`update items set value_type=3 where itemid=1;
+ update items set preprocessing='[{"type":5}]' where itemid=2;
+ insert into items(hostid,name,key_,type,master_itemid,value_type,preprocessing) values
+ (1,'uint','uint',18,1,3,'[{"type":5}]'),(1,'rate','rate',18,1,0,'[{"type":6}]')`)
+	for i, v := range []string{"9007199254740993", "9007199254740992", "9007199254740994"} {
+		a := s.point(fmt.Sprint(i), int64(i), v).Value
+		a.Clock += int64(i * 2)
+		a.ValueType = model.ValueTypeUint
+		s.write(LocalSample("test", fmt.Sprint(i), a))
+		s.drain()
+	}
+	s.expect("select count(*)=2 and bool_and(value=-1) from history where itemid in (2,3) and ns=1")
+	s.expect("select array_agg(value order by ns)=array[0,-0.5,1]::float8[] from history where itemid=5")
+	s.expect("select array_agg(value order by ns)=array[9007199254740993,1]::bigint[] from history_uint where itemid=4")
+	s.expect("select count(*)=1 from dependent_work where target_id=4 and outcome='invalid_value'")
+}
+
+func TestDependentRepeatedSteps(t *testing.T) {
+	for _, tc := range []struct {
+		name, rule string
+		want       []float64
+	}{
+		{"delta", `[{"type":5},{"type":5}]`, []float64{100, -95, 5}},
+		{"throttling", `[{"type":9,"params":"30"},{"type":9,"params":"60"}]`, []float64{100, 105, 115}},
+		{"rate", `[{"type":6},{"type":6}]`, []float64{0, float64(5.0/60) / 60, (float64(10.0/60) - float64(5.0/60)) / 60}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSeries(t)
+			s.exec("update items set preprocessing=$1 where itemid=2", tc.rule)
+			for i, v := range []string{"100", "105", "115"} {
+				a := s.point(fmt.Sprint(i), int64(i), v)
+				a.Value.Clock += int64(60 * i)
+				s.write(a)
+				s.drain()
+				s.pg.Close()
+				s.pg = s.connect()
+				s.write(a)
+				s.drain()
+				if i == 0 && tc.name == "throttling" {
+					early := s.point("too-early", 10, "104")
+					early.Value.Clock += 40
+					s.write(early)
+					s.drain()
+					s.expect("select count(*)=1 from dependent_work where outcome='dropped'")
+				}
+				s.expect("select count(*)=2 and bool_and(version=$1 and last_timestamp=$2) from preprocessing_state where item_id=2", i+1, a.Value.Clock)
+			}
+			for _, id := range []int{2, 3} {
+				var got []float64
+				s.check(s.db.QueryRow(s.ctx, "select array_agg(value order by clock) from history where itemid=$1", id).Scan(&got))
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("item %d: got %v want %v", id, got, tc.want)
+				}
+			}
+			s.expect("select count(*)=6 from dependent_work where outcome='stored'")
+		})
+	}
+}
+
+func TestDependentStepReorder(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`update items set preprocessing='[{"type":5},{"type":0,"params":"2"},{"type":5}]' where itemid=2;
+ insert into preprocessing_state(item_id,state_key,last_value,last_timestamp,version) values (2,'dependent:delta','42',10,1)`)
+	s.write(s.point("a", 0, "100"))
+	s.drain()
+	s.expect("select value=200 from history where itemid=2")
+	s.exec(`update items set preprocessing='[{"type":0,"params":"2"},{"type":5},{"type":5}]' where itemid=2`)
+	s.expect("select not exists(select from preprocessing_state where item_id=2)")
+	s.write(s.point("b", 1, "105"))
+	s.drain()
+	s.expect("select count(*)=2 and bool_and(value=210) from history where itemid in (2,3) and ns=1")
+	s.expect("select count(*)=2 and bool_and(version=1) from preprocessing_state where item_id=2")
+}
+
+func TestDependentLockedPrefix(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`delete from items where itemid=3;
+ insert into items(hostid,name,key_,type,master_itemid)
+ select 1,'branch','extra'||i,18,1 from generate_series(1,16) i`)
+	s.write(s.point("first", 1, "10"), s.point("next", 2, "20"))
+	s.exec(`begin;select from dependent_work where input_id=1 and target_id<>19 for update`)
+	s.step()
+	s.expect("select count(*)=1 and bool_and(itemid=19 and ns=1) from history where itemid<>1")
+	s.exec("rollback")
+	s.drain()
+	s.expect("select count(*)=34 and bool_and(attempt=1 and outcome='stored') from dependent_work")
+	s.expect("select count(distinct (itemid,ns))=34 from history where itemid<>1")
 }

@@ -104,3 +104,35 @@ func TestDependentExistingState(t *testing.T) {
  and count(*) filter(where item_id=3 and last_value='42' and last_timestamp is null and version=3)=1
  from preprocessing_state where state_key='dependent:delta'`)
 }
+
+func TestDependentUintUpgrade(t *testing.T) {
+	p := beforeAlertMigration(t, "00047")
+	migrationExec(t, p, `insert into hosts(name) values('h');
+ insert into items(hostid,name,key_,type,master_itemid,value_type,preprocessing) values
+ (1,'a','a',2,null,3,'[]'),(1,'b','b',18,1,3,'[{"type":5}]'),(1,'c','c',18,2,3,'[]');
+ insert into history_uint(itemid,clock,ns,value) values(1,100,0,9007199254740992),(2,100,0,9007199254740992);
+ insert into preprocessing_state(item_id,state_key,last_value,last_timestamp,version) values (2,'delta','9007199254740992',100,1)`)
+	migrateAlertsConcurrently(t, p)
+	migrationCheck(t, p, "select last_value='9007199254740992' from preprocessing_state where state_key='dependent:delta'")
+	sample := Sample{ID: "counter", Address: Address{HostID: 1, ItemID: 1}, Value: model.HistoryValue{ItemID: 1, Clock: 160, NS: 7, ValueType: model.ValueTypeUint, Value: "9007199254740993"}}
+	for _, repeat := range []bool{false, true} {
+		if repeat {
+			p.pool.Reset()
+		}
+		out, err := p.CommitSamples(t.Context(), []Sample{sample})
+		if err != nil || len(out) != 1 || out[0].Status != "stored" || out[0].Duplicate != repeat {
+			t.Fatal(out, err)
+		}
+		for {
+			ok, err := p.ProcessDependent(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok {
+				break
+			}
+		}
+		migrationCheck(t, p, "select count(*)=2 and count(distinct itemid)=2 and bool_and(value=1 and ns=7) from history_uint where itemid in (2,3) and clock=160")
+		migrationCheck(t, p, "select count(*)=2 and bool_and(outcome='stored') from dependent_work")
+	}
+}
