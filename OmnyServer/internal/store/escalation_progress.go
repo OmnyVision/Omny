@@ -32,14 +32,14 @@ func (p *Postgres) BeginEscalationCycle(ctx context.Context, d Delivery, step mo
 	var previous uint64
 	var recipients [][]byte
 	err := p.withDelivery(ctx, d, func(tx pgx.Tx) error {
-		if err := oneDelivery(tx.Exec(ctx, `UPDATE alerts a SET active_step_id=s.stepid
+		if err := oneRow(tx.Exec(ctx, `UPDATE alerts a SET active_step_id=s.stepid
  FROM escalation_steps s WHERE a.alertid=$1 AND s.stepid=$2 AND s.step=$3
  AND s.escalationid=a.escalation_id AND (a.active_step_id IS NULL OR a.active_step_id=s.stepid)`,
 			d.AlertID, step.StepID, step.Step)); err != nil {
 			return err
 		}
 		if step.Severity != nil {
-			if err := oneDelivery(tx.Exec(ctx, "UPDATE problem SET severity=$2 WHERE eventid=$1 AND r_eventid IS NULL", d.EventID, *step.Severity)); err != nil {
+			if err := oneRow(tx.Exec(ctx, "UPDATE problem SET severity=$2 WHERE eventid=$1 AND r_eventid IS NULL", d.EventID, *step.Severity)); err != nil {
 				return err
 			}
 		}

@@ -244,9 +244,17 @@ func (p *Postgres) ListActionOperations(ctx context.Context, actionID uint64) ([
 }
 
 func (p AlertQueries) ListActionOperations(ctx context.Context, actionID uint64) ([]model.ActionOperation, error) {
+	return p.actionOperations(ctx, actionID, false)
+}
+
+func (p AlertQueries) RecoveryOperations(ctx context.Context, actionID uint64) ([]model.ActionOperation, error) {
+	return p.actionOperations(ctx, actionID, true)
+}
+
+func (p AlertQueries) actionOperations(ctx context.Context, actionID uint64, recoveryOnly bool) ([]model.ActionOperation, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT operationid, actionid, operationtype, op_type, mediatypeid, userid, send_to, subject, message, close_problem, ack_problem, set_severity
-		FROM action_operations WHERE actionid = $1 ORDER BY operationid`, actionID)
+		FROM action_operations WHERE actionid = $1 AND (NOT $2::boolean OR op_type='recovery') ORDER BY operationid`, actionID, recoveryOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -293,16 +301,6 @@ func scanAlert(row pgx.Row, extra ...any) (model.Alert, error) {
 	fields := []any{&a.AlertID, &a.EventID, &a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Status, &a.Retries, &a.NextAttemptAt, &a.LastError, &a.SentAt, &a.DedupeKey, &a.IdempotencyKey, &a.Subject, &a.Message, &a.CreatedAt}
 	err := row.Scan(append(fields, extra...)...)
 	return a, err
-}
-
-// AlertExistsByDedupeKey проверяет, существует ли уже уведомление с данным dedupe key.
-func (p *Postgres) AlertExistsByDedupeKey(ctx context.Context, dedupeKey string) (bool, error) {
-	if dedupeKey == "" {
-		return false, nil
-	}
-	var exists bool
-	err := p.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE dedupe_key = $1)`, dedupeKey).Scan(&exists)
-	return exists, err
 }
 
 func (p *Postgres) CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error) {

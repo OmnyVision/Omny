@@ -107,6 +107,10 @@ jobs:
             TestAlertEventExpiredInvalidSuppression TestAlertEventCorrelationUpdateDefaults TestAlertEventTriggerRemovedBeforePlan \
             TestAlertEventRetryAfterProblemRetention TestAlertEventWorkDeadlinePersistsRetry TestAlertEventStepCheckFailureAfterFirstRecipient TestAlertEventStepClosed \
             TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue TestAlertDeliveryCycleStartFailure \
+            TestAlertRecoveryEndToEnd TestAlertRecoveryTwoCycles TestAlertRecoveryStaleTransition TestAlertRecoveryLateFlags \
+            TestAlertRecoveryConcurrent TestAlertRecoveryCrash TestAlertRecoveryRollback TestAlertRecoveryRetention \
+            TestAlertRecoveryPartialPlan TestAlertRecoveryRetryAfterRestart TestAlertRecoveryMigration TestAlertRecoveryWriteFailures \
+            TestAlertRecoveryConditionOrder TestAlertRecoveryInvalidPair TestAlertRecoveryConflict TestAlertRecoveryRules TestAlertRecoveryExpiryUnderLock TestAlertRecoveryMissingRecipient \
             TestAlertDeliveryLease TestAlertDeliveryStaleOwner TestAlertDeliveryAtomicResult TestAlertDeliveryEscalation \
             TestAlertDeliveryEscalationShutdownAfterDATA TestAlertDeliveryRecipientOwnership TestAlertDeliveryResumeExactStep \
             TestAlertDeliveryShutdownDuringRenew TestAlertDeliverySMTPAccepted TestAlertDeliveryWebhookRedirect TestAlertDeliverySMTP \

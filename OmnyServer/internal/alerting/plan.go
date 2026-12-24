@@ -2,6 +2,8 @@ package alerting
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -30,6 +32,9 @@ func finish(reason string) (store.AlertPlan, error) {
 }
 
 func PlanOpening(ctx context.Context, q store.AlertQueries, pr model.Problem) (store.AlertPlan, error) {
+	if pr.REventID != nil {
+		return fail("invalid_opening", store.ErrConflict)
+	}
 	ev := EventContext{EventID: pr.EventID, Severity: pr.Severity, Name: pr.Name, TriggerID: pr.ObjectID}
 	var err error
 	ev.HostID, err = q.GetHostIDByTrigger(ctx, pr.ObjectID)
@@ -176,4 +181,12 @@ func checkedPeriods(config map[string]any) ([]model.TimePeriodEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }

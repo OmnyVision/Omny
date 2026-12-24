@@ -51,34 +51,30 @@ func (p *Postgres) CreateProblem(ctx context.Context, pr model.Problem) (model.P
 	return pr, tx.Commit(ctx)
 }
 
-// Закрывает открытую проблему триггера (восстановление).
-func (p *Postgres) CloseProblem(ctx context.Context, triggerID uint64, clock int64) error {
-	_, err := p.RecoverProblem(ctx, triggerID, clock)
-	return err
-}
-
 // Фиксация единственного перехода в восстановленное состояние.
-func (p *Postgres) RecoverProblem(ctx context.Context, triggerID uint64, clock int64) (bool, error) {
+func (p *Postgres) RecoverProblem(ctx context.Context, triggerID, eventID uint64, clock int64) (uint64, error) {
+	if triggerID == 0 || eventID == 0 {
+		return 0, ErrConflict
+	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(triggerID)); err != nil {
-		return false, err
+		return 0, err
 	}
-	var eventID uint64
+
 	var name string
 	var severity int
 	err = tx.QueryRow(ctx, `
-		SELECT eventid, name, severity FROM problem
-		WHERE objectid = $1 AND r_eventid IS NULL
-		ORDER BY eventid DESC LIMIT 1`, triggerID).Scan(&eventID, &name, &severity)
+		SELECT name, severity FROM problem
+		WHERE objectid=$1 AND eventid=$2 AND source=0 AND object=0 AND r_eventid IS NULL FOR UPDATE`, triggerID, eventID).Scan(&name, &severity)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return 0, nil
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 
 	var rEventID uint64
@@ -88,30 +84,34 @@ func (p *Postgres) RecoverProblem(ctx context.Context, triggerID uint64, clock i
 		RETURNING eventid`,
 		triggerID, clock, name, severity).Scan(&rEventID)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 
-	_, err = tx.Exec(ctx, `UPDATE problem SET r_eventid = $1, r_clock = $2 WHERE eventid = $3`, rEventID, clock, eventID)
+	err = oneRow(tx.Exec(ctx, `UPDATE problem SET r_eventid=$1,r_clock=$2 WHERE eventid=$3 AND objectid=$4 AND r_eventid IS NULL`, rEventID, clock, eventID, triggerID))
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	// Revoke pending deliveries in the same transaction, before a new opening
 	// can acquire the trigger lock. Recovery messages have their own lifecycle.
 	if _, err = tx.Exec(ctx, `UPDATE alerts SET status=3, active_step_id=NULL, delivery_lease_until=NULL,last_error='opening no longer active'
  WHERE eventid=$1 AND status=0 AND dedupe_key NOT LIKE 'recovery:%'`, eventID); err != nil {
-		return false, err
+		return 0, err
 	}
-	err = tx.Commit(ctx)
-	return err == nil, err
-}
-
-// Сообщает, есть ли у триггера открытая проблема.
-func (p *Postgres) HasOpenProblem(ctx context.Context, triggerID uint64) (bool, error) {
-	var exists bool
-	err := p.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM problem WHERE objectid = $1 AND r_eventid IS NULL)`, triggerID,
-	).Scan(&exists)
-	return exists, err
+	if err = oneRow(tx.Exec(ctx, "INSERT INTO alert_event_jobs(eventid,recovery_of) VALUES ($1,$2)", rEventID, eventID)); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		// A lost response is not evidence that the transaction rolled back.
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		var committed bool
+		check := p.pool.QueryRow(read, `SELECT EXISTS(SELECT FROM problem p JOIN events r ON r.eventid=p.r_eventid
+ WHERE p.eventid=$1 AND p.r_eventid=$2 AND p.objectid=$3 AND r.objectid=p.objectid AND r.value=0)`, eventID, rEventID, triggerID).Scan(&committed)
+		if check != nil || !committed {
+			return 0, errors.Join(err, check)
+		}
+	}
+	return rEventID, nil
 }
 
 // Возвращает открытые проблемы.
@@ -147,19 +147,13 @@ func (p *Postgres) GetOpenProblemByObject(ctx context.Context, objectID uint64) 
 	var pr model.Problem
 	err := p.pool.QueryRow(ctx, `
 		SELECT eventid, objectid, clock, severity, name, acknowledged, r_eventid
-		FROM problem WHERE objectid = $1 AND r_eventid IS NULL
+		FROM problem WHERE objectid = $1 AND r_eventid IS NULL AND source=0 AND object=0
 		ORDER BY eventid DESC LIMIT 1`, objectID).
 		Scan(&pr.EventID, &pr.ObjectID, &pr.Clock, &pr.Severity, &pr.Name, &pr.Acknowledged, &pr.REventID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Problem{}, ErrNotFound
 	}
 	return pr, err
-}
-
-// UpdateProblemSeverityByEvent меняет severity проблемы по eventid.
-func (p *Postgres) UpdateProblemSeverityByEvent(ctx context.Context, eventID uint64, severity int) error {
-	_, err := p.pool.Exec(ctx, `UPDATE problem SET severity = $1 WHERE eventid = $2`, severity, eventID)
-	return err
 }
 
 // Возвращает последние события.

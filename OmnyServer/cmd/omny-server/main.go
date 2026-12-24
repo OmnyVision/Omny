@@ -163,12 +163,6 @@ func run(configPath string) error {
 				_ = eventBus.PublishBroadcast(channel, payload)
 			}
 		})
-		alertEngine := alerting.New(st, log)
-		engine.SetOnRecovery(func(ctx context.Context, triggerID uint64, name string, severity int) {
-			if err := alertEngine.ProcessRecovery(ctx, triggerID, name, severity); err != nil {
-				log.Error().Err(err).Msg("process recovery event")
-			}
-		})
 		ingestion.Go(func() { alerter.New(st, log).Run(ctx) })
 		ingestion.Go(func() { pg.RunIngestJobs(ctx, engine.ProcessItem, log) })
 		journalDir := cfg.PollJournal

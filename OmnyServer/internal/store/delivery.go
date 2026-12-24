@@ -54,7 +54,7 @@ func (p *Postgres) ClaimDelivery(ctx context.Context, ttl time.Duration) (Delive
 	return d, err
 }
 
-func oneDelivery(tag pgconn.CommandTag, err error) error {
+func oneRow(tag pgconn.CommandTag, err error) error {
 	if err == nil && tag.RowsAffected() != 1 {
 		return ErrConflict
 	}
@@ -115,7 +115,7 @@ func (p *Postgres) withDelivery(ctx context.Context, d Delivery, fn func(pgx.Tx)
 	until, err := (AlertQueries{tx}).lockDelivery(ctx, d)
 	closed := errors.Is(err, ErrOpeningClosed) && !until.IsZero()
 	if closed {
-		err = oneDelivery(tx.Exec(ctx, `UPDATE alerts SET status=3,active_step_id=NULL,delivery_lease_until=NULL,last_error='opening no longer active' WHERE alertid=$1`, d.AlertID))
+		err = oneRow(tx.Exec(ctx, `UPDATE alerts SET status=3,active_step_id=NULL,delivery_lease_until=NULL,last_error='opening no longer active' WHERE alertid=$1`, d.AlertID))
 	} else if err == nil && fn != nil {
 		err = fn(tx)
 	}
@@ -145,20 +145,20 @@ func (p *Postgres) RenewDelivery(ctx context.Context, d Delivery, ttl time.Durat
 		return ErrConflict
 	}
 	return p.withDelivery(ctx, d, func(tx pgx.Tx) error {
-		return oneDelivery(tx.Exec(ctx, `UPDATE alerts SET delivery_lease_until=clock_timestamp()+$2*interval '1 millisecond' WHERE alertid=$1`, d.AlertID, ttl.Milliseconds()))
+		return oneRow(tx.Exec(ctx, `UPDATE alerts SET delivery_lease_until=clock_timestamp()+$2*interval '1 millisecond' WHERE alertid=$1`, d.AlertID, ttl.Milliseconds()))
 	})
 }
 
 func (p *Postgres) FinishDelivery(ctx context.Context, d Delivery, r DeliveryResult) error {
 	return p.withDelivery(ctx, d, func(tx pgx.Tx) error {
 		if r.Outcome != 0 {
-			err := oneDelivery(tx.Exec(ctx, `INSERT INTO alert_deliveries(alertid,delivery_generation,attempt,status,error,sent_at,escalation_step)
+			err := oneRow(tx.Exec(ctx, `INSERT INTO alert_deliveries(alertid,delivery_generation,attempt,status,error,sent_at,escalation_step)
  VALUES($1,$2,$3,$4,$5,floor(extract(epoch from now()))::bigint,$6)`, d.AlertID, d.Generation, d.Retries+1, r.Outcome, r.Failure, r.Step))
 			if err != nil {
 				return err
 			}
 		}
-		return oneDelivery(tx.Exec(ctx, `UPDATE alerts SET status=$2,retries=$3,last_error=$4,delivery_lease_until=NULL,
+		return oneRow(tx.Exec(ctx, `UPDATE alerts SET status=$2,retries=$3,last_error=$4,delivery_lease_until=NULL,
  active_step_id=CASE WHEN $6::integer=1 THEN NULL ELSE active_step_id END,
  sent_at=CASE WHEN $2=1 THEN floor(extract(epoch from now()))::bigint ELSE sent_at END,
  next_attempt_at=CASE WHEN $2=0 THEN ceil(extract(epoch from clock_timestamp())+$5::bigint)::bigint ELSE next_attempt_at END

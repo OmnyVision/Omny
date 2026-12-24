@@ -270,6 +270,7 @@ func TestAlertEventTimeout(t *testing.T) {
 		f.expect("select count(*)=1 from alerts where eventid=$1", id)
 		f.expect("select outcome='queued' and last_error='' from alert_event_jobs where eventid=$1", id)
 		f.check(f.CloseProblem(t.Context(), f.tr, time.Now().Unix()))
+		f.next(false) // Process the separate recovery job.
 	}
 }
 
@@ -396,6 +397,7 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		}
 	}
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
+	f.next(false) // Process the separate recovery job.
 	b := f.open(f.tr)
 	close(release)
 	wg.Wait()
@@ -420,4 +422,17 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		t.Fatal("recovery blocked")
 	}
 	t.Log("closed", a, "received", r.bodies)
+}
+
+// CloseProblem is a fixture convenience for tests that operate on the current opening.
+func (f *fixture) CloseProblem(ctx context.Context, tr uint64, clock int64) error {
+	pr, err := f.GetOpenProblemByObject(ctx, tr)
+	if err != nil {
+		return err
+	}
+	r, err := f.RecoverProblem(ctx, tr, pr.EventID, clock)
+	if err == nil {
+		f.expect("select count(*)=1 from alert_event_jobs where eventid=$1 and recovery_of=$2 and finished_at is null", r, pr.EventID)
+	}
+	return err
 }

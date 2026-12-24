@@ -107,6 +107,7 @@ func TestAlertEventRetryAfterProblemRetention(t *testing.T) {
 	f.sql("update alerts set status=1")
 	now := time.Now()
 	f.check(f.CloseProblem(ctx, f.tr, now.AddDate(0, 0, -40).Unix()))
+	f.next(false) // Process the separate recovery job.
 	f.check(f.CleanupClosedProblems(ctx, now.AddDate(0, 0, -30).Unix()))
 	f.expect("select count(*)=0 from problem")
 	if _, err = f.RetryAlert(ctx, a.AlertID); !errors.Is(err, store.ErrConflict) {

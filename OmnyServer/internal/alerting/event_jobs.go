@@ -35,7 +35,11 @@ func ProcessNext(parent context.Context, db JobStore, log zerolog.Logger) (bool,
 		return false, err
 	}
 	reason := "planning"
-	keys, err := db.PlanAlertJob(ctx, j, PlanOpening)
+	planner := PlanOpening
+	if j.RecoveryOf != 0 {
+		planner = PlanRecovery
+	}
+	keys, err := db.PlanAlertJob(ctx, j, planner)
 	if err == nil {
 		reason = "enqueue"
 		for _, key := range keys {
@@ -69,6 +73,8 @@ func ProcessNext(parent context.Context, db JobStore, log zerolog.Logger) (bool,
 		reason += "_missing"
 	case errors.Is(err, store.ErrConflict):
 		reason += "_conflict"
+	case errors.As(err, &sqlErr) && (sqlErr.Code == "40001" || sqlErr.Code == "40P01"):
+		reason += "_transaction_retry"
 	case errors.As(err, &sqlErr) && sqlErr.Code == "23503":
 		reason += "_foreign_key"
 	}
@@ -76,9 +82,9 @@ func ProcessNext(parent context.Context, db JobStore, log zerolog.Logger) (bool,
 	retryCtx, stop := context.WithTimeout(parent, 3*time.Second)
 	defer stop()
 	retryErr := db.RetryAlertJob(retryCtx, j, reason, delay)
-	log.Warn().Uint64("eventid", j.EventID).
+	log.Warn().Uint64("eventid", j.EventID).Uint64("recovery_of", j.RecoveryOf).
 		Int64("attempt", j.Attempt).Str("reason", reason).Dur("age", time.Since(j.Created)).
-		Dur("delay", delay).Bool("scheduled", retryErr == nil).Msg("retry opening notification")
+		Dur("delay", delay).Bool("scheduled", retryErr == nil).Msg("retry event notification")
 	return true, errors.Join(err, retryErr)
 }
 
@@ -94,7 +100,7 @@ func Run(ctx context.Context, db JobStore, log zerolog.Logger) {
 		if err != nil {
 			failures++
 			delay = retryDelay(min(failures, 5))
-			log.Warn().Dur("delay", delay).Msg("cannot claim opening notification")
+			log.Warn().Dur("delay", delay).Msg("cannot claim event notification")
 		} else {
 			failures = 0
 		}

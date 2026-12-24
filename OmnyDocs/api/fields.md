@@ -40,9 +40,9 @@ GET /actions/{id} отдельно возвращает conditions и operations
 | `send_to` | массив строка | может отсутствовать |
 | `subject` | строка | — |
 | `message` | строка | — |
-| `close_problem` | boolean | — |
-| `ack_problem` | boolean | — |
-| `set_severity` | целое или null | может отсутствовать |
+| `close_problem` | boolean | При восстановлении проблема уже закрыта |
+| `ack_problem` | boolean | Подтверждение исходной проблемы при восстановлении |
+| `set_severity` | целое или null | 0–5, null сохраняет важность |
 
 ## Alert
 

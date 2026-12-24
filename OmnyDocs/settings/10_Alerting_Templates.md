@@ -98,9 +98,12 @@ curl -X POST /api/v1/actions -H 'Authorization: Bearer $TOKEN' \
   -d '{"name":"Notify on critical","status":0,"esc_period":"1h"}'
 ```
 
-Условия (`action_conditions`) и операции (`action_operations`) добавляются через
-store/API. Поддерживаемые условия: severity (`>=`/`=`/`<=`), имя проблемы
-(`contains`/`=`), имя хоста (`contains`/`=`).
+Проверьте `conditions` и `operations` через `GET /api/v1/actions/{id}`.
+Создание действия через POST сохраняет только его поля. Для уведомления
+о восстановлении в настройках действия нужна операция `op_type=recovery`
+с каналом и активной привязкой получателя. Проверьте имя проблемы и
+важность. Имя хоста при выборе этих операций пока пустое.
+[Порядок применения операций и флагов](../docs_triggers_events.md#45-уведомления-о-восстановлении)
 
 ---
 
