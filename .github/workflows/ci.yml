@@ -107,6 +107,7 @@ jobs:
             TestAlertEventExpiredInvalidSuppression TestAlertEventCorrelationUpdateDefaults TestAlertEventTriggerRemovedBeforePlan \
             TestAlertEventRetryAfterProblemRetention TestAlertEventWorkDeadlinePersistsRetry TestAlertEventStepCheckFailureAfterFirstRecipient TestAlertEventStepClosed \
             TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue TestAlertDeliveryCycleStartFailure \
+            TestAlertRecoveryOneInterval TestAlertRecoveryDistinctIntervals TestAlertTriggerStateMigration \
             TestAlertRecoveryNewestFinishesFirst TestAlertRecoverySavedRecipient TestAlertRecoveryRoutingMigration \
             TestAlertRecoveryOverlappingSamples TestAlertRecoveryRetryDuringCleanup TestAlertRecoveryRetryAfterCleanup \
             TestAlertRecoveryDeletedUser TestAlertRecoveryRecipientMigration \

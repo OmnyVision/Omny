@@ -11,7 +11,7 @@ import (
 )
 
 // Создаёт событие проблемы и запись открытой проблемы.
-func (p *Postgres) CreateProblem(ctx context.Context, pr model.Problem) (model.Problem, error) {
+func (p *Postgres) CreateProblem(ctx context.Context, pr model.Problem, expectedVersion int64) (model.Problem, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return pr, err
@@ -20,11 +20,16 @@ func (p *Postgres) CreateProblem(ctx context.Context, pr model.Problem) (model.P
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(pr.ObjectID)); err != nil {
 		return pr, err
 	}
-	var open bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM problem WHERE objectid=$1 AND r_eventid IS NULL)`, pr.ObjectID).Scan(&open); err != nil {
+	// The same trigger may have opened and recovered while history was read.
+	// Advance the generation only in the transaction that creates the opening.
+	tag, err := tx.Exec(ctx, `UPDATE triggers SET opening_version=opening_version+1
+ WHERE triggerid=$1 AND opening_version=$2
+ AND NOT EXISTS (SELECT FROM problem WHERE objectid=$1 AND r_eventid IS NULL AND source=0 AND object=0)`,
+		pr.ObjectID, expectedVersion)
+	if err != nil {
 		return pr, err
 	}
-	if open {
+	if tag.RowsAffected() == 0 {
 		return model.Problem{}, nil
 	}
 	var eventID uint64
@@ -142,18 +147,23 @@ func (p *Postgres) AckProblem(ctx context.Context, eventID uint64) error {
 	return err
 }
 
-// GetOpenProblemByObject возвращает открытую проблему триггера (objectid).
-func (p *Postgres) GetOpenProblemByObject(ctx context.Context, objectID uint64) (model.Problem, error) {
-	var pr model.Problem
+type TriggerState struct {
+	OpeningID uint64
+	Version   int64
+}
+
+// Read both values from one PostgreSQL snapshot, even when there is no opening.
+func (p *Postgres) GetTriggerState(ctx context.Context, triggerID uint64) (TriggerState, error) {
+	var state TriggerState
 	err := p.pool.QueryRow(ctx, `
-		SELECT eventid, objectid, clock, severity, name, acknowledged, r_eventid
-		FROM problem WHERE objectid = $1 AND r_eventid IS NULL AND source=0 AND object=0
-		ORDER BY eventid DESC LIMIT 1`, objectID).
-		Scan(&pr.EventID, &pr.ObjectID, &pr.Clock, &pr.Severity, &pr.Name, &pr.Acknowledged, &pr.REventID)
+		SELECT opening_version, COALESCE((
+			SELECT eventid FROM problem WHERE objectid=$1 AND r_eventid IS NULL
+			AND source=0 AND object=0 ORDER BY eventid DESC LIMIT 1
+		), 0) FROM triggers WHERE triggerid=$1`, triggerID).Scan(&state.Version, &state.OpeningID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Problem{}, ErrNotFound
+		return TriggerState{}, ErrNotFound
 	}
-	return pr, err
+	return state, err
 }
 
 // Возвращает последние события.

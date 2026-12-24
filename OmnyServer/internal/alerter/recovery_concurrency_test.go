@@ -84,14 +84,11 @@ func testOverlappingSamples(t *testing.T, newestFirst, pauseConfirmation bool) {
 				f.open(f.tr)
 				first = 0
 			}
-			f.sql("update triggers set expression='{h:k.last()}>0'")
-			config := cache.New()
-			f.check(config.Reload(ctx, f.Postgres))
+			config := f.historyTrigger()
 			now := time.Now().Unix() - 1
 			changed, confirm := make(chan struct{}), make(chan struct{})
 			start := func(db *store.Postgres, ns int, value int, before bool) *historyBarrier {
-				f.sql("insert into history(itemid,clock,ns,value) values($1,$2,$3,$4)", f.item, now, ns, value)
-				f.sql("insert into ingest_jobs(itemid) values($1)", f.item)
+				f.sampleJob(now, ns, value)
 				barrier := &historyBarrier{Store: db, before: before, reached: make(chan struct{}), release: make(chan struct{})}
 				engine := trigger.NewEngine(barrier, config, zerolog.Nop())
 				if pauseConfirmation && !before {
@@ -316,4 +313,95 @@ func TestAlertRecoverySavedRecipient(t *testing.T) {
 			f.expect("select outcome='queued' and attempt=2 from alert_event_jobs where eventid=$1", r)
 		})
 	}
+}
+
+func (f *fixture) historyTrigger() *cache.Config {
+	f.sql("update triggers set expression='{h:k.last()}>0'")
+	config := cache.New()
+	f.check(config.Reload(f.Context(), f.Postgres))
+	return config
+}
+
+func (f *fixture) sampleJob(clock int64, ns, value int) uint64 {
+	return f.number(`WITH written AS (
+ INSERT INTO history(itemid,clock,ns,value) VALUES($1,$2,$3,$4) RETURNING itemid)
+ INSERT INTO ingest_jobs(itemid) SELECT itemid FROM written RETURNING job_id`, f.item, clock, ns, value)
+}
+
+func TestAlertRecoveryOneInterval(t *testing.T) {
+	for _, order := range []string{"first_worker", "second_worker"} {
+		t.Run(order, func(t *testing.T) {
+			f := recoveryFixture(t)
+			config := f.historyTrigger()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			var workers sync.WaitGroup
+			defer func() { cancel(); workers.Wait() }()
+			clock := time.Now().Unix() - 1
+			f.sampleJob(clock, 1, 1)
+			f.sampleJob(clock, 2, 1)
+			start := func(db *store.Postgres) *historyBarrier {
+				b := &historyBarrier{Store: db, reached: make(chan struct{}), release: make(chan struct{})}
+				engine := trigger.NewEngine(b, config, zerolog.Nop())
+				workers.Go(func() { db.RunIngestJobs(ctx, engine.ProcessItem, zerolog.Nop()) })
+				select {
+				case <-b.reached:
+				case <-ctx.Done():
+					t.Fatal("history read timeout")
+				}
+				return b
+			}
+			a, b := start(f.Postgres), start(f.peer())
+			if order == "second_worker" {
+				a, b = b, a
+			}
+			last := f.sampleJob(clock, 3, 0)
+			// Both workers are stopped after the positive read. Publish the
+			// new value now, but hold its own evaluation until both finish.
+			f.sql("update ingest_jobs set available_at=now()+interval '1 hour' where job_id=$1", last)
+			close(a.release)
+			f.waitFor(ctx, "select count(*) from ingest_jobs", 2)
+			f.expect("select count(*)=2 from events")
+			close(b.release)
+			f.waitFor(ctx, "select count(*) from ingest_jobs", 1)
+			cancel()
+			workers.Wait()
+			if b.reads.Load() < 2 {
+				t.Fatal("stale worker did not read fresh history")
+			}
+			f.expect("select count(*)=2 from events")
+			f.expect("select count(*)=1 and bool_and(r_eventid is not null) from problem")
+			f.sql("update ingest_jobs set available_at=now() where job_id=$1", last)
+			f.ingest(trigger.NewEngine(f.Postgres, config, zerolog.Nop()))
+			f.checkCycles(1)
+		})
+	}
+}
+
+func TestAlertRecoveryDistinctIntervals(t *testing.T) {
+	f := recoveryFixture(t)
+	engine := trigger.NewEngine(f.Postgres, f.historyTrigger(), zerolog.Nop())
+	clock := time.Now().Unix() - 1
+	for i, v := range []int{1, 0, 1, 0} {
+		f.sampleJob(clock, i+1, v)
+		f.ingest(engine)
+		f.check(engine.ProcessItem(t.Context(), f.item))
+	}
+	f.checkCycles(2)
+}
+
+func (f *fixture) checkCycles(n int) {
+	f.Helper()
+	f.expect("select count(*)=0 from ingest_jobs")
+	f.expect("select count(*)=$1 and count(distinct r_eventid)=$1 from problem", n)
+	f.expect("select count(*) filter(where value=1)=$1 and count(*) filter(where value=0)=$1 from events", n)
+	f.expect("select opening_version=$1 from triggers", n)
+	for range 2 * n {
+		f.next(false)
+	}
+	f.expect("select count(*)=0 from alert_event_jobs where finished_at is null")
+	messages := f.receive()
+	if len(messages) != n {
+		f.Fatalf("got %d deliveries, want %d", len(messages), n)
+	}
+	f.expect("select count(*)=$1 and count(distinct idempotency_key)=$1 from alerts where status=1 and dedupe_key like 'recovery:v2:%'", n)
 }

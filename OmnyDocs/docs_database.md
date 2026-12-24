@@ -153,6 +153,7 @@ TimescaleDB native compression включён для всех `history*`/`trends
 | `00042` | Связь события восстановления с открытием и уникальный индекс `alert_job_recovery_once` |
 | `00043` | Признак обязательного получателя `alerts.recipient_required` |
 | `00044` | Сохранение способа адресации в `action_operations` и `alert_event_operations` |
+| `00045` | Версия открытия проблемы `triggers.opening_version` |
 
 `alerts.next_attempt_at` хранит срок следующей попытки в Unix-секундах.
 `delivery_generation` растёт при каждой выдаче. Пустой `delivery_lease_until`
@@ -197,7 +198,15 @@ TimescaleDB native compression включён для всех `history*`/`trends
    мигратора. Проверьте по одной записи `00038_alert_event_jobs`,
    `00039_alert_progress`, `00040_alert_delivery_lease`,
    `00041_active_escalation_step`, `00042_alert_recovery_jobs`,
-   `00043_alert_recipient_required` и `00044_recovery_routing` в `schema_migrations`.
+   `00043_alert_recipient_required`, `00044_recovery_routing` и
+   `00045_trigger_opening_version` в `schema_migrations`.
+   Миграция 00045 требует исключительной блокировки `triggers` для добавления
+   столбца. У существующих триггеров версия начинается с нуля. Открытые
+   проблемы и очереди сохраняются. Сервер сверяет и увеличивает версию
+   под блокировкой триггера в транзакции создания события, проблемы и задания.
+   При откате транзакции версия не изменяется. Очистка истории её не сбрасывает.
+   Не запускайте одновременно старые и новые обработчики измерений, поскольку
+   старые процессы не обновляют версию.
    Миграция 00044 блокирует таблицы `action_operations` и
    `alert_event_operations` и обновляет существующие операции восстановления.
    Учитывайте время записи и объём WAL. Старый пустой `userid` может означать

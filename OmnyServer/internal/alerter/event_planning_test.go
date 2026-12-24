@@ -140,7 +140,7 @@ func TestAlertEventDecisions(t *testing.T) {
 	} {
 
 		f.sql(tc.sql)
-		p, err := f.CreateProblem(t.Context(), model.Problem{ObjectID: f.tr, Clock: 100})
+		p, err := f.createProblem(t.Context(), model.Problem{ObjectID: f.tr, Clock: 100})
 		f.check(err)
 		f.next(false)
 		f.expect("select outcome=$1 and attempt=1 from alert_event_jobs where eventid=$2", tc.outcome, p.EventID)

@@ -91,7 +91,7 @@ func TestAlertRecoveryTwoCycles(t *testing.T) {
 	ctx := t.Context()
 	var jobs []store.AlertJob
 	for range 2 {
-		p, err := f.CreateProblem(ctx, model.Problem{ObjectID: f.tr, Clock: 100, Name: "opening"})
+		p, err := f.createProblem(ctx, model.Problem{ObjectID: f.tr, Clock: 100, Name: "opening"})
 		f.check(err)
 		f.next(false)
 		r := f.recoverOpening(p.EventID)
@@ -131,8 +131,8 @@ type pausedOpening struct {
 	ready, resume chan struct{}
 }
 
-func (s pausedOpening) GetOpenProblemByObject(ctx context.Context, id uint64) (model.Problem, error) {
-	pr, err := s.Store.GetOpenProblemByObject(ctx, id)
+func (s pausedOpening) GetTriggerState(ctx context.Context, id uint64) (store.TriggerState, error) {
+	pr, err := s.Store.GetTriggerState(ctx, id)
 	close(s.ready)
 	select {
 	case <-s.resume:

@@ -59,10 +59,10 @@ type Store interface {
 
 	// Problems / Events
 	ListProblems(ctx context.Context) ([]model.Problem, error)
-	CreateProblem(ctx context.Context, p model.Problem) (model.Problem, error)
+	CreateProblem(ctx context.Context, p model.Problem, expectedVersion int64) (model.Problem, error)
 	RecoverProblem(ctx context.Context, triggerID, openingID uint64, clock int64) (uint64, error)
 	AckProblem(ctx context.Context, eventID uint64) error
-	GetOpenProblemByObject(ctx context.Context, objectID uint64) (model.Problem, error)
+	GetTriggerState(ctx context.Context, triggerID uint64) (TriggerState, error)
 	ListEvents(ctx context.Context) ([]model.Event, error)
 
 	// Trends

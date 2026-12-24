@@ -57,48 +57,52 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 		return nil
 	}
 
-	// Bind each evaluation to the opening observed before reading history.
-	opening, err := e.openingID(ctx, tr.TriggerID)
-	if err != nil {
-		return err
-	}
 	for attempt := 0; attempt < 3; attempt++ {
+		state, err := e.store.GetTriggerState(ctx, tr.TriggerID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil // Trigger removed since ListTriggersByItem.
+		}
+		if err != nil {
+			return err
+		}
 		provider := &provider{ctx: ctx, cache: e.cache, store: e.store, window: e.window}
 		result, err := node.Eval(provider)
 		if err != nil {
 			e.log.Debug().Err(err).Uint64("triggerid", tr.TriggerID).Msg("eval trigger")
 			return provider.readErr
 		}
-		fired, open := result != 0, opening != 0
-		if fired != open {
-			// A newer sample may have finished while this worker was reading.
-			// Confirm a committed transition before acknowledging the ingest job.
-			next, changed, err := e.transition(ctx, tr, opening)
-			if err != nil || !changed || !provider.readHistory {
+		fired, open := result != 0, state.OpeningID != 0
+		if fired == open {
+			current, err := e.store.GetTriggerState(ctx, tr.TriggerID)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			if err != nil || current == state {
 				return err
 			}
-			opening = next
 			continue
 		}
-		current, err := e.openingID(ctx, tr.TriggerID)
-		if err != nil || current == opening {
+		changed, err := e.transition(ctx, tr, state)
+		if err != nil {
 			return err
 		}
-		opening = current
+		if !changed {
+			if open {
+				return nil // Never redirect a stale close to the next opening.
+			}
+			continue // A competing cycle invalidated the observed closed state.
+		}
+		if !provider.readHistory {
+			return nil
+		}
+		// Confirm the transition against any newer samples before acknowledging.
 	}
 	// Leave the ingest job available for another worker after lease expiry.
 	return store.ErrConflict
 }
 
-func (e *Engine) openingID(ctx context.Context, triggerID uint64) (uint64, error) {
-	pr, err := e.store.GetOpenProblemByObject(ctx, triggerID)
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, nil
-	}
-	return pr.EventID, err
-}
-
-func (e *Engine) transition(ctx context.Context, tr model.Trigger, opening uint64) (next uint64, changed bool, err error) {
+func (e *Engine) transition(ctx context.Context, tr model.Trigger, state store.TriggerState) (bool, error) {
+	opening := state.OpeningID
 	now := time.Now().Unix()
 	if opening == 0 {
 		pr, err := e.store.CreateProblem(ctx, model.Problem{
@@ -106,35 +110,35 @@ func (e *Engine) transition(ctx context.Context, tr model.Trigger, opening uint6
 			Clock:    now,
 			Severity: tr.Priority,
 			Name:     tr.Description,
-		})
+		}, state.Version)
 		if err != nil {
 			e.log.Error().Err(err).Msg("create problem")
-			return 0, false, err
+			return false, err
 		}
 		if pr.EventID == 0 {
-			return 0, false, nil
+			return false, nil
 		}
 		e.log.Info().Uint64("eventid", pr.EventID).Str("name", tr.Description).Msg("problem created")
 		if e.broadcast != nil {
 			e.broadcast("problems", pr)
 			e.broadcast("events", map[string]any{"eventid": pr.EventID, "value": 1, "name": tr.Description, "severity": tr.Priority})
 		}
-		return pr.EventID, true, nil
+		return true, nil
 	}
 	recoveryID, err := e.store.RecoverProblem(ctx, tr.TriggerID, opening, now)
 	if err != nil {
 		e.log.Error().Uint64("opening", opening).Msg("close problem")
-		return 0, false, err
+		return false, err
 	}
 	if recoveryID == 0 {
-		return 0, false, nil
+		return false, nil
 	}
 	e.log.Info().Uint64("triggerid", tr.TriggerID).Msg("problem recovered")
 	if e.broadcast != nil {
 		e.broadcast("problems", map[string]any{"objectid": tr.TriggerID, "recovered": true})
 		e.broadcast("events", map[string]any{"objectid": tr.TriggerID, "value": 0, "name": tr.Description})
 	}
-	return 0, true, nil
+	return true, nil
 }
 
 // provider реализует DataProvider поверх store и cache.
