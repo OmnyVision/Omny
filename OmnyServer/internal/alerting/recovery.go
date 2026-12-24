@@ -58,7 +58,7 @@ func PlanRecovery(ctx context.Context, q store.AlertQueries, pr model.Problem) (
 			if op.MediaTypeID == nil {
 				continue
 			}
-			plan.Alerts = append(plan.Alerts, model.Alert{EventID: ev.EventID, ActionID: act.ActionID, MediaTypeID: op.MediaTypeID, UserID: op.UserID,
+			plan.Alerts = append(plan.Alerts, model.Alert{EventID: ev.EventID, ActionID: act.ActionID, MediaTypeID: op.MediaTypeID, UserID: op.UserID, RecipientRequired: op.RecipientRequired,
 				DedupeKey: fmt.Sprintf("recovery:v2:%d:%d:%d", ev.EventID, act.ActionID, op.OperationID), IdempotencyKey: newID(),
 				Subject: "[RECOVERED] " + notification.ExpandMacros(op.Subject, vars), Message: notification.ExpandMacros(op.Message, vars)})
 		}

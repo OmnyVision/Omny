@@ -49,6 +49,8 @@ type ActionOperation struct {
 	CloseProblem  bool     `json:"close_problem"`
 	AckProblem    bool     `json:"ack_problem"`
 	SetSeverity   *int     `json:"set_severity,omitempty"`
+
+	RecipientRequired bool `json:"-"`
 }
 
 // UserMedia — привязка пользователя к каналу уведомлений.
@@ -80,6 +82,8 @@ type Alert struct {
 	Subject        string    `json:"subject"`
 	Message        string    `json:"message"`
 	CreatedAt      time.Time `json:"created_at"`
+
+	RecipientRequired bool `json:"-"`
 }
 
 // AlertDelivery — попытка доставки уведомления.

@@ -152,6 +152,7 @@ TimescaleDB native compression включён для всех `history*`/`trends
 | `00041` | Активный шаг эскалации в `alerts.active_step_id` |
 | `00042` | Связь события восстановления с открытием и уникальный индекс `alert_job_recovery_once` |
 | `00043` | Признак обязательного получателя `alerts.recipient_required` |
+| `00044` | Сохранение способа адресации в `action_operations` и `alert_event_operations` |
 
 `alerts.next_attempt_at` хранит срок следующей попытки в Unix-секундах.
 `delivery_generation` растёт при каждой выдаче. Пустой `delivery_lease_until`
@@ -195,8 +196,20 @@ TimescaleDB native compression включён для всех `history*`/`trends
    `api`. При подключении он применит встроенные `up.sql` под блокировкой
    мигратора. Проверьте по одной записи `00038_alert_event_jobs`,
    `00039_alert_progress`, `00040_alert_delivery_lease`,
-   `00041_active_escalation_step`, `00042_alert_recovery_jobs` и
-   `00043_alert_recipient_required` в `schema_migrations`.
+   `00041_active_escalation_step`, `00042_alert_recovery_jobs`,
+   `00043_alert_recipient_required` и `00044_recovery_routing` в `schema_migrations`.
+   Миграция 00044 блокирует таблицы `action_operations` и
+   `alert_event_operations` и обновляет существующие операции восстановления.
+   Учитывайте время записи и объём WAL. Старый пустой `userid` может означать
+   удаление пользователя. Поэтому все прежние операции восстановления и
+   ещё не поставленные операции из сохранённых планов требуют адресата.
+   До запуска обработчиков проверьте операции с `op_type='recovery'`,
+   `mediatypeid IS NOT NULL` и `userid IS NULL`. Назначьте пользователя
+   или явно подтвердите прямой webhook либо script, установив
+   `recipient_required=false` у проверенной операции в `action_operations`.
+   Уже сохранённый план при этом не меняется. Если адресат потерян, такая
+   операция завершится с `missing_recipient`. Ранее созданные строки
+   `alerts` сохраняют значение признака, установленное при постановке.
    Миграция 00043 блокирует и сканирует `alerts`. Она отмечает уведомления
    `recovery:v2:` с сохранённым `userid`. Если пользователь был удалён до
    миграции и ссылка уже обнулена, восстановить исходный способ отправки

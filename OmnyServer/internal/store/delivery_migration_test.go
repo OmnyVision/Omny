@@ -104,3 +104,21 @@ func TestAlertRecoveryRecipientMigration(t *testing.T) {
 	migrationExec(t, p, "delete from users where username='receiver'")
 	migrationCheck(t, p, "select count(*)=2 and bool_and(userid is null and recipient_required=(dedupe_key='recovery:v2:1:1:1')) from alerts")
 }
+
+func TestAlertRecoveryRoutingMigration(t *testing.T) {
+	p := beforeAlertMigration(t, "00044")
+	migrationExec(t, p, `insert into actions(name) values ('a');
+ insert into users(username,passwd) values ('receiver','disabled');
+ insert into action_operations(actionid,op_type,userid) select 1,'recovery',userid from users where username='receiver';
+ insert into action_operations(actionid,op_type) values(1,'recovery'),(1,'notify');
+ insert into alert_event_jobs(eventid,planned,recovery_of) values(2,true,1);
+ insert into alert_event_operations(eventid,dedupe_key,position,actionid,subject,message,idempotency_key)
+ values(2,'recovery:v2:2:1:2',0,1,'s','m','stable')`)
+	migrateAlertsConcurrently(t, p)
+	migrationCheck(t, p, "select count(*)=1 from schema_migrations where version='00044_recovery_routing'")
+	migrationCheck(t, p, "select count(*)=1 and bool_and(recipient_required and idempotency_key='stable') from alert_event_operations")
+	migrationExec(t, p, "delete from users where username='receiver'")
+	migrationCheck(t, p, "select count(*)=3 and bool_and(userid is null and recipient_required=(op_type='recovery')) from action_operations")
+	migrationExec(t, p, "update action_operations set recipient_required=false where operationid=2")
+	migrationCheck(t, p, "select not recipient_required from action_operations where operationid=2")
+}

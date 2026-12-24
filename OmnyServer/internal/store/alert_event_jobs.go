@@ -153,9 +153,9 @@ func (p *Postgres) PlanAlertJob(ctx context.Context, j AlertJob, plan Planner) (
 			}
 			for i, a := range result.Alerts {
 				if err := oneRow(tx.Exec(ctx, `INSERT INTO alert_event_operations
- (eventid,dedupe_key,position,actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, j.EventID, a.DedupeKey, i, a.ActionID,
-					a.MediaTypeID, a.UserID, a.EscalationID, a.Subject, a.Message, a.IdempotencyKey)); err != nil {
+ (eventid,dedupe_key,position,actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key,recipient_required)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, j.EventID, a.DedupeKey, i, a.ActionID,
+					a.MediaTypeID, a.UserID, a.EscalationID, a.Subject, a.Message, a.IdempotencyKey, a.RecipientRequired)); err != nil {
 					return err
 				}
 				keys = append(keys, a.DedupeKey)
@@ -184,17 +184,30 @@ func (p *Postgres) EnqueueAlert(ctx context.Context, j AlertJob, key string) (bo
 		a := model.Alert{EventID: j.EventID, DedupeKey: key}
 		if err := tx.QueryRow(ctx, `DELETE FROM alert_event_operations
  WHERE eventid=$1 AND dedupe_key=$2
- RETURNING actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key,floor(extract(epoch from statement_timestamp()))::bigint,
+ RETURNING actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key,recipient_required,floor(extract(epoch from statement_timestamp()))::bigint,
  NOT EXISTS(SELECT FROM alert_event_operations WHERE eventid=$1 AND dedupe_key<>$2)`, j.EventID, key).
-			Scan(&a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Subject, &a.Message, &a.IdempotencyKey, &a.NextAttemptAt, &done); err != nil {
+			Scan(&a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Subject, &a.Message, &a.IdempotencyKey, &a.RecipientRequired, &a.NextAttemptAt, &done); err != nil {
 			return err
+		}
+		// A saved plan can outlive its user. Keep the route targeted even
+		// when there is no longer a valid FK to put on the alert.
+		if j.RecoveryOf != 0 && a.UserID != nil {
+			var id uint64
+			err := tx.QueryRow(ctx, "SELECT userid FROM users WHERE userid=$1 FOR KEY SHARE", *a.UserID).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				a.UserID = nil
+				a.RecipientRequired = true
+			} else if err != nil {
+				return err
+			}
 		}
 		_, err := (AlertQueries{tx}).CreateAlert(ctx, a)
 		if errors.Is(err, ErrConflict) {
 			var same bool
 			err = tx.QueryRow(ctx, `SELECT eventid=$2 AND actionid=$3 AND mediatypeid IS NOT DISTINCT FROM $4
  AND userid IS NOT DISTINCT FROM $5 AND escalation_id IS NOT DISTINCT FROM $6 AND subject=$7 AND message=$8
- FROM alerts WHERE dedupe_key=$1 FOR SHARE`, key, j.EventID, a.ActionID, a.MediaTypeID, a.UserID, a.EscalationID, a.Subject, a.Message).Scan(&same)
+ AND (userid IS NOT NULL OR recipient_required=$9)
+ FROM alerts WHERE dedupe_key=$1 FOR SHARE`, key, j.EventID, a.ActionID, a.MediaTypeID, a.UserID, a.EscalationID, a.Subject, a.Message, a.RecipientRequired).Scan(&same)
 			if err == nil && !same {
 				return ErrConflict
 			}

@@ -19,9 +19,8 @@ var (
 )
 
 type Delivery struct {
-	model.Alert       `json:"-"`
-	Generation        int64 `json:"-"`
-	RecipientRequired bool  `json:"-"`
+	model.Alert `json:"-"`
+	Generation  int64 `json:"-"`
 }
 
 type DeliveryResult struct {
@@ -46,9 +45,9 @@ func (p *Postgres) ClaimDelivery(ctx context.Context, ttl time.Duration) (Delive
    AND next_attempt_at<=floor(extract(epoch from statement_timestamp()))::bigint
    AND (delivery_lease_until IS NULL OR delivery_lease_until<=statement_timestamp())
    ORDER BY next_attempt_at,alertid LIMIT 1 FOR UPDATE SKIP LOCKED
- ) RETURNING `+alertColumns+`,delivery_generation,recipient_required`, ttl.Milliseconds())
+ ) RETURNING `+alertColumns+`,delivery_generation`, ttl.Milliseconds())
 	var err error
-	d.Alert, err = scanAlert(row, &d.Generation, &d.RecipientRequired)
+	d.Alert, err = scanAlert(row, &d.Generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Delivery{}, ErrNotFound
 	}

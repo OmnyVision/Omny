@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"omny.dev/server/internal/alerting"
 	"omny.dev/server/internal/auth"
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/model"
@@ -59,6 +60,15 @@ func (f *fixture) waitFor(ctx context.Context, query string, want uint64) {
 }
 
 func TestAlertRecoveryOverlappingSamples(t *testing.T) {
+	t.Run("older_first", func(t *testing.T) { testOverlappingSamples(t, false, false) })
+	t.Run("during_confirmation", func(t *testing.T) { testOverlappingSamples(t, false, true) })
+}
+
+func TestAlertRecoveryNewestFinishesFirst(t *testing.T) {
+	testOverlappingSamples(t, true, false)
+}
+
+func testOverlappingSamples(t *testing.T, newestFirst, pauseConfirmation bool) {
 	for _, initial := range []bool{false, true} {
 		name := "open_then_recover"
 		if initial {
@@ -77,12 +87,25 @@ func TestAlertRecoveryOverlappingSamples(t *testing.T) {
 			f.sql("update triggers set expression='{h:k.last()}>0'")
 			config := cache.New()
 			f.check(config.Reload(ctx, f.Postgres))
-			now := time.Now().Unix()
-			start := func(db *store.Postgres, clock int64, value int, before bool) *historyBarrier {
-				f.sql("insert into history(itemid,clock,value) values($1,$2,$3)", f.item, clock, value)
+			now := time.Now().Unix() - 1
+			changed, confirm := make(chan struct{}), make(chan struct{})
+			start := func(db *store.Postgres, ns int, value int, before bool) *historyBarrier {
+				f.sql("insert into history(itemid,clock,ns,value) values($1,$2,$3,$4)", f.item, now, ns, value)
 				f.sql("insert into ingest_jobs(itemid) values($1)", f.item)
 				barrier := &historyBarrier{Store: db, before: before, reached: make(chan struct{}), release: make(chan struct{})}
 				engine := trigger.NewEngine(barrier, config, zerolog.Nop())
+				if pauseConfirmation && !before {
+					// Let the newer worker see the transition before the older one confirms it.
+					engine.SetBroadcast(func(channel string, _ any) {
+						if channel == "problems" {
+							close(changed)
+							select {
+							case <-confirm:
+							case <-ctx.Done():
+							}
+						}
+					})
+				}
 				workers.Go(func() { db.RunIngestJobs(ctx, engine.ProcessItem, zerolog.Nop()) })
 				select {
 				case <-barrier.reached:
@@ -91,14 +114,33 @@ func TestAlertRecoveryOverlappingSamples(t *testing.T) {
 				}
 				return barrier
 			}
-			a := start(f.Postgres, now-2, first, false)
-			b := start(f.peer(), now-1, 1-first, true)
-			close(a.release)
-			f.waitFor(ctx, "select count(*) from ingest_jobs", 1)
-			close(b.release)
+			a := start(f.Postgres, 1, first, false)
+			b := start(f.peer(), 2, 1-first, true)
+			if newestFirst {
+				close(b.release)
+				f.waitFor(ctx, "select count(*) from ingest_jobs", 1)
+				close(a.release)
+			} else if !pauseConfirmation {
+				close(a.release)
+				f.waitFor(ctx, "select count(*) from ingest_jobs", 1)
+				close(b.release)
+			} else {
+				close(a.release)
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					t.Fatal("transition not reached")
+				}
+				close(b.release)
+				f.waitFor(ctx, "select count(*) from ingest_jobs", 1)
+				if b.reads.Load() != 3 {
+					t.Fatalf("expected evaluation, fresh read and confirmation, got %d", b.reads.Load())
+				}
+				close(confirm)
+			}
 			f.waitFor(ctx, "select count(*) from ingest_jobs", 0)
-			if b.reads.Load() != 2 {
-				t.Fatalf("expected a fresh history read, got %d reads", b.reads.Load())
+			if a.reads.Load() < 2 {
+				t.Fatal("transition was not confirmed")
 			}
 			open := f.number("select count(*) from problem where r_eventid is null")
 			recoveries := f.number("select count(*) from events where value=0")
@@ -160,43 +202,53 @@ func TestAlertRecoveryRetryDuringCleanup(t *testing.T) {
 
 func TestAlertRecoveryDeletedUser(t *testing.T) {
 	for _, channel := range []string{"webhook", "script", "smtp"} {
-		for _, mode := range []string{"binding", "user", "direct"} {
+		for _, mode := range []string{"binding", "user", "before_plan", "direct"} {
 			t.Run(channel+"/"+mode, func(t *testing.T) {
 				f := recoveryFixture(t)
 				f.sql("update media_types set type=$1", channel)
 				if mode == "direct" {
-					f.sql("update action_operations set userid=null")
+					f.sql("delete from action_operations where op_type='recovery'")
+					f.sql("insert into action_operations(actionid,op_type,mediatypeid) select $1,'recovery',mediatypeid from media_types where name='local'", f.action)
 				}
-				o := f.open(f.tr)
-				f.next(false)
-				r := f.recoverOpening(o)
-				f.next(false)
-				switch mode {
-				case "binding":
-					f.sql("delete from user_media")
-				case "user":
-					f.sql("delete from users where username='receiver'")
-				}
-				var calls int
-				a := New(f.peer(), zerolog.Nop())
-				a.sender = senderFactory(sendFunc(func(m notification.Message) error {
-					calls++
-					if m.To != "" {
-						t.Error("unexpected address")
+				for cycle := 1; cycle <= 2; cycle++ {
+					o := f.open(f.tr)
+					f.next(false)
+					r := f.recoverOpening(o)
+					if cycle == 1 && mode == "before_plan" {
+						f.sql("delete from users where username='receiver'")
 					}
-					return nil
-				}))
-				a.processPending(t.Context())
-				if mode == "direct" && channel != "smtp" {
-					if calls != 1 {
-						t.Fatal(calls)
+					f.next(false)
+					if cycle == 1 {
+						switch mode {
+						case "binding":
+							f.sql("delete from user_media")
+						case "user":
+							f.expect("select userid is not null and recipient_required from alerts where eventid=$1", r)
+							f.sql("delete from users where username='receiver'")
+						}
 					}
-					f.expect("select status=1 from alerts where eventid=$1", r)
-				} else {
-					if calls != 0 {
-						t.Fatal("sent without recipient")
+					var calls int
+					a := New(f.peer(), zerolog.Nop())
+					a.sender = senderFactory(sendFunc(func(m notification.Message) error {
+						calls++
+						if m.To != "" {
+							t.Error("unexpected address")
+						}
+						return nil
+					}))
+					a.processPending(t.Context())
+					if mode == "direct" && channel != "smtp" {
+						if calls != 1 {
+							t.Fatal(calls)
+						}
+						f.expect("select status=1 from alerts where eventid=$1", r)
+					} else {
+						if calls != 0 {
+							t.Fatal("sent without recipient")
+						}
+						f.expect("select status=2 and last_error='missing_recipient' from alerts where eventid=$1", r)
+						f.expect("select count(*)=0 from alert_deliveries h join alerts a using(alertid) where a.eventid=$1 and h.status=1", r)
 					}
-					f.expect("select status=2 and last_error='missing_recipient' from alerts where eventid=$1", r)
 				}
 			})
 		}
@@ -221,5 +273,47 @@ func TestAlertRecoveryRetryAfterCleanup(t *testing.T) {
 	f.check(f.CleanupEvents(ctx, cutoff))
 	if code := post(auth.RoleAdmin, id); code != 404 {
 		t.Fatal(code)
+	}
+}
+
+func TestAlertRecoverySavedRecipient(t *testing.T) {
+	for _, stage := range []string{"before_plan", "after_plan"} {
+		t.Run(stage, func(t *testing.T) {
+			f := recoveryFixture(t)
+			ctx := t.Context()
+			f.sql("insert into action_operations(actionid,op_type,mediatypeid,message) select $1,'recovery',mediatypeid,'direct' from media_types", f.action)
+			o := f.open(f.tr)
+			f.next(false)
+			r := f.recoverOpening(o)
+			if stage == "before_plan" {
+				f.sql("delete from users where username='receiver'")
+			}
+			j, err := f.ClaimAlertJob(ctx)
+			f.check(err)
+			keys, err := f.PlanAlertJob(ctx, j, alerting.PlanRecovery)
+			f.check(err)
+			if len(keys) != 2 {
+				t.Fatal(keys)
+			}
+			f.expect("select count(*)=2 and count(*) filter(where recipient_required)=1 from alert_event_operations where eventid=$1", r)
+			f.sql("delete from users where username='receiver';delete from action_operations; update alert_event_jobs set lease_until=now() where finished_at is null")
+			f.Close()
+			peer := f.peer()
+			ok, err := alerting.ProcessNext(ctx, peer, zerolog.Nop())
+			f.check(err)
+			if !ok {
+				t.Fatal("lost plan")
+			}
+			a := New(peer, zerolog.Nop())
+			var sent []notification.Message
+			a.sender = senderFactory(sendFunc(func(m notification.Message) error { sent = append(sent, m); return nil }))
+			a.processPending(ctx)
+			if len(sent) != 1 || sent[0].Body != "direct" || sent[0].To != "" {
+				t.Fatal("wrong delivery")
+			}
+			f.expect("select count(*)=1 from alerts where eventid=$1 and recipient_required and userid is null and status=2 and last_error='missing_recipient'", r)
+			f.expect("select count(*)=1 from alerts where eventid=$1 and not recipient_required and status=1", r)
+			f.expect("select outcome='queued' and attempt=2 from alert_event_jobs where eventid=$1", r)
+		})
 	}
 }

@@ -253,7 +253,7 @@ func (p AlertQueries) RecoveryOperations(ctx context.Context, actionID uint64) (
 
 func (p AlertQueries) actionOperations(ctx context.Context, actionID uint64, recoveryOnly bool) ([]model.ActionOperation, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT operationid, actionid, operationtype, op_type, mediatypeid, userid, send_to, subject, message, close_problem, ack_problem, set_severity
+		SELECT operationid, actionid, operationtype, op_type, mediatypeid, userid, send_to, subject, message, close_problem, ack_problem, set_severity, recipient_required
 		FROM action_operations WHERE actionid = $1 AND (NOT $2::boolean OR op_type='recovery') ORDER BY operationid`, actionID, recoveryOnly)
 	if err != nil {
 		return nil, err
@@ -263,7 +263,7 @@ func (p AlertQueries) actionOperations(ctx context.Context, actionID uint64, rec
 	for rows.Next() {
 		var o model.ActionOperation
 		var sendTo []byte
-		if err := rows.Scan(&o.OperationID, &o.ActionID, &o.OperationType, &o.OpType, &o.MediaTypeID, &o.UserID, &sendTo, &o.Subject, &o.Message, &o.CloseProblem, &o.AckProblem, &o.SetSeverity); err != nil {
+		if err := rows.Scan(&o.OperationID, &o.ActionID, &o.OperationType, &o.OpType, &o.MediaTypeID, &o.UserID, &sendTo, &o.Subject, &o.Message, &o.CloseProblem, &o.AckProblem, &o.SetSeverity, &o.RecipientRequired); err != nil {
 			return nil, err
 		}
 		if o.SendTo, err = unmarshalStringSlice(sendTo); err != nil {
@@ -289,16 +289,16 @@ func (p *Postgres) AddActionOperation(ctx context.Context, o model.ActionOperati
 	}
 	err = p.pool.QueryRow(ctx, `
 		INSERT INTO action_operations (actionid, operationtype, op_type, mediatypeid, userid, send_to, subject, message, close_problem, ack_problem, set_severity)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING operationid`,
-		o.ActionID, o.OperationType, o.OpType, o.MediaTypeID, o.UserID, sendTo, o.Subject, o.Message, o.CloseProblem, o.AckProblem, o.SetSeverity).Scan(&o.OperationID)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING operationid, recipient_required`,
+		o.ActionID, o.OperationType, o.OpType, o.MediaTypeID, o.UserID, sendTo, o.Subject, o.Message, o.CloseProblem, o.AckProblem, o.SetSeverity).Scan(&o.OperationID, &o.RecipientRequired)
 	return o, err
 }
 
-const alertColumns = `alertid, eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, created_at`
+const alertColumns = `alertid, eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, created_at, recipient_required`
 
 func scanAlert(row pgx.Row, extra ...any) (model.Alert, error) {
 	var a model.Alert
-	fields := []any{&a.AlertID, &a.EventID, &a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Status, &a.Retries, &a.NextAttemptAt, &a.LastError, &a.SentAt, &a.DedupeKey, &a.IdempotencyKey, &a.Subject, &a.Message, &a.CreatedAt}
+	fields := []any{&a.AlertID, &a.EventID, &a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Status, &a.Retries, &a.NextAttemptAt, &a.LastError, &a.SentAt, &a.DedupeKey, &a.IdempotencyKey, &a.Subject, &a.Message, &a.CreatedAt, &a.RecipientRequired}
 	err := row.Scan(append(fields, extra...)...)
 	return a, err
 }
@@ -310,10 +310,10 @@ func (p *Postgres) CreateAlert(ctx context.Context, a model.Alert) (model.Alert,
 func (p AlertQueries) CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error) {
 	err := p.pool.QueryRow(ctx, `
 		INSERT INTO alerts (eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, recipient_required)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $4::bigint IS NOT NULL)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (dedupe_key) WHERE dedupe_key != '' DO NOTHING
 		RETURNING alertid, created_at`,
-		a.EventID, a.ActionID, a.MediaTypeID, a.UserID, a.EscalationID, a.Status, a.Retries, a.NextAttemptAt, a.LastError, a.SentAt, a.DedupeKey, a.IdempotencyKey, a.Subject, a.Message,
+		a.EventID, a.ActionID, a.MediaTypeID, a.UserID, a.EscalationID, a.Status, a.Retries, a.NextAttemptAt, a.LastError, a.SentAt, a.DedupeKey, a.IdempotencyKey, a.Subject, a.Message, a.RecipientRequired || a.UserID != nil,
 	).Scan(&a.AlertID, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrConflict
