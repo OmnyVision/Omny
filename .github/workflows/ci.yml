@@ -106,8 +106,9 @@ jobs:
           for test in TestIngestRecovery TestProcessCrashDuringSendData TestAccessSnapshotConsistentCut TestHistoricalIDCollision TestAlertEventCrash TestAlertEventRootReplay TestAlertEventConcurrentGroups TestAlertEventRecoveryRace \
             TestAlertEventExpiredInvalidSuppression TestAlertEventCorrelationUpdateDefaults TestAlertEventTriggerRemovedBeforePlan \
             TestAlertEventRetryAfterProblemRetention TestAlertEventWorkDeadlinePersistsRetry TestAlertEventStepCheckFailureAfterFirstRecipient TestAlertEventStepClosed \
-            TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue \
+            TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue TestAlertDeliveryCycleStartFailure \
             TestAlertDeliveryLease TestAlertDeliveryStaleOwner TestAlertDeliveryAtomicResult TestAlertDeliveryEscalation \
+            TestAlertDeliveryShutdownDuringRenew TestAlertDeliverySMTPAccepted TestAlertDeliveryWebhookRedirect TestAlertDeliverySMTP \
             TestAlertDeliveryRetryAPI TestAlertDeliveryMigration TestAlertDeliveryUnknownCommit TestAlertDeliveryProcessExit; do
             test "$(grep -c "^--- PASS: $test " "$RUNNER_TEMP/server-tests.log")" = 1
           done

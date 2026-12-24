@@ -149,3 +149,32 @@ func TestAlertEventCheckUnavailable(t *testing.T) {
 	f.expect("select status=0 from alerts")
 	f.check(f.CheckDelivery(t.Context(), d))
 }
+
+func TestAlertDeliveryCycleStartFailure(t *testing.T) {
+	f := setup(t)
+	f.step()
+	f.sql(`create function reject_start() returns trigger language plpgsql as $$
+ begin raise exception 'cannot start cycle'; end$$;
+ create trigger reject_start before update of active_step_id on alerts
+ for each row when (new.active_step_id is not null) execute function reject_start()`)
+	a := New(f.Postgres, zerolog.Nop())
+	var calls []string
+	a.sender = senderFactory(sendFunc(func(m notification.Message) error {
+		calls = append(calls, m.To)
+		return nil
+	}))
+	a.processPending(t.Context())
+	if len(calls) != 0 {
+		t.Fatal("send before durable cycle", calls)
+	}
+	f.expect("select active_step_id is null and retries=0 and status=0 from alerts")
+	f.expect("select count(*)=0 from alert_deliveries")
+	f.sql("drop trigger reject_start on alerts")
+	f.expire()
+	a.processPending(t.Context())
+	if !slices.Equal(calls, []string{"A", "B"}) {
+		t.Fatal(calls)
+	}
+	f.expect("select active_step_id is null from alerts")
+	f.expect("select count(*)=1 and min(status)=1 from alert_deliveries")
+}

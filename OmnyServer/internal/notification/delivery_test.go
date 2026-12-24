@@ -53,15 +53,36 @@ func TestAlertDeliveryWebhook(t *testing.T) {
 	}
 }
 
+func TestAlertDeliveryWebhookRedirect(t *testing.T) {
+	for _, status := range []int{307, 308} {
+		calls := 0
+		w := WebhookSender{method: http.MethodPost, url: "https://example.test/first", client: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.URL.Path != "/first" || req.Method != "POST" {
+				t.Fatal("unexpected redirect", req.URL)
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Location": {"/next"}}, Body: http.NoBody}, nil
+		})}}
+		if err := w.Send(t.Context(), Message{ID: "operation"}); err == nil || calls != 1 {
+			t.Fatal(status, calls, err)
+		}
+	}
+}
+
 func TestAlertDeliverySMTP(t *testing.T) {
-	for _, stage := range []string{"greeting", "response", "refusal", "success"} {
+	for _, stage := range []string{"greeting", "response", "refusal", "lost-response", "success", "quit-disconnect", "quit-timeout"} {
 		t.Run(stage, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer ln.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			timeout := 3 * time.Second
+			if stage == "quit-timeout" {
+				timeout = time.Second
+			}
+			accepted := stage == "success" || strings.HasPrefix(stage, "quit-")
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
@@ -100,9 +121,30 @@ func TestAlertDeliverySMTP(t *testing.T) {
 						done <- errors.New("message id")
 						return
 					}
-					if stage == "success" {
+					if stage == "lost-response" {
+						done <- nil
+						return
+					}
+					if accepted {
 						io.WriteString(c, "250 ok\r\n")
-						r.ReadString('\n')
+						line, err := r.ReadString('\n')
+						if err != nil || line != "QUIT\r\n" {
+							done <- errors.New("missing QUIT")
+							return
+						}
+						switch stage {
+						case "quit-disconnect":
+							done <- nil
+							return
+						case "quit-timeout":
+							_, err = r.ReadByte()
+							if !errors.Is(err, io.EOF) {
+								done <- errors.New("connection survived deadline")
+								return
+							}
+							done <- nil
+							return
+						}
 						io.WriteString(c, "221 bye\r\n")
 						done <- nil
 						return
@@ -123,7 +165,7 @@ func TestAlertDeliverySMTP(t *testing.T) {
 			}()
 			s := SMTPSender{server: ln.Addr().String(), username: "user", password: "local", from: "a@example.test"}
 			err = s.Send(ctx, Message{ID: "operation", To: "b@example.test"})
-			if (err == nil) != (stage == "success") {
+			if (err == nil) != accepted {
 				t.Fatal(stage, err)
 			}
 			if err = <-done; err != nil {

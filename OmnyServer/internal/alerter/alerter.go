@@ -103,8 +103,12 @@ func (a *Alerter) deliver(parent context.Context, d store.Delivery, start time.T
 	result, err := a.attempt(work, d)
 	close(finish)
 	if leaseErr := <-done; leaseErr != nil {
-		a.report(d, result.Step, "renew", leaseErr)
-		return
+		// Shutdown may interrupt an in-flight renewal after Send returned.
+		// FinishDelivery still checks the original generation and deadline.
+		if parent.Err() == nil || !errors.Is(leaseErr, context.Canceled) || result.Outcome == 0 {
+			a.report(d, result.Step, "renew", leaseErr)
+			return
+		}
 	}
 	if err == nil && work.Err() != nil && result.Outcome == 0 {
 		err = work.Err()

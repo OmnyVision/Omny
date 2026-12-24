@@ -91,5 +91,8 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	if err = w.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The relay acknowledged DATA. QUIT only ends the session and shares
+	// the connection deadline, so its failure cannot revoke acceptance.
+	_ = client.Quit()
+	return nil
 }

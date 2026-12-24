@@ -49,7 +49,7 @@ func TestAlertDeliveryMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrationCheck(t, p, "select count(*)=1 from schema_migrations where version='00040_alert_delivery_lease'")
-	migrationCheck(t, p, "select count(*)=4 and bool_and(delivery_generation=0 and delivery_lease_until is null and to_jsonb(a)-'delivery_generation'-'delivery_lease_until'=to_jsonb(o)) from alerts a join original_alerts o using(alertid)")
+	migrationCheck(t, p, "select count(*)=4 and bool_and(delivery_generation=0 and delivery_lease_until is null and active_step_id is null and to_jsonb(a)-'active_step_id'-'delivery_generation'-'delivery_lease_until'=to_jsonb(o)) from alerts a join original_alerts o using(alertid)")
 	migrationCheck(t, p, "select count(*)=2 and bool_and(delivery_generation is null and to_jsonb(d)-'delivery_generation'=to_jsonb(o)) from alert_deliveries d join original_history o using(deliveryid)")
 	migrationCheck(t, p, "select count(*)=1 from escalation_recipient_progress where step=1 and previous_delivery=0")
 	migrationExec(t, p, "delete from actions")

@@ -51,7 +51,9 @@ func (f *fixture) rejectOld(d store.Delivery) {
 	f.Helper()
 	ctx := f.Context()
 	before := f.snapshot()
+	_, _, cycleErr := f.BeginEscalationCycle(ctx, d, model.EscalationStep{StepID: 1, Step: 1})
 	for _, err := range []error{
+		cycleErr,
 		f.RenewDelivery(ctx, d, time.Minute), f.CheckDelivery(ctx, d),
 		f.FinishDelivery(ctx, d, store.DeliveryResult{Delay: time.Minute}),
 		f.FinishDelivery(ctx, d, store.DeliveryResult{Status: 2, Outcome: 2, Retries: 5}),

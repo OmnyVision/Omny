@@ -162,7 +162,7 @@ FROM queue GROUP BY state ORDER BY state;
 для автоматической выдачи. Не меняйте вручную статус и поколение.
 
 ```sql
-SELECT a.alertid, a.eventid, a.status, a.retries, a.delivery_generation,
+SELECT a.alertid, a.eventid, a.status, a.retries, a.active_step_id, a.delivery_generation,
        a.delivery_lease_until, to_timestamp(a.next_attempt_at) AS due,
        d.deliveryid, d.status AS result, d.escalation_step
 FROM alerts a LEFT JOIN alert_deliveries d
@@ -172,7 +172,7 @@ WHERE a.alertid=42;
 
 В журнале `alert delivery` смотрите поля `stage`, `class`, `attempt`, `step`.
 `claim` и `renew` указывают на выдачу и продление. При `lease_lost` запись
-мог забрать другой процесс. `closed` означает отмену. При `confirm` или
+мог забрать другой процесс. `closed` означает отмену. При `cycle_start`, `confirm` или
 `finish` проверьте доступность записи в БД. При `commit_unknown` сервер
 проверяет историю по поколению и может повторить фиксацию с тем же правом.
 Если недоступна и сверка (`reconcile`), проверьте состояние после

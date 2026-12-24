@@ -97,7 +97,7 @@ func (p *Postgres) RecoverProblem(ctx context.Context, triggerID uint64, clock i
 	}
 	// Revoke pending deliveries in the same transaction, before a new opening
 	// can acquire the trigger lock. Recovery messages have their own lifecycle.
-	if _, err = tx.Exec(ctx, `UPDATE alerts SET status=3, delivery_lease_until=NULL,last_error='opening no longer active'
+	if _, err = tx.Exec(ctx, `UPDATE alerts SET status=3, active_step_id=NULL, delivery_lease_until=NULL,last_error='opening no longer active'
  WHERE eventid=$1 AND status=0 AND dedupe_key NOT LIKE 'recovery:%'`, eventID); err != nil {
 		return false, err
 	}

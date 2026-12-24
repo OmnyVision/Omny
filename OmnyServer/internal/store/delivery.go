@@ -115,7 +115,7 @@ func (p *Postgres) withDelivery(ctx context.Context, d Delivery, fn func(pgx.Tx)
 	until, err := (AlertQueries{tx}).lockDelivery(ctx, d)
 	closed := errors.Is(err, ErrOpeningClosed) && !until.IsZero()
 	if closed {
-		err = oneDelivery(tx.Exec(ctx, `UPDATE alerts SET status=3,delivery_lease_until=NULL,last_error='opening no longer active' WHERE alertid=$1`, d.AlertID))
+		err = oneDelivery(tx.Exec(ctx, `UPDATE alerts SET status=3,active_step_id=NULL,delivery_lease_until=NULL,last_error='opening no longer active' WHERE alertid=$1`, d.AlertID))
 	} else if err == nil && fn != nil {
 		err = fn(tx)
 	}
@@ -159,9 +159,10 @@ func (p *Postgres) FinishDelivery(ctx context.Context, d Delivery, r DeliveryRes
 			}
 		}
 		return oneDelivery(tx.Exec(ctx, `UPDATE alerts SET status=$2,retries=$3,last_error=$4,delivery_lease_until=NULL,
+ active_step_id=CASE WHEN $6::integer=1 THEN NULL ELSE active_step_id END,
  sent_at=CASE WHEN $2=1 THEN floor(extract(epoch from now()))::bigint ELSE sent_at END,
  next_attempt_at=CASE WHEN $2=0 THEN ceil(extract(epoch from clock_timestamp())+$5::bigint)::bigint ELSE next_attempt_at END
- WHERE alertid=$1`, d.AlertID, r.Status, r.Retries, r.Failure, int64(r.Delay/time.Second)))
+ WHERE alertid=$1`, d.AlertID, r.Status, r.Retries, r.Failure, int64(r.Delay/time.Second), r.Outcome))
 	})
 }
 

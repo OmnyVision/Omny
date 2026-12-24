@@ -103,9 +103,10 @@ func (a *Alerter) sendRecipients(ctx context.Context, d store.Delivery, r store.
 			}
 		}
 		var confirmed [][]byte
-		previous, confirmed, err = a.store.EscalationProgress(ctx, d.AlertID, r.Step)
+		previous, confirmed, err = a.store.BeginEscalationCycle(ctx, d, *step)
 		if err != nil {
-			return a.deferRead(d, r, "progress_read", err), nil
+			a.report(d, r.Step, "cycle_start", err)
+			return r, err
 		}
 		for _, key := range confirmed {
 			sent[string(key)] = true

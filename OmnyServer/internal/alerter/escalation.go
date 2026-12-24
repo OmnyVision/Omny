@@ -59,15 +59,13 @@ func (e *EscalationEngine) Evaluate(ctx context.Context, alert model.Alert) (*mo
 
 	// Сначала завершаем начатый цикл, даже если за время аренды
 	// наступил следующий шаг. Удалённые из схемы шаги не возобновляем.
-	if len(steps) > 1 {
-		unfinished, err := e.store.UnfinishedEscalationSteps(ctx, alert.AlertID)
-		if err != nil {
-			return nil, err
-		}
-		for i := range steps {
-			if slices.Contains(unfinished, steps[i].Step) {
-				return &steps[i], nil
-			}
+	unfinished, err := e.store.UnfinishedEscalationSteps(ctx, alert.AlertID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range steps {
+		if slices.Contains(unfinished, steps[i].Step) {
+			return &steps[i], nil
 		}
 	}
 
