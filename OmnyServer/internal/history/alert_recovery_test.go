@@ -61,7 +61,7 @@ func prepareAlertRestart(t *testing.T, ctx context.Context, admin *pgx.Conn, dsn
 	if err = db.QueryRow(ctx, "SELECT triggerid FROM triggers").Scan(&tr); err != nil {
 		t.Fatal(err)
 	}
-	pr, err := pg.CreateProblem(ctx, model.Problem{ObjectID: tr, Clock: time.Now().Unix()})
+	pr, err := pg.CreateProblem(ctx, model.Problem{ObjectID: tr, Clock: time.Now().Unix()}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

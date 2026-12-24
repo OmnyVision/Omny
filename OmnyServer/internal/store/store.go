@@ -59,13 +59,10 @@ type Store interface {
 
 	// Problems / Events
 	ListProblems(ctx context.Context) ([]model.Problem, error)
-	CreateProblem(ctx context.Context, p model.Problem) (model.Problem, error)
-	RecoverProblem(ctx context.Context, triggerID uint64, clock int64) (bool, error)
-	CloseProblem(ctx context.Context, triggerID uint64, clock int64) error
-	HasOpenProblem(ctx context.Context, triggerID uint64) (bool, error)
+	CreateProblem(ctx context.Context, p model.Problem, expectedVersion int64) (model.Problem, error)
+	RecoverProblem(ctx context.Context, triggerID, openingID uint64, clock int64) (uint64, error)
 	AckProblem(ctx context.Context, eventID uint64) error
-	GetOpenProblemByObject(ctx context.Context, objectID uint64) (model.Problem, error)
-	UpdateProblemSeverityByEvent(ctx context.Context, eventID uint64, severity int) error
+	GetTriggerState(ctx context.Context, triggerID uint64) (TriggerState, error)
 	ListEvents(ctx context.Context) ([]model.Event, error)
 
 	// Trends
@@ -204,7 +201,6 @@ type Store interface {
 	AddActionOperation(ctx context.Context, o model.ActionOperation) (model.ActionOperation, error)
 
 	CreateAlert(ctx context.Context, a model.Alert) (model.Alert, error)
-	AlertExistsByDedupeKey(ctx context.Context, dedupeKey string) (bool, error)
 	ListAlerts(ctx context.Context) ([]model.Alert, error)
 	GetAlert(ctx context.Context, id uint64) (model.Alert, error)
 	ClaimDelivery(context.Context, time.Duration) (Delivery, error)

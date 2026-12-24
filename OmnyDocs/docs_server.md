@@ -89,7 +89,7 @@ Stateful-шаги (`delta`, `delta_per_second`, `throttling`) хранят со�
 
 ```sql
 WITH queue AS (
-  SELECT eventid, CASE WHEN planned THEN 'enqueue' ELSE 'plan' END AS stage,
+  SELECT eventid, recovery_of, CASE WHEN planned THEN 'enqueue' ELSE 'plan' END AS stage,
          attempt, last_error, now() - created_at AS age, available_at, lease_until,
          CASE WHEN lease_until > now() THEN 'leased'
               WHEN available_at > now() THEN 'delayed' ELSE 'ready' END AS state
@@ -112,8 +112,8 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
   Повтор откладывается на 1, 2, 4 и далее до 256 секунд плюс менее секунды
   случайного разброса. Ограничения в пять попыток для постановки нет.
 - При росте возраста проверьте доступность БД и роли worker. В журнале
-  `cannot claim opening notification` указывает на сбой выдачи,
-  `retry opening notification` содержит этап, попытку, возраст и задержку.
+  `cannot claim event notification` указывает на сбой выдачи,
+  `retry event notification` содержит этап, попытку, возраст и задержку.
   При `scheduled=false` проверьте итог в БД и срок аренды. Ошибки `host`, `tags`,
   `correlation`, `timeperiod` требуют проверки соответствующих данных и прав.
   В `invalid_suppression:17` и `invalid_correlation:23` число указывает на
@@ -132,6 +132,42 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
   `no_operations`, `trigger_removed` и `closed` — конечные решения. `queued` подтверждает
   завершение постановки. Отдельный счётчик `delivery_pending` показывает
   уже созданные уведомления, ожидающие доставки или шага эскалации.
+
+Открытия и восстановления используют общую очередь на ролях `worker`
+и `all`. Роль `api` её не обрабатывает. Для разбора конкретного открытия
+задайте в psql его идентификатор. Число попыток и количество уведомлений
+вычисляются отдельно.
+
+```sql
+\set opening_id 101
+SELECT p.eventid AS opening_id, p.r_eventid AS recovery_id, r.value,
+       j.attempt, j.planned, j.outcome, j.last_error,
+       j.available_at, j.lease_until, j.finished_at,
+       (SELECT count(*) FROM alerts a WHERE a.eventid=p.eventid
+         AND a.status=0 AND a.dedupe_key NOT LIKE 'recovery:%') AS old_pending,
+       (SELECT count(*) FROM alert_event_operations x
+         WHERE x.eventid=p.r_eventid) AS remaining_ops,
+       (SELECT count(*) FROM alerts a WHERE a.eventid=p.r_eventid) AS notifications
+FROM problem p LEFT JOIN events r ON r.eventid=p.r_eventid
+LEFT JOIN alert_event_jobs j ON j.eventid=p.r_eventid AND j.recovery_of=p.eventid
+WHERE p.eventid=:'opening_id'::bigint;
+
+SELECT a.alertid, a.eventid, a.actionid, a.status, a.retries,
+       a.next_attempt_at, a.delivery_lease_until,
+       (SELECT count(*) FROM alert_deliveries h WHERE h.alertid=a.alertid) AS attempts
+FROM alerts a JOIN problem p ON p.r_eventid=a.eventid
+WHERE p.eventid=:'opening_id'::bigint ORDER BY a.alertid;
+```
+
+При `planning_missing` проверьте связь событий и строку проблемы.
+При `enqueue_foreign_key` восстановите отсутствующую запись действия,
+пользователя или канала из проверенной копии с прежним ID. Удаление
+действия после постановки может каскадно удалить уведомления.
+При `enqueue_conflict` сравните операцию и существующее уведомление.
+Суффикс `transaction_retry` означает конфликт транзакций. После устранения
+причины дождитесь `available_at` или истечения аренды. Не меняйте статусы,
+поколения и версии миграций вручную. После 30 дней отсутствие завершённого
+задания само по себе не доказывает потерю сообщения.
 
 После восстановления повторите запросы. Проверьте уменьшение отставания,
 появление итогов и записи `alerts` и `alert_deliveries` для интересующего события.

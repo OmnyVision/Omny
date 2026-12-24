@@ -10,7 +10,7 @@ import (
 
 func (p *Postgres) ConfirmEscalationRecipient(ctx context.Context, d Delivery, step model.EscalationStep, previous uint64, recipient []byte) error {
 	return p.withDelivery(ctx, d, func(tx pgx.Tx) error {
-		return oneDelivery(tx.Exec(ctx, `
+		return oneRow(tx.Exec(ctx, `
  INSERT INTO escalation_recipient_progress(alertid,step,previous_delivery,recipient)
  SELECT $1,$2,$3,$4 FROM alerts a JOIN escalation_steps s ON s.stepid=a.active_step_id
  WHERE a.alertid=$1 AND s.stepid=$5 AND s.escalationid=a.escalation_id AND s.step=$2

@@ -96,8 +96,8 @@ func (f *fixture) extra() {
 
 type crashStore struct{ store.Store }
 
-func (s crashStore) CreateProblem(ctx context.Context, p model.Problem) (model.Problem, error) {
-	pr, err := s.Store.CreateProblem(ctx, p)
+func (s crashStore) CreateProblem(ctx context.Context, p model.Problem, version int64) (model.Problem, error) {
+	pr, err := s.Store.CreateProblem(ctx, p, version)
 	if err == nil && pr.EventID > 0 {
 		os.Exit(46)
 	}
@@ -162,8 +162,16 @@ func (f *fixture) next(wantErr bool) {
 	}
 }
 
+func (f *fixture) createProblem(ctx context.Context, pr model.Problem) (model.Problem, error) {
+	state, err := f.GetTriggerState(ctx, pr.ObjectID)
+	if err != nil {
+		return model.Problem{}, err
+	}
+	return f.CreateProblem(ctx, pr, state.Version)
+}
+
 func (f *fixture) open(tr uint64) uint64 {
-	p, err := f.CreateProblem(f.Context(), model.Problem{ObjectID: tr, Clock: time.Now().Unix(), Name: "opening"})
+	p, err := f.createProblem(f.Context(), model.Problem{ObjectID: tr, Clock: time.Now().Unix(), Name: "opening"})
 	f.check(err)
 	if p.EventID == 0 {
 		f.Fatal("duplicate")
@@ -193,10 +201,11 @@ func (f *fixture) inject(table, condition string) {
 func TestAlertEventRollback(t *testing.T) {
 	f := setup(t)
 	f.inject("alert_event_jobs", "true")
-	if _, err := f.CreateProblem(t.Context(), model.Problem{ObjectID: f.tr}); err == nil {
+	if _, err := f.createProblem(t.Context(), model.Problem{ObjectID: f.tr}); err == nil {
 		t.Fatal("expected failure")
 	}
 	f.expect("select not exists(select from problem) and not exists(select from events) and not exists(select from alert_event_jobs)")
+	f.expect("select opening_version=0 from triggers where triggerid=$1", f.tr)
 	f.sql("drop trigger fail on alert_event_jobs")
 	out, err := f.CommitSamples(t.Context(), []store.Sample{{Value: model.HistoryValue{ItemID: f.item, Value: "1", Clock: time.Now().Unix()}}})
 	f.check(err)
@@ -270,6 +279,7 @@ func TestAlertEventTimeout(t *testing.T) {
 		f.expect("select count(*)=1 from alerts where eventid=$1", id)
 		f.expect("select outcome='queued' and last_error='' from alert_event_jobs where eventid=$1", id)
 		f.check(f.CloseProblem(t.Context(), f.tr, time.Now().Unix()))
+		f.next(false) // Process the separate recovery job.
 	}
 }
 
@@ -302,7 +312,7 @@ func TestAlertEventConcurrent(t *testing.T) {
 	for _, db := range []*store.Postgres{f.Postgres, other} {
 		go func() {
 			<-start
-			p, e := db.CreateProblem(ctx, model.Problem{ObjectID: f.tr})
+			p, e := db.CreateProblem(ctx, model.Problem{ObjectID: f.tr}, 0)
 			if e != nil {
 				t.Error(e)
 			}
@@ -396,6 +406,7 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		}
 	}
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
+	f.next(false) // Process the separate recovery job.
 	b := f.open(f.tr)
 	close(release)
 	wg.Wait()
@@ -420,4 +431,17 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		t.Fatal("recovery blocked")
 	}
 	t.Log("closed", a, "received", r.bodies)
+}
+
+// CloseProblem is a fixture convenience for tests that operate on the current opening.
+func (f *fixture) CloseProblem(ctx context.Context, tr uint64, clock int64) error {
+	state, err := f.GetTriggerState(ctx, tr)
+	if err != nil {
+		return err
+	}
+	r, err := f.RecoverProblem(ctx, tr, state.OpeningID, clock)
+	if err == nil {
+		f.expect("select count(*)=1 from alert_event_jobs where eventid=$1 and recovery_of=$2 and finished_at is null", r, state.OpeningID)
+	}
+	return err
 }

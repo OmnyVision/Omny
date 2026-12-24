@@ -81,6 +81,7 @@ func TestAlertEventConcurrentGroups(t *testing.T) {
 			f.expect("select count(*)=$1 from event_correlation_links", links)
 			root := f.number("select objectid from problem join correlation_state on root_eventid=eventid")
 			f.check(f.CloseProblem(ctx, root, 100))
+			f.next(false) // Process the separate recovery job.
 			id := f.open(root)
 			f.next(false)
 			f.expect("select root_eventid=$1 from correlation_state", id)
@@ -139,7 +140,7 @@ func TestAlertEventDecisions(t *testing.T) {
 	} {
 
 		f.sql(tc.sql)
-		p, err := f.CreateProblem(t.Context(), model.Problem{ObjectID: f.tr, Clock: 100})
+		p, err := f.createProblem(t.Context(), model.Problem{ObjectID: f.tr, Clock: 100})
 		f.check(err)
 		f.next(false)
 		f.expect("select outcome=$1 and attempt=1 from alert_event_jobs where eventid=$2", tc.outcome, p.EventID)
@@ -147,6 +148,7 @@ func TestAlertEventDecisions(t *testing.T) {
 			f.expect("select count(*)=1 and count(escalation_id)=1 from alerts")
 		}
 		f.check(f.CloseProblem(t.Context(), f.tr, 101))
+		f.next(false) // Process the separate recovery job.
 	}
 
 }
@@ -166,6 +168,7 @@ func TestAlertEventCleanup(t *testing.T) {
 	f.sql("drop trigger fail on alerts")
 	f.retry()
 	f.check(f.CloseProblem(t.Context(), f.tr, 1))
+	f.next(false) // Process the separate recovery job.
 	f.expect("select status=3 from alerts")
 	// An upgraded installation may still have pending alerts for a closed event.
 	f.sql("update alerts set status=0;update alert_event_jobs set finished_at=now()-interval '31 days'")
@@ -235,6 +238,7 @@ func TestAlertEventBoundaries(t *testing.T) {
 			f.expect("select count(*)=1 from alerts where dedupe_key=$1", fmt.Sprintf("%d:%d:%s", id, f.action, key))
 		}
 		f.check(f.CloseProblem(ctx, f.tr, 200))
+		f.next(false) // Process the separate recovery job.
 	}
 }
 
@@ -278,6 +282,7 @@ func TestAlertEventCloseBeforeInsert(t *testing.T) {
 	keys, err := f.PlanAlertJob(ctx, j, alerting.PlanOpening)
 	f.check(err)
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
+	f.next(false) // Process the separate recovery job.
 	b := f.open(f.tr)
 	done, err := f.EnqueueAlert(ctx, j, keys[0])
 	f.check(err)
@@ -289,6 +294,7 @@ func TestAlertEventCloseBeforeInsert(t *testing.T) {
 	f.expect("select count(*)=1 and min(eventid)=$1 from alerts", b)
 	f.sql("update alerts set status=1")
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
+	f.next(false) // Process the separate recovery job.
 	if _, err := f.ClaimDelivery(ctx, time.Minute); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("sent event still active", err)
 	}
