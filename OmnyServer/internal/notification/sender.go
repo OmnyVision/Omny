@@ -9,6 +9,7 @@ import (
 
 // Message — уведомление для доставки.
 type Message struct {
+	ID      string `json:"-"`
 	Subject string
 	Body    string
 	To      string
@@ -21,9 +22,13 @@ type Sender interface {
 
 // NewSender создаёт отправителя по типу media type.
 func NewSender(mt model.MediaType) (Sender, error) {
+	return NewSenderContext(context.Background(), mt)
+}
+
+func NewSenderContext(ctx context.Context, mt model.MediaType) (Sender, error) {
 	switch mt.Type {
 	case "webhook":
-		return newWebhookSender(mt.Config)
+		return newWebhookSender(ctx, mt.Config)
 	case "smtp":
 		return newSMTPSender(mt.Config)
 	case "script":

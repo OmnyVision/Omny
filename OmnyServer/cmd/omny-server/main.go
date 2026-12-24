@@ -169,7 +169,7 @@ func run(configPath string) error {
 				log.Error().Err(err).Msg("process recovery event")
 			}
 		})
-		go alerter.New(st, log).Run(ctx)
+		ingestion.Go(func() { alerter.New(st, log).Run(ctx) })
 		ingestion.Go(func() { pg.RunIngestJobs(ctx, engine.ProcessItem, log) })
 		journalDir := cfg.PollJournal
 		if journalDir == "" {

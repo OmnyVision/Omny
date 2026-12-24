@@ -2,6 +2,7 @@ package alerter
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -18,12 +19,12 @@ type checkFailure struct {
 	calls int
 }
 
-func (s *checkFailure) CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error) {
+func (s *checkFailure) CheckDelivery(ctx context.Context, d store.Delivery) error {
 	s.calls++
 	if s.calls == 3 {
-		return false, context.DeadlineExceeded
+		return context.DeadlineExceeded
 	}
-	return s.Store.CheckOpeningAlert(ctx, id, event)
+	return s.Store.CheckDelivery(ctx, d)
 }
 
 type sendFunc func(notification.Message) error
@@ -56,7 +57,7 @@ func TestAlertEventStepCheckFailureAfterFirstRecipient(t *testing.T) {
 	f.expect("select count(*)=0 from alert_deliveries where status=1")
 	d = New(f.Postgres, zerolog.Nop())
 	d.sender = factory
-	f.sql("update alerts set next_attempt_at=0")
+	f.sql("update alerts set delivery_lease_until=now(),next_attempt_at=0")
 	d.processPending(ctx)
 	if !slices.Equal(calls, []string{"A", "B"}) {
 		t.Fatal(calls)
@@ -103,25 +104,22 @@ func TestAlertEventRetryAfterProblemRetention(t *testing.T) {
 	ctx := t.Context()
 	a, err := f.GetAlert(ctx, f.number("select alertid from alerts"))
 	f.check(err)
-	a.Status = 1
-	f.check(f.UpdateAlert(ctx, a))
+	f.sql("update alerts set status=1")
 	now := time.Now()
 	f.check(f.CloseProblem(ctx, f.tr, now.AddDate(0, 0, -40).Unix()))
 	f.check(f.CleanupClosedProblems(ctx, now.AddDate(0, 0, -30).Unix()))
 	f.expect("select count(*)=0 from problem")
-	a, err = f.GetAlert(ctx, a.AlertID)
-	f.check(err)
-	a.Status = 0
-	a.NextAttemptAt = 0
-	f.check(f.UpdateAlert(ctx, a))
+	if _, err = f.RetryAlert(ctx, a.AlertID); !errors.Is(err, store.ErrConflict) {
+		t.Fatal(err)
+	}
+	// Simulate an orphaned pending row left by a previous binary.
+	f.sql("update alerts set status=0,next_attempt_at=0")
 	d := New(f.Postgres, zerolog.Nop())
 	d.sender = func(model.MediaType) (notification.Sender, error) { t.Fatal("stale send"); return nil, nil }
 	d.processPending(ctx)
 	f.sql("update alerts set next_attempt_at=0")
-	pending, err := f.ListPendingAlerts(ctx, 10)
-	f.check(err)
-	if len(pending) != 0 {
-		t.Fatal("orphaned pending", len(pending))
+	if _, err = f.ClaimDelivery(ctx, time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
 	}
 	f.expect("select status=3 and last_error<>'' from alerts")
 	f.check(f.CleanupEvents(ctx, now.Unix()+100))
@@ -135,18 +133,19 @@ func TestAlertEventCheckUnavailable(t *testing.T) {
 	f.next(false)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	alert := f.number("select alertid from alerts")
-	if active, err := f.CheckOpeningAlert(ctx, alert, id); err == nil || active {
-		t.Fatal(active, err)
+	d, err := f.ClaimDelivery(t.Context(), time.Minute)
+	f.check(err)
+	if d.EventID != id {
+		t.Fatal(d)
+	}
+	if err = f.CheckDelivery(ctx, d); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 	f.sql("alter table problem rename to unavailable; create table problem(invalid int)")
-	if active, err := f.CheckOpeningAlert(t.Context(), alert, id); err == nil || active {
-		t.Fatal(active, err)
+	if err = f.CheckDelivery(t.Context(), d); err == nil || errors.Is(err, store.ErrOpeningClosed) {
+		t.Fatal(err)
 	}
 	f.sql("drop table problem;alter table unavailable rename to problem")
 	f.expect("select status=0 from alerts")
-	active, err := f.CheckOpeningAlert(t.Context(), alert, id)
-	if err != nil || !active {
-		t.Fatal(active, err)
-	}
+	f.check(f.CheckDelivery(t.Context(), d))
 }

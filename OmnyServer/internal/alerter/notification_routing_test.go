@@ -81,6 +81,7 @@ func TestAlertEventPartialStepNextDue(t *testing.T) {
 			d = New(f.Postgres, zerolog.Nop())
 			d.sender = factory
 			d.engine.SetClock(func() time.Time { return alert.CreatedAt.Add(61 * time.Second) })
+			f.sql("update alerts set delivery_lease_until=now() where status=0")
 			for range 3 {
 				f.sql("update alerts set next_attempt_at=0")
 				d.processPending(ctx)

@@ -141,12 +141,11 @@ func (p *Postgres) EnqueueAlert(ctx context.Context, j AlertJob, key string) (bo
 		a := model.Alert{EventID: j.EventID, DedupeKey: key}
 		if err := tx.QueryRow(ctx, `DELETE FROM alert_event_operations
  WHERE eventid=$1 AND dedupe_key=$2
- RETURNING actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key,
+ RETURNING actionid,mediatypeid,userid,escalation_id,subject,message,idempotency_key,floor(extract(epoch from statement_timestamp()))::bigint,
  NOT EXISTS(SELECT FROM alert_event_operations WHERE eventid=$1 AND dedupe_key<>$2)`, j.EventID, key).
-			Scan(&a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Subject, &a.Message, &a.IdempotencyKey, &done); err != nil {
+			Scan(&a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Subject, &a.Message, &a.IdempotencyKey, &a.NextAttemptAt, &done); err != nil {
 			return err
 		}
-		a.NextAttemptAt = time.Now().Unix()
 		_, err := (AlertQueries{tx}).CreateAlert(ctx, a)
 		if errors.Is(err, ErrConflict) {
 			var same bool
@@ -166,20 +165,4 @@ func (p *Postgres) EnqueueAlert(ctx context.Context, j AlertJob, key string) (bo
 		return nil
 	})
 	return done && err == nil, err
-}
-
-// CheckOpeningAlert authorizes the start of one send. No lock spans network I/O.
-func (p *Postgres) CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error) {
-	var active bool
-	err := p.pool.QueryRow(ctx, `WITH state AS (
- SELECT EXISTS (
-   SELECT FROM problem p JOIN events e USING(eventid)
-   WHERE p.eventid=$2 AND p.r_eventid IS NULL AND e.value=1
- ) AS open
- ), cancelled AS (
- UPDATE alerts SET status=3,last_error='opening no longer active'
- WHERE alertid=$1 AND eventid=$2 AND status=0 AND dedupe_key NOT LIKE 'recovery:%'
- AND NOT (SELECT open FROM state))
- SELECT open AND EXISTS(SELECT FROM alerts WHERE alertid=$1 AND eventid=$2 AND status=0) FROM state`, id, event).Scan(&active)
-	return active, err
 }

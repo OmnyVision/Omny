@@ -369,8 +369,12 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 	f.next(true)
 	f.sql("drop trigger fail on alerts")
 	ctx := t.Context()
-	batch, err := f.ListPendingAlerts(ctx, 10)
-	f.check(err)
+	var batch []store.Delivery
+	for range 2 {
+		d, err := f.ClaimDelivery(ctx, time.Minute)
+		f.check(err)
+		batch = append(batch, d)
+	}
 	if len(batch) != 2 {
 		t.Fatal(len(batch))
 	}
@@ -380,7 +384,7 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 	d.sender = func(model.MediaType) (notification.Sender, error) { ready <- struct{}{}; <-release; return r, nil }
 	var wg sync.WaitGroup
 	for _, al := range batch {
-		wg.Go(func() { d.deliver(ctx, al) })
+		wg.Go(func() { d.deliver(ctx, al, time.Now()) })
 	}
 	for range batch {
 		select {
@@ -410,7 +414,9 @@ func TestAlertEventRecoveryRace(t *testing.T) {
 		t.Fatal(r.bodies)
 	}
 	f.expect("select severity=5 from problem where eventid=$1", b)
-	if active, err := d.active(ctx, model.Alert{DedupeKey: "recovery:1", EventID: a}); err != nil || !active {
+	f.sql("insert into alerts(eventid,actionid,dedupe_key,mediatypeid,message) values ($1,$2,'recovery:1',$3,'restored')", a, f.action, mt)
+	d.processPending(ctx)
+	if !slices.Contains(r.bodies, "restored") {
 		t.Fatal("recovery blocked")
 	}
 	t.Log("closed", a, "received", r.bodies)

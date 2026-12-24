@@ -24,20 +24,8 @@ func New(st store.Store, log zerolog.Logger) *Alerter {
 	return &Alerter{store: st, log: log}
 }
 
-// ProcessRecovery обрабатывает восстановление проблемы: помечает активные alerts
-// как recovered и выполняет recovery-операции действий.
+// ProcessRecovery выполняет операции после закрытия исходной проблемы.
 func (a *Alerter) ProcessRecovery(ctx context.Context, objectID uint64, name string, severity int) error {
-	// Помечаем активные alerts как recovered.
-	alerts, err := a.store.ListActiveAlertsByObject(ctx, objectID)
-	if err != nil {
-		return err
-	}
-	for _, al := range alerts {
-		if err := a.store.MarkAlertRecovered(ctx, al.AlertID); err != nil {
-			a.log.Error().Err(err).Uint64("alertid", al.AlertID).Msg("mark alert recovered")
-		}
-	}
-
 	// Выполняем recovery-операции.
 	ev := EventContext{Severity: severity, Name: name}
 	actions, err := a.store.ListActions(ctx)

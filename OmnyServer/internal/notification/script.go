@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // ScriptSender запускает внешний скрипт. Опасные remote commands выключены по
@@ -48,17 +49,16 @@ func (s *ScriptSender) Send(ctx context.Context, msg Message) error {
 	if len(s.allowlist) > 0 && !contains(s.allowlist, parts[0]) {
 		return errors.New("script command not in allowlist")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...)
 	cmd.Env = append(os.Environ(),
 		"OMNY_SUBJECT="+msg.Subject,
 		"OMNY_BODY="+msg.Body,
 		"OMNY_TO="+msg.To,
+		"OMNY_MESSAGE_ID="+msg.ID,
 	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return errors.New(strings.TrimSpace(string(out)))
-	}
-	return nil
+	return cmd.Run()
 }
 
 func contains(list []string, s string) bool {

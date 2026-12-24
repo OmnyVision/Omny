@@ -120,17 +120,21 @@ curl -X POST /api/v1/maintenance -H 'Authorization: Bearer $TOKEN' \
 
 ## 5. Уведомления (alerts)
 
-История доставки и повтор.
+Роли `config_admin` и `admin` могут повторить неудавшуюся доставку
+или ускорить отложенную обычную доставку без аренды. При ответе 409
+обновите список и проверьте состояние исходной проблемы. Ответ 404
+означает, что уведомление не найдено. Ручной повтор сохраняет историю,
+счётчик и идентификатор операции. [Описание метода](../api/events.md).
 
 ```bash
 # список уведомлений
-curl /api/v1/alerts -H 'Authorization: Bearer $TOKEN'
+curl $BASE_URL/api/v1/alerts -H "Authorization: Bearer $TOKEN"
 
 # повторить неудачную доставку
-curl -X POST /api/v1/alerts/$ALERTID/retry -H 'Authorization: Bearer $TOKEN'
+curl -X POST $BASE_URL/api/v1/alerts/$ALERTID/retry -H "Authorization: Bearer $TOKEN"
 
 # попытки доставки
-curl /api/v1/alerts/$ALERTID/deliveries -H 'Authorization: Bearer $TOKEN'
+curl $BASE_URL/api/v1/alerts/$ALERTID/deliveries -H "Authorization: Bearer $TOKEN"
 ```
 
 Статусы: `0` pending, `1` sent, `2` failed, `3` recovered. Повтор — экспоненциальный

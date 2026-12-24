@@ -106,7 +106,9 @@ jobs:
           for test in TestIngestRecovery TestProcessCrashDuringSendData TestAccessSnapshotConsistentCut TestHistoricalIDCollision TestAlertEventCrash TestAlertEventRootReplay TestAlertEventConcurrentGroups TestAlertEventRecoveryRace \
             TestAlertEventExpiredInvalidSuppression TestAlertEventCorrelationUpdateDefaults TestAlertEventTriggerRemovedBeforePlan \
             TestAlertEventRetryAfterProblemRetention TestAlertEventWorkDeadlinePersistsRetry TestAlertEventStepCheckFailureAfterFirstRecipient TestAlertEventStepClosed \
-            TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue; do
+            TestAlertEventUnrelatedInvalidAction TestAlertEventPartialStepNextDue \
+            TestAlertDeliveryLease TestAlertDeliveryStaleOwner TestAlertDeliveryAtomicResult TestAlertDeliveryEscalation \
+            TestAlertDeliveryRetryAPI TestAlertDeliveryMigration TestAlertDeliveryUnknownCommit TestAlertDeliveryProcessExit; do
             test "$(grep -c "^--- PASS: $test " "$RUNNER_TEMP/server-tests.log")" = 1
           done
           if grep '^--- SKIP:' "$RUNNER_TEMP/server-tests.log" | grep -v '^--- SKIP: TestReceiverProcess '; then exit 1; fi

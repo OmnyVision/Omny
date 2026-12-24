@@ -2,9 +2,11 @@ package notification
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"net/smtp"
-	"strings"
+	"time"
 )
 
 // SMTPSender отправляет email через SMTP.
@@ -32,21 +34,62 @@ func newSMTPSender(cfg map[string]any) (*SMTPSender, error) {
 	}, nil
 }
 
-func (s *SMTPSender) Send(_ context.Context, msg Message) error {
+func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	to := msg.To
 	if to == "" {
 		to = s.from
 	}
-	body := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\n\r\n%s",
-		s.from, to, msg.Subject, msg.Body)
-
-	var auth smtp.Auth
-	if s.username != "" {
-		host := s.server
-		if i := strings.Index(host, ":"); i >= 0 {
-			host = host[:i]
-		}
-		auth = smtp.PlainAuth("", s.username, s.password, host)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	host, _, err := net.SplitHostPort(s.server)
+	if err != nil {
+		return err
 	}
-	return smtp.SendMail(s.server, auth, s.from, []string{to}, []byte(body))
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp", s.server)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	if err = conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err = client.StartTLS(&tls.Config{ServerName: host}); err != nil {
+			return err
+		}
+	}
+	if s.username != "" {
+		if err = client.Auth(smtp.PlainAuth("", s.username, s.password, host)); err != nil {
+			return err
+		}
+	}
+	if err = client.Mail(s.from); err != nil {
+		return err
+	}
+	if err = client.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := client.Data()
+	if err != nil {
+		return err
+	}
+	header := ""
+	if msg.ID != "" {
+		header = "Message-ID: <" + msg.ID + "@omny.local>\r\n"
+	}
+	if _, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\n%sSubject: %s\r\n\r\n%s", s.from, to, header, msg.Subject, msg.Body); err != nil {
+		return err
+	}
+	if err = w.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
 }
