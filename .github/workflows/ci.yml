@@ -106,6 +106,7 @@ jobs:
           for test in TestIngestRecovery TestProcessCrashDuringSendData TestAccessSnapshotConsistentCut TestHistoricalIDCollision TestAlertEventCrash TestAlertEventRootReplay TestAlertEventConcurrentGroups TestAlertEventRecoveryRace \
             TestDependentChain TestDependentImport TestDependentMigration TestDependentTrigger TestDependentLineage \
             TestDependentInvalidText TestDependentEmptyThrottle TestDependentDeltaUpgrade TestDependentBlockedHead TestDependentClaimCost TestDependentExistingState \
+            TestDependentTextRate TestDependentRateRecovery TestDependentJSONInteger TestDeltaNonFinite TestJSONPathNumbers \
             TestDependentUintDelta TestDependentCounterReset TestDependentUintUpgrade TestDependentRepeatedSteps \
             TestDependentStepReorder TestDependentLockedPrefix TestDependentClaimScaling TestDeltaPrecision \
             TestDependentRollback TestDependentCrash TestDependentConcurrent TestDependentProducerOrder TestDependentJournal \

@@ -239,3 +239,30 @@ func TestDeltaPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestDeltaNonFinite(t *testing.T) {
+	for _, step := range []int{StepDelta, StepDeltaPerSecond} {
+		rule := Step{Type: step}
+		t.Run(rule.stateKey(), func(t *testing.T) {
+			st := newMemStateStore()
+			chain := Chain{rule, {Type: StepFallback, Params: "7"}}
+			for _, v := range []string{"NaN", "+Inf", "-Inf", "Infinity", "nan"} {
+				if got, err := chain.ApplyContext(t.Context(), 1, st, v, 0); err != nil || got != "7" {
+					t.Fatalf("fallback for %s: %q, %v", v, got, err)
+				}
+			}
+			if len(st.m) != 0 {
+				t.Fatal("invalid baseline saved")
+			}
+			if _, err := chain.ApplyContext(t.Context(), 1, st, "100", 1); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, "-Inf", 1); err != nil || got != "7" {
+				t.Fatal(got, err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, "105", 2); err != nil || got != "5" {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}

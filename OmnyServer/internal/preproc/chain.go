@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -212,18 +213,41 @@ func statefulErr(t int) error {
 	return &StepError{StepType: t, Err: errors.New("stateful step requires state store")}
 }
 
-// Subtract signed bigint operands before any rounding. Even when both
-// fit in int64, their difference can require an extra bit.
-func deltaValue(current, previous string, seconds uint64) (string, error) {
-	current = strings.TrimSpace(current)
-	previous = strings.TrimSpace(previous)
-	if previous == "" {
-		previous = "0"
+var errNonFinite = errors.New("non-finite counter")
+
+// Keep integer operands exact until subtraction, including the zero baseline.
+type counterNumber struct {
+	integer  int64
+	decimal  float64
+	floating bool
+}
+
+func parseCounter(raw string) (counterNumber, error) {
+	raw = strings.TrimSpace(raw)
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return counterNumber{integer: n}, nil
 	}
-	x, ex := strconv.ParseInt(current, 10, 64)
-	y, ey := strconv.ParseInt(previous, 10, 64)
-	if ex == nil && ey == nil {
-		diff := new(big.Int).Sub(big.NewInt(x), big.NewInt(y))
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return counterNumber{}, fmt.Errorf("counter: %w", err)
+	}
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return counterNumber{}, errNonFinite
+	}
+	return counterNumber{decimal: f, floating: true}, nil
+}
+
+func (n counterNumber) asFloat() float64 {
+	if n.floating {
+		return n.decimal
+	}
+	return float64(n.integer)
+}
+
+func (n counterNumber) delta(previous counterNumber, seconds uint64) (string, error) {
+	if !n.floating && !previous.floating {
+		// The difference between two signed bigint values may need an extra bit.
+		diff := new(big.Int).Sub(big.NewInt(n.integer), big.NewInt(previous.integer))
 		if seconds == 1 {
 			return diff.String(), nil
 		}
@@ -234,37 +258,42 @@ func deltaValue(current, previous string, seconds uint64) (string, error) {
 		f, _ := rate.Float64()
 		return strconv.FormatFloat(f, 'f', -1, 64), nil
 	}
-	cur, err := strconv.ParseFloat(current, 64)
-	if err != nil {
-		return "", fmt.Errorf("current value: %w", err)
+	result := (n.asFloat() - previous.asFloat()) / float64(seconds)
+	if math.IsInf(result, 0) || math.IsNaN(result) {
+		return "", errNonFinite
 	}
-	prev, err := strconv.ParseFloat(previous, 64)
-	if err != nil {
-		return "", fmt.Errorf("previous value: %w", err)
-	}
-	return strconv.FormatFloat((cur-prev)/float64(seconds), 'f', -1, 64), nil
+	return strconv.FormatFloat(result, 'f', -1, 64), nil
 }
 
 func applyDelta(ctx context.Context, itemID uint64, st StateStore, s Step, key, value string, ts int64) (string, error) {
 	if st == nil {
 		return "", statefulErr(s.Type)
 	}
+	current, err := parseCounter(value)
+	if err != nil {
+		return "", &StepError{s.Type, err}
+	}
 	state, err := st.GetPreprocessingState(ctx, itemID, key)
 	if err != nil {
 		return "", &StepError{s.Type, err}
 	}
-	result := "0"
-	if s.Type == StepDeltaPerSecond && (state.LastValue == "" || ts <= state.LastTimestamp) {
-		// A new baseline must be numeric even when the rate is zero.
-		if _, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err != nil {
-			return "", &StepError{s.Type, fmt.Errorf("rate baseline: %w", err)}
+	var previous counterNumber
+	if state.LastValue != "" {
+		previous, err = parseCounter(state.LastValue)
+		if errors.Is(err, errNonFinite) {
+			// Older versions could persist NaN or infinity as a rate baseline.
+			state.LastValue = ""
+		} else if err != nil {
+			return "", &StepError{s.Type, err}
 		}
-	} else {
+	}
+	result := "0"
+	if s.Type == StepDelta || (state.LastValue != "" && ts > state.LastTimestamp) {
 		seconds := uint64(1)
 		if s.Type == StepDeltaPerSecond {
 			seconds = uint64(ts) - uint64(state.LastTimestamp)
 		}
-		result, err = deltaValue(value, state.LastValue, seconds)
+		result, err = current.delta(previous, seconds)
 		if err != nil {
 			return "", &StepError{s.Type, err}
 		}
