@@ -111,3 +111,9 @@ func TestLossCancelsInFlightPoll(t *testing.T) {
 		t.Fatal(calls, spy.reads)
 	}
 }
+
+func TestDependentNotPollable(t *testing.T) {
+	if isPollable(model.ItemTypeDependent) || !isPollable(model.ItemTypeCalculated) || !isPollable(model.ItemTypeAggregate) {
+		t.Fatal("unexpected polling registry")
+	}
+}

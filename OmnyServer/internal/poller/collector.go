@@ -22,11 +22,10 @@ type Collector interface {
 }
 
 // HistoryReader — минимальный доступ к хранилищу истории/конфигурации,
-// нужный calculated/aggregate/dependent коллекторам.
+// нужный calculated/aggregate коллекторам.
 type HistoryReader interface {
 	QueryHistory(ctx context.Context, itemIDs []uint64, from, till int64) ([]model.HistoryValue, error)
 	ListItems(ctx context.Context) ([]model.Item, error)
-	GetItem(ctx context.Context, id uint64) (model.Item, error)
 }
 
 // Registry — реестр коллекторов по типу элемента.

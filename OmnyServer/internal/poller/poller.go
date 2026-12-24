@@ -26,7 +26,7 @@ func (e *CollectError) Error() string { return e.Err.Error() }
 func (e *CollectError) Unwrap() error { return e.Err }
 
 // Poller опрашивает элементы поддерживаемых типов (agent, simple, internal,
-// http, calculated, aggregate, dependent).
+// http, calculated, aggregate).
 type Poller struct {
 	timeout    time.Duration
 	metrics    *metrics.Registry
@@ -37,7 +37,7 @@ type Poller struct {
 }
 
 // NewPoller создаёт опросчик с заданным таймаутом на запрос и доступом к истории
-// (для calculated/aggregate/dependent). reader может быть nil — тогда эти типы
+// (для calculated/aggregate). reader может быть nil — тогда эти типы
 // недоступны. gatewayAddr (gRPC omny-gateway) включает SNMP-коллектор.
 // stateStore (может быть nil) обеспечивает персистентность stateful-шагов предобработки.
 func NewPoller(timeout time.Duration, reader HistoryReader, gatewayAddr string, stateStore preproc.StateStore) *Poller {
@@ -49,7 +49,6 @@ func NewPoller(timeout time.Duration, reader HistoryReader, gatewayAddr string, 
 		cols = append(cols,
 			NewCalculatedCollector(reader),
 			NewAggregateCollector(reader),
-			NewDependentCollector(reader),
 		)
 	}
 	if gatewayAddr != "" {

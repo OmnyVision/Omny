@@ -142,8 +142,7 @@ func isPollable(t int) bool {
 		model.ItemTypeSNMP,
 		model.ItemTypeHTTP,
 		model.ItemTypeCalculated,
-		model.ItemTypeAggregate,
-		model.ItemTypeDependent:
+		model.ItemTypeAggregate:
 		return true
 	default:
 		return false

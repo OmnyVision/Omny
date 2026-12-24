@@ -16,14 +16,6 @@ type fakeReader struct {
 }
 
 func (f *fakeReader) ListItems(context.Context) ([]model.Item, error) { return f.items, nil }
-func (f *fakeReader) GetItem(_ context.Context, id uint64) (model.Item, error) {
-	for _, it := range f.items {
-		if it.ItemID == id {
-			return it, nil
-		}
-	}
-	return model.Item{}, nil
-}
 func (f *fakeReader) QueryHistory(_ context.Context, itemIDs []uint64, _, _ int64) ([]model.HistoryValue, error) {
 	var out []model.HistoryValue
 	for _, id := range itemIDs {
@@ -120,46 +112,6 @@ func TestAggregateCollector(t *testing.T) {
 	}
 	if res.Value != "20" {
 		t.Fatalf("value = %q, want 20", res.Value)
-	}
-}
-
-func TestDependentCollector(t *testing.T) {
-	master := uint64(1)
-	r := &fakeReader{
-		items: []model.Item{
-			{ItemID: 1, HostID: 10, Key: "agent.ping", ValueType: model.ValueTypeUint},
-		},
-		history: map[uint64][]model.HistoryValue{
-			1: {{ItemID: 1, Value: "1", ValueType: model.ValueTypeUint}},
-		},
-	}
-	c := NewDependentCollector(r)
-	item := model.Item{Type: model.ItemTypeDependent, MasterItemID: &master}
-	res, err := c.Collect(context.Background(), item, model.Host{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Value != "1" {
-		t.Fatalf("value = %q", res.Value)
-	}
-}
-
-func TestDependentCycleDetection(t *testing.T) {
-	// item 2 -> master 1 -> master 2 (цикл).
-	m1 := uint64(1)
-	m2 := uint64(2)
-	r := &fakeReader{
-		items: []model.Item{
-			{ItemID: 1, MasterItemID: &m2},
-			{ItemID: 2, MasterItemID: &m1},
-		},
-		history: map[uint64][]model.HistoryValue{},
-	}
-	c := NewDependentCollector(r)
-	item := model.Item{Type: model.ItemTypeDependent, MasterItemID: &m1}
-	_, err := c.Collect(context.Background(), item, model.Host{})
-	if err == nil {
-		t.Fatal("expected cycle error")
 	}
 }
 

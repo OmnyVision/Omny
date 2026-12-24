@@ -2,6 +2,12 @@
 
 OmnyServer назначает проверки, принимает метрики, сохраняет историю в PostgreSQL с TimescaleDB и рассчитывает тренды. Триггеры создают события и проблемы. Сервер публикует события через NATS JetStream и отдаёт данные через REST API и WebSocket. Журналы ВМ принимает [OmnyLogs](../OmnyLogs/README.md).
 
+Для [зависимых метрик](../OmnyDocs/docs_monitoring.md#зависимые-метрики)
+укажите `type: 18` и `master_item_id` непосредственного источника. Роль
+`api` сохраняет задания вместе с историей. Для расчёта запустите `worker`
+или `all` с той же БД. Перед обновлением проверьте
+[порядок переключения](../OmnyDocs/docs_database.md#переход-на-событийный-расчёт).
+
 ## Запуск на стенде
 
 Проверьте [omny-server.yaml](../OmnyDeploy/config/omny-server.yaml). Заполните `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` и `JWT_SECRET` в `.env`. Compose запустит PostgreSQL и NATS. Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория

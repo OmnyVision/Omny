@@ -72,6 +72,55 @@ Stateful-шаги (`delta`, `delta_per_second`, `throttling`) хранят со�
 `preprocessing_state` (PostgreSQL) — переживают рестарт и реплики. Ошибка шага
 классифицируется (`StepError`) и может быть перехвачена `fallback`.
 
+### Очередь зависимых метрик
+
+Запись истории и постановка прямых зависимостей подтверждаются одной
+транзакцией. Каждый процесс `worker` или `all` запускает два обработчика.
+Каждый захватывает одно ребро до конца транзакции. Более поздние входы того
+же назначения ждут завершения ранних. Остальные назначения независимы.
+При простое обработчик проверяет очередь раз в секунду. Успешная запись
+создаёт обычное задание `ingest_jobs`. Подтверждение входа не означает,
+что производная уже готова.
+
+Для проверки замените 1 и 2 на ID родителя и назначения.
+
+```sql
+SELECT w.outcome, w.reason, count(*) AS edges,
+       max(now()-w.created_at) AS oldest, min(w.available_at) AS next_due
+FROM dependent_work w WHERE w.outcome IS NULL
+GROUP BY w.outcome,w.reason;
+
+SELECT i.input_id, i.parent_input, i.source_id, i.clock, i.ns,
+       w.target_id, w.rule_version, w.attempt, w.outcome, w.reason,
+       now()-w.created_at AS age,
+       CASE WHEN w.outcome IS NULL THEN w.available_at END AS next_due
+FROM dependent_inputs i JOIN dependent_work w USING(input_id)
+WHERE i.source_id=1 OR w.target_id=2
+ORDER BY i.input_id DESC LIMIT 50;
+
+SELECT i.itemid, i.master_itemid, i.dependent_version, i.status,
+       h.status AS host_status, coalesce(i.proxy_id,h.proxyid,0) AS collector,
+       s.last_clock
+FROM items i LEFT JOIN hosts h USING(hostid) LEFT JOIN item_state s USING(itemid)
+WHERE i.itemid IN (1,2);
+```
+
+Сначала проверьте время входа в соответствующей таблице истории и
+назначения. При отсутствии активной связи вход не попадает в очередь.
+`outcome IS NULL` означает ожидание. Если растёт возраст, проверьте роли,
+соединения, свободное место и блокировки. При `storage` после отката шага
+задержка растёт от 1 до 256 секунд. При потере соединения до фиксации
+попытки строка доступна после освобождения блокировки. В журнале
+`dependent transaction failed` означает ошибку самой транзакции.
+После восстановления БД обработка возобновляется автоматически.
+
+`stored` означает сохранение результата, `dropped` — фильтрацию,
+`changed` — недоступную или изменённую связь. При `invalid_rule` проверьте
+шаги и формат входа, при `invalid_value` — выходной тип и диапазон.
+Для `cycle`, `depth` и `invalid_source` проверьте цепочку родителей до
+физического источника. Исправление конфигурации относится к новым
+измерениям. Не обнуляйте итог завершённых заданий вручную.
+
 ### 2.5 Trigger engine (вычисление триггеров)
 
 После записи значения пересчитывает связанные триггеры:
@@ -443,6 +492,6 @@ rate_limit:
 
 ## 9. Что ещё не реализовано
 
-SNMP/HTTP/SSH/Telnet/IPMI/JMX и calculated/aggregate/dependent элементы,
+SNMP/HTTP/SSH/Telnet/IPMI/JMX и calculated/aggregate элементы,
 корреляция событий/планировщик эскалаций (базовая часть алертинга
 реализована).

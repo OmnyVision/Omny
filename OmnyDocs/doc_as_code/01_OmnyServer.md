@@ -37,7 +37,7 @@ OmnyServer/
 │   ├── model/                   # доменные типы
 │   ├── monitoring/              # freshness/availability, fleet summary
 │   ├── notification/            # медиа-типы (webhook/smtp/script), макросы
-│   ├── poller/                  # опрос (agent/simple/internal/http/calculated/aggregate/dependent)
+│   ├── poller/                  # опрос (agent/simple/internal/http/calculated/aggregate)
 │   ├── retention/               # резолвинг политик хранения (item > group > global)
 │   ├── preproc/                 # предобработка значений (jsonpath/xml/delta/js/prometheus/throttling/validation/fallback)
 │   ├── scheduler/               # планировщик опросов
