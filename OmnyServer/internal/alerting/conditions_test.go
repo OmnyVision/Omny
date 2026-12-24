@@ -118,3 +118,47 @@ func TestMatchSuppression(t *testing.T) {
 
 func uint64Ptr(v uint64) *uint64 { return &v }
 func strPtr(v string) *string    { return &v }
+
+func TestHostConditionAvailability(t *testing.T) {
+	host := func(op int, value string) model.ActionCondition {
+		return model.ActionCondition{ConditionType: CondHost, Operator: op, Value: value}
+	}
+	bad := host(OpLTE, "db")
+	for _, name := range []string{"", " \t\n"} {
+		ev := EventContext{HostName: name, HostID: 12}
+		for _, c := range []model.ActionCondition{host(OpNotEqual, "db"), host(OpEqual, name), host(OpContains, "")} {
+			if matched, err := matchCondition(c, ev); matched || err != nil {
+				t.Fatal(name, c, matched, err)
+			}
+		}
+		if _, err := matchCondition(bad, ev); err != model.ErrInvalidRule {
+			t.Fatal(err)
+		}
+		if matchSuppression(model.EventSuppression{Conditions: map[string]any{"host_contains": ""}}, ev, 1) {
+			t.Fatal("empty host matched")
+		}
+		if !matchSuppression(model.EventSuppression{HostID: uint64Ptr(12)}, ev, 1) {
+			t.Fatal("lost ID")
+		}
+	}
+	ev := EventContext{HostName: " db-01 "}
+	for _, tc := range []struct {
+		c    model.ActionCondition
+		want bool
+	}{
+		{host(OpEqual, " db-01 "), true}, {host(OpEqual, "db-01"), false}, {host(OpContains, "DB"), false}, {host(OpContains, ""), true}, {host(OpNotEqual, ""), true}, {host(OpEqual, ""), false},
+		{model.ActionCondition{ConditionType: CondName, Operator: OpEqual, Value: ""}, true},
+	} {
+		if MatchConditions([]model.ActionCondition{tc.c}, ev) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+	if !matchSuppression(model.EventSuppression{Conditions: map[string]any{"host_contains": ""}}, ev, 1) {
+		t.Fatal("empty operand")
+	}
+	for _, pair := range [][]model.ActionCondition{{bad, host(OpEqual, "other")}, {host(OpEqual, "other"), bad}} {
+		if yes, err := evaluateConditions(pair, ev); yes || err != nil {
+			t.Fatal(yes, err)
+		}
+	}
+}

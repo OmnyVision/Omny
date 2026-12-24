@@ -69,7 +69,8 @@ func matchCondition(c model.ActionCondition, ev EventContext) (bool, error) {
 	case CondName:
 		return compareString(ev.Name, c.Operator, c.Value)
 	case CondHost:
-		return compareString(ev.HostName, c.Operator, c.Value)
+		matched, err := compareString(ev.HostName, c.Operator, c.Value)
+		return matched && strings.TrimSpace(ev.HostName) != "", err
 	default:
 		return false, model.ErrInvalidRule
 	}
@@ -125,7 +126,7 @@ func matchSuppression(s model.EventSuppression, ev EventContext, now int64) bool
 		}
 	}
 	if v, ok := cond["host_contains"].(string); ok {
-		if !strings.Contains(ev.HostName, v) {
+		if strings.TrimSpace(ev.HostName) == "" || !strings.Contains(ev.HostName, v) {
 			return false
 		}
 	}
