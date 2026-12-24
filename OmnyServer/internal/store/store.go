@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"omny.dev/pkg/api"
 	"omny.dev/server/internal/model"
@@ -206,9 +207,12 @@ type Store interface {
 	AlertExistsByDedupeKey(ctx context.Context, dedupeKey string) (bool, error)
 	ListAlerts(ctx context.Context) ([]model.Alert, error)
 	GetAlert(ctx context.Context, id uint64) (model.Alert, error)
-	UpdateAlert(ctx context.Context, a model.Alert) error
-	ListPendingAlerts(ctx context.Context, limit int) ([]model.Alert, error)
-	CreateAlertDelivery(ctx context.Context, d model.AlertDelivery) (model.AlertDelivery, error)
+	ClaimDelivery(context.Context, time.Duration) (Delivery, error)
+	CheckDelivery(context.Context, Delivery) error
+	RenewDelivery(context.Context, Delivery, time.Duration) error
+	FinishDelivery(context.Context, Delivery, DeliveryResult) error
+	DeliveryRecorded(context.Context, Delivery) (bool, error)
+	RetryAlert(context.Context, uint64) (model.Alert, error)
 	ListAlertDeliveries(ctx context.Context, alertID uint64) ([]model.AlertDelivery, error)
 
 	ListTimePeriods(ctx context.Context) ([]model.TimePeriod, error)
@@ -246,15 +250,11 @@ type Store interface {
 	DeleteEscalation(ctx context.Context, id uint64) error
 	ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error)
 	AddEscalationStep(ctx context.Context, s model.EscalationStep) (model.EscalationStep, error)
-	EscalationProgress(ctx context.Context, alertID uint64, step int) (uint64, [][]byte, error)
-	ConfirmEscalationRecipient(ctx context.Context, alertID uint64, step int, previous uint64, recipient []byte) error
-	SetEscalationSeverity(ctx context.Context, eventID uint64, severity int) (bool, error)
-	UnfinishedEscalationSteps(ctx context.Context, alertID uint64) ([]int, error)
+	BeginEscalationCycle(ctx context.Context, d Delivery, step model.EscalationStep) (uint64, [][]byte, error)
+	ConfirmEscalationRecipient(ctx context.Context, d Delivery, step model.EscalationStep, previous uint64, recipient []byte) error
+	UnfinishedEscalationStepIDs(ctx context.Context, alertID uint64) ([]uint64, error)
 	HasEscalationStepDelivered(ctx context.Context, alertID uint64, step int) (bool, error)
 	LastEscalationStepDeliveredAt(ctx context.Context, alertID uint64, step int) (int64, error)
-	ListActiveAlertsByObject(ctx context.Context, objectID uint64) ([]model.Alert, error)
-	CheckOpeningAlert(ctx context.Context, id, event uint64) (bool, error)
-	MarkAlertRecovered(ctx context.Context, alertID uint64) error
 
 	ListNotificationTemplates(ctx context.Context) ([]model.NotificationTemplate, error)
 	CreateNotificationTemplate(ctx context.Context, t model.NotificationTemplate) (model.NotificationTemplate, error)

@@ -112,6 +112,13 @@ func TestAlertEventWorkDeadlinePersistsRetry(t *testing.T) {
 	if !ok || err == nil || ctx.Err() != nil {
 		t.Fatal(ok, err, ctx.Err())
 	}
-	f.expect("select last_error='planning_timeout' and available_at>now() and lease_until is null from alert_event_jobs")
+	var reason string
+	var delay float64
+	var released bool
+	f.check(f.db.QueryRow(t.Context(), "select last_error,extract(epoch from available_at-now())::float8,lease_until is null from alert_event_jobs").Scan(&reason, &delay, &released))
+	t.Logf("reason=%s delay=%f released=%v", reason, delay, released)
+	if reason != "planning_timeout" || delay <= 0 || !released {
+		t.Fatal("retry not scheduled", err)
+	}
 	f.retry()
 }

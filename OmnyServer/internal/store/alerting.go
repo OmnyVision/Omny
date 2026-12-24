@@ -288,9 +288,10 @@ func (p *Postgres) AddActionOperation(ctx context.Context, o model.ActionOperati
 
 const alertColumns = `alertid, eventid, actionid, mediatypeid, userid, escalation_id, status, retries, next_attempt_at, last_error, sent_at, dedupe_key, idempotency_key, subject, message, created_at`
 
-func scanAlert(row pgx.Row) (model.Alert, error) {
+func scanAlert(row pgx.Row, extra ...any) (model.Alert, error) {
 	var a model.Alert
-	err := row.Scan(&a.AlertID, &a.EventID, &a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Status, &a.Retries, &a.NextAttemptAt, &a.LastError, &a.SentAt, &a.DedupeKey, &a.IdempotencyKey, &a.Subject, &a.Message, &a.CreatedAt)
+	fields := []any{&a.AlertID, &a.EventID, &a.ActionID, &a.MediaTypeID, &a.UserID, &a.EscalationID, &a.Status, &a.Retries, &a.NextAttemptAt, &a.LastError, &a.SentAt, &a.DedupeKey, &a.IdempotencyKey, &a.Subject, &a.Message, &a.CreatedAt}
+	err := row.Scan(append(fields, extra...)...)
 	return a, err
 }
 
@@ -345,77 +346,6 @@ func (p *Postgres) GetAlert(ctx context.Context, id uint64) (model.Alert, error)
 		return model.Alert{}, ErrNotFound
 	}
 	return a, err
-}
-
-func (p *Postgres) UpdateAlert(ctx context.Context, a model.Alert) error {
-	tag, err := p.pool.Exec(ctx, `
-		UPDATE alerts SET status = $1, retries = $2, next_attempt_at = $3, last_error = $4, sent_at = $5
-		WHERE alertid = $6`,
-		a.Status, a.Retries, a.NextAttemptAt, a.LastError, a.SentAt, a.AlertID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// ListPendingAlerts возвращает уведомления, готовые к доставке, и «забирает» их
-// (FOR UPDATE SKIP LOCKED + отодвигает next_attempt_at), чтобы несколько worker'ов
-// не доставляли одно уведомление дважды.
-func (p *Postgres) ListPendingAlerts(ctx context.Context, limit int) ([]model.Alert, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	rows, err := tx.Query(ctx, `
-		SELECT `+alertColumns+` FROM alerts
-		WHERE status = 0 AND next_attempt_at <= $1
-		ORDER BY next_attempt_at LIMIT $2
-		FOR UPDATE SKIP LOCKED`, time.Now().Unix(), limit)
-	if err != nil {
-		return nil, err
-	}
-
-	var out []model.Alert
-	var ids []uint64
-	for rows.Next() {
-		a, err := scanAlert(rows)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, a)
-		ids = append(ids, a.AlertID)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Забираем уведомления: отодвигаем next_attempt_at, чтобы другой worker не взял их.
-	if len(ids) > 0 {
-		if _, err := tx.Exec(ctx,
-			`UPDATE alerts SET next_attempt_at = $1 WHERE alertid = ANY($2)`,
-			time.Now().Add(60*time.Second).Unix(), ids); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (p *Postgres) CreateAlertDelivery(ctx context.Context, d model.AlertDelivery) (model.AlertDelivery, error) {
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO alert_deliveries (alertid, attempt, status, error, sent_at, escalation_step)
-		VALUES ($1, $2, $3, $4, $5, $6) RETURNING deliveryid, created_at`,
-		d.AlertID, d.Attempt, d.Status, d.Error, d.SentAt, d.EscalationStep).Scan(&d.DeliveryID, &d.CreatedAt)
-	return d, err
 }
 
 func (p *Postgres) ListAlertDeliveries(ctx context.Context, alertID uint64) ([]model.AlertDelivery, error) {
@@ -934,7 +864,7 @@ func (p *Postgres) DeleteEscalation(ctx context.Context, id uint64) error {
 func (p *Postgres) ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error) {
 	rows, err := p.pool.Query(ctx, `
 		SELECT stepid, escalationid, step, delay, delay_seconds, operationtype, mediatypeid, userid, send_to, severity, subject, message
-		FROM escalation_steps WHERE escalationid = $1 ORDER BY step`, escalationID)
+		FROM escalation_steps WHERE escalationid = $1 ORDER BY step, stepid`, escalationID)
 	if err != nil {
 		return nil, err
 	}
@@ -982,35 +912,6 @@ func (p *Postgres) LastEscalationStepDeliveredAt(ctx context.Context, alertID ui
 		SELECT COALESCE(MAX(sent_at), 0) FROM alert_deliveries
 		WHERE alertid = $1 AND escalation_step = $2 AND status = 1`, alertID, step).Scan(&sentAt)
 	return sentAt, err
-}
-
-// ListActiveAlertsByObject возвращает активные уведомления для триггера (objectid).
-func (p *Postgres) ListActiveAlertsByObject(ctx context.Context, objectID uint64) ([]model.Alert, error) {
-	rows, err := p.pool.Query(ctx, `
-		SELECT `+alertColumns+`
-		FROM alerts
-		WHERE eventid IN (SELECT eventid FROM problem WHERE objectid = $1 AND r_eventid IS NULL)
-		AND status <> 3
-		ORDER BY alertid`, objectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.Alert
-	for rows.Next() {
-		a, err := scanAlert(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-// MarkAlertRecovered помечает уведомление как восстановленное.
-func (p *Postgres) MarkAlertRecovered(ctx context.Context, alertID uint64) error {
-	_, err := p.pool.Exec(ctx, `UPDATE alerts SET status = 3 WHERE alertid = $1`, alertID)
-	return err
 }
 
 func (p *Postgres) ListNotificationTemplates(ctx context.Context) ([]model.NotificationTemplate, error) {

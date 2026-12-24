@@ -2,11 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"time"
 
 	"omny.dev/pkg/api"
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/store"
 )
 
 // createdBy возвращает ID текущего пользователя для аудита.
@@ -233,15 +234,17 @@ func (s *Server) retryAlert(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a, err := s.store.GetAlert(r.Context(), id)
-	if err != nil {
+	a, err := s.store.RetryAlert(r.Context(), id)
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusConflict, api.NewError(api.CodeConflict, "alert cannot be retried"))
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
 		writeStoreError(w, err)
 		return
 	}
-	a.Status = 0
-	a.NextAttemptAt = time.Now().Unix()
-	if err := s.store.UpdateAlert(r.Context(), a); err != nil {
-		writeStoreError(w, err)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, "retry unavailable"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"result": a})

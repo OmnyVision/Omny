@@ -19,12 +19,12 @@ type WebhookSender struct {
 	client  *http.Client
 }
 
-func newWebhookSender(cfg map[string]any) (*WebhookSender, error) {
+func newWebhookSender(ctx context.Context, cfg map[string]any) (*WebhookSender, error) {
 	rawURL := strVal(cfg, "url")
 	if rawURL == "" {
 		return nil, fmt.Errorf("webhook media type requires 'url'")
 	}
-	if err := validateWebhookURL(rawURL); err != nil {
+	if err := checkWebhookURL(ctx, rawURL); err != nil {
 		return nil, err
 	}
 	method := strVal(cfg, "method")
@@ -49,6 +49,12 @@ func newWebhookSender(cfg map[string]any) (*WebhookSender, error) {
 
 // validateWebhookURL запрещает SSRF: loopback, private, link-local и multicast адреса.
 func validateWebhookURL(rawURL string) error {
+	return checkWebhookURL(context.Background(), rawURL)
+}
+
+func checkWebhookURL(ctx context.Context, rawURL string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("invalid webhook url: %w", err)
@@ -60,7 +66,7 @@ func validateWebhookURL(rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("webhook url has no host")
 	}
-	ips, err := net.LookupIP(host)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
 	if err != nil {
 		return fmt.Errorf("webhook url host not resolvable: %w", err)
 	}
@@ -88,6 +94,11 @@ func (w *WebhookSender) Send(ctx context.Context, msg Message) error {
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range w.headers {
 		req.Header.Set(k, v)
+	}
+	if msg.ID != "" {
+		req.Header.Set("Idempotency-Key", msg.ID)
+		// Do not let the transport replay a POST with an ambiguous response.
+		req.GetBody = nil
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {

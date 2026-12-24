@@ -2,6 +2,7 @@ package alerter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -165,12 +166,16 @@ func TestAlertEventCleanup(t *testing.T) {
 	f.sql("drop trigger fail on alerts")
 	f.retry()
 	f.check(f.CloseProblem(t.Context(), f.tr, 1))
-	f.sql("update alert_event_jobs set finished_at=now()-interval '31 days'")
+	f.expect("select status=3 from alerts")
+	// An upgraded installation may still have pending alerts for a closed event.
+	f.sql("update alerts set status=0;update alert_event_jobs set finished_at=now()-interval '31 days'")
 	clean()
 	f.expect("select count(*)=0 from alert_event_jobs")
 	f.expect("select count(*)=1 from alerts")
-	if active, err := f.CheckOpeningAlert(t.Context(), f.number("select alertid from alerts"), id); active || err != nil {
-		t.Fatal(active, err)
+	d, err := f.ClaimDelivery(t.Context(), time.Minute)
+	f.check(err)
+	if d.EventID != id || !errors.Is(f.CheckDelivery(t.Context(), d), store.ErrOpeningClosed) {
+		t.Fatal("closed event allowed")
 	}
 	clean()
 	f.expect("select count(*)=0 from events")
@@ -284,10 +289,8 @@ func TestAlertEventCloseBeforeInsert(t *testing.T) {
 	f.expect("select count(*)=1 and min(eventid)=$1 from alerts", b)
 	f.sql("update alerts set status=1")
 	f.check(f.CloseProblem(ctx, f.tr, time.Now().Unix()))
-	active, err := f.CheckOpeningAlert(ctx, f.number("select alertid from alerts"), b)
-	f.check(err)
-	if active {
-		t.Fatal("sent event still active")
+	if _, err := f.ClaimDelivery(ctx, time.Minute); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("sent event still active", err)
 	}
 	f.expect("select status=1 from alerts")
 }

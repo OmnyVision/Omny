@@ -15,7 +15,7 @@ type Clock func() time.Time
 type escalationStore interface {
 	GetEscalation(ctx context.Context, id uint64) (model.Escalation, error)
 	ListEscalationSteps(ctx context.Context, escalationID uint64) ([]model.EscalationStep, error)
-	UnfinishedEscalationSteps(ctx context.Context, alertID uint64) ([]int, error)
+	UnfinishedEscalationStepIDs(ctx context.Context, alertID uint64) ([]uint64, error)
 	HasEscalationStepDelivered(ctx context.Context, alertID uint64, step int) (bool, error)
 	LastEscalationStepDeliveredAt(ctx context.Context, alertID uint64, step int) (int64, error)
 }
@@ -59,15 +59,13 @@ func (e *EscalationEngine) Evaluate(ctx context.Context, alert model.Alert) (*mo
 
 	// Сначала завершаем начатый цикл, даже если за время аренды
 	// наступил следующий шаг. Удалённые из схемы шаги не возобновляем.
-	if len(steps) > 1 {
-		unfinished, err := e.store.UnfinishedEscalationSteps(ctx, alert.AlertID)
-		if err != nil {
-			return nil, err
-		}
-		for i := range steps {
-			if slices.Contains(unfinished, steps[i].Step) {
-				return &steps[i], nil
-			}
+	unfinished, err := e.store.UnfinishedEscalationStepIDs(ctx, alert.AlertID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range steps {
+		if slices.Contains(unfinished, steps[i].StepID) {
+			return &steps[i], nil
 		}
 	}
 
