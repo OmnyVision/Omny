@@ -143,14 +143,18 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
 Открытия и восстановления используют общую очередь на ролях `worker`
 и `all`. Роль `api` её не обрабатывает. Для разбора конкретного открытия
 задайте в psql его идентификатор. Число попыток и количество уведомлений
-вычисляются отдельно.
+вычисляются отдельно. Для базы в UTF-8 проверка пустого имени использует
+тот же набор пробельных символов, что и Go `strings.TrimSpace`, независимо от локали БД.
 
 ```sql
 \set opening_id 101
 SELECT p.eventid, h.hostid, h.host_name,
        CASE WHEN h.eventid IS NULL THEN 'no_snapshot'
             WHEN h.hostid IS NULL THEN 'unbound'
-            WHEN h.host_name ~ '^[[:space:]]*$' THEN 'empty_name'
+            WHEN btrim(h.host_name,
+                       U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680'
+                    || U&'\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A'
+                    || U&'\2028\2029\202F\205F\3000') = '' THEN 'empty_name'
             ELSE 'known' END AS host_state
 FROM problem p LEFT JOIN problem_hosts h USING (eventid)
 WHERE p.eventid=:'opening_id'::bigint;

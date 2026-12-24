@@ -59,7 +59,8 @@ func TestAlertHostRetry(t *testing.T) {
 				f.sql(`insert into event_suppressions(name,conditions) values('s','{"host_contains":"web-"}')`)
 			}
 			var buf bytes.Buffer
-			before := time.Now()
+			var before time.Time
+			f.check(f.db.QueryRow(t.Context(), "SELECT clock_timestamp()").Scan(&before))
 			reason := "host"
 			fail := func() {
 				ok, err := alerting.ProcessNext(t.Context(), f.Postgres, zerolog.New(&buf))
@@ -94,7 +95,10 @@ func TestAlertHostRetry(t *testing.T) {
 			if log.EventID != event || log.Recovery != recoveryOf || log.Attempt != 1 || log.Message != "retry event notification" || log.Reason != reason || !log.Scheduled || log.Delay <= 0 {
 				t.Fatal(log)
 			}
-			f.expect("select last_error=$2 and attempt=1 and not planned and finished_at is null and lease_until is null and available_at>$3 from alert_event_jobs where eventid=$1", event, reason, before)
+			f.expect(`select last_error=$2 and attempt=1 and not planned
+ and finished_at is null and lease_until is null
+ and available_at >= $3::timestamptz + interval '1 second'
+ from alert_event_jobs where eventid=$1`, event, reason, before)
 			f.expect(`select not exists(select from alerts) and not exists(select from alert_event_operations)
  and not exists(select from correlation_state) and not exists(select from problem_hosts)
  and acknowledged=0 and severity=0 from problem where eventid=$1`, o)
