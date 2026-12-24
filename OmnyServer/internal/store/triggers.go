@@ -161,14 +161,29 @@ func (p *Postgres) GetHostIDByTrigger(ctx context.Context, triggerID uint64) (ui
 }
 
 func (p AlertQueries) GetHostIDByTrigger(ctx context.Context, triggerID uint64) (uint64, error) {
-	var hostID uint64
+	id, _, err := p.triggerHost(ctx, triggerID)
+	return id, err
+}
+
+func (p AlertQueries) triggerHost(ctx context.Context, triggerID uint64) (uint64, string, error) {
+	var id uint64
+	var name *string
 	err := p.pool.QueryRow(ctx, `
-		SELECT i.hostid FROM functions f JOIN items i ON i.itemid = f.itemid
-		WHERE f.triggerid = $1 AND i.hostid IS NOT NULL LIMIT 1`, triggerID).Scan(&hostID)
+		SELECT i.hostid, h.name
+		FROM functions f JOIN items i ON i.itemid = f.itemid
+		LEFT JOIN hosts h ON h.hostid = i.hostid
+		WHERE f.triggerid = $1 AND i.hostid IS NOT NULL
+		ORDER BY f.functionid LIMIT 1`, triggerID).Scan(&id, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrNotFound
+		return 0, "", ErrNotFound
 	}
-	return hostID, err
+	if err != nil {
+		return 0, "", err
+	}
+	if id == 0 || name == nil {
+		return 0, "", ErrConflict
+	}
+	return id, *name, nil
 }
 
 // ListTriggersByTemplate возвращает триггеры, определённые шаблоном.

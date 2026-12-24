@@ -31,22 +31,38 @@ func finish(reason string) (store.AlertPlan, error) {
 	return store.AlertPlan{Outcome: reason}, nil
 }
 
+func eventContext(pr model.Problem) EventContext {
+	id := pr.EventID
+	if pr.REventID != nil {
+		id = *pr.REventID
+	}
+	return EventContext{EventID: id, TriggerID: pr.ObjectID, Severity: pr.Severity, Name: pr.Name}
+}
+
+func (ev *EventContext) loadHost(ctx context.Context, q store.AlertQueries, openingID uint64) error {
+	id, name, err := q.ProblemHost(ctx, openingID, ev.TriggerID)
+	if err != nil {
+		return err
+	}
+	ev.HostID, ev.HostName = id, name
+	return nil
+}
+
 func PlanOpening(ctx context.Context, q store.AlertQueries, pr model.Problem) (store.AlertPlan, error) {
 	if pr.REventID != nil {
 		return fail("invalid_opening", store.ErrConflict)
 	}
-	ev := EventContext{EventID: pr.EventID, Severity: pr.Severity, Name: pr.Name, TriggerID: pr.ObjectID}
+	ev := eventContext(pr)
 	var err error
-	ev.HostID, err = q.GetHostIDByTrigger(ctx, pr.ObjectID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return fail("host", err)
-	}
 	ev.Tags, err = q.GetTriggerTags(ctx, pr.ObjectID)
 	if errors.Is(err, store.ErrNotFound) {
 		return finish("trigger_removed")
 	}
 	if err != nil {
 		return fail("tags", err)
+	}
+	if err := ev.loadHost(ctx, q, pr.EventID); err != nil {
+		return fail("host", err)
 	}
 	res, err := NewCorrelationEngine(q).Correlate(ctx, CorrelationInput{EventID: pr.EventID, TriggerID: pr.ObjectID, HostID: ev.HostID, Tags: ev.Tags})
 	if err != nil {

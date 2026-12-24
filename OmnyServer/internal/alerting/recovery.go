@@ -16,7 +16,8 @@ func PlanRecovery(ctx context.Context, q store.AlertQueries, pr model.Problem) (
 	if pr.REventID == nil || *pr.REventID == 0 {
 		return fail("invalid_recovery", store.ErrConflict)
 	}
-	ev := EventContext{TriggerID: pr.ObjectID, EventID: *pr.REventID, Severity: pr.Severity, Name: pr.Name}
+	ev := eventContext(pr)
+	hostLoaded := false
 	vars := map[string]string{notification.MacroTriggerName: ev.Name, notification.MacroEventID: strconv.FormatUint(ev.EventID, 10)}
 	actions, err := q.ListActions(ctx)
 	if err != nil {
@@ -37,6 +38,12 @@ func PlanRecovery(ctx context.Context, q store.AlertQueries, pr model.Problem) (
 		conds, err := q.ListActionConditions(ctx, act.ActionID)
 		if err != nil {
 			return fail("conditions", err)
+		}
+		if !hostLoaded && needsHost(conds, ev) {
+			if err := ev.loadHost(ctx, q, pr.EventID); err != nil {
+				return fail("host", err)
+			}
+			hostLoaded = true
 		}
 		matched, err := evaluateConditions(conds, ev)
 		if err != nil {
@@ -64,4 +71,20 @@ func PlanRecovery(ctx context.Context, q store.AlertQueries, pr model.Problem) (
 		}
 	}
 	return plan, nil
+}
+
+// A definite mismatch on another field excludes the action regardless
+// of host availability or the order of its conditions.
+func needsHost(conds []model.ActionCondition, ev EventContext) bool {
+	needed := false
+	for _, c := range conds {
+		if c.ConditionType == CondHost {
+			needed = true
+			continue
+		}
+		if match, err := matchCondition(c, ev); err == nil && !match {
+			return false
+		}
+	}
+	return needed
 }

@@ -132,6 +132,23 @@ func (p *Postgres) withAlertEvent(ctx context.Context, j AlertJob, fn func(pgx.T
 	})
 }
 
+// ProblemHost runs under the planner's problem row lock. A NULL hostid
+// records a known absence, distinct from an incident not yet planned.
+func (q AlertQueries) ProblemHost(ctx context.Context, openingID, triggerID uint64) (uint64, string, error) {
+	var id uint64
+	var name string
+	err := q.pool.QueryRow(ctx, "SELECT coalesce(hostid,0),host_name FROM problem_hosts WHERE eventid=$1", openingID).Scan(&id, &name)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, name, err
+	}
+	id, name, err = q.triggerHost(ctx, triggerID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return 0, "", err
+	}
+	err = oneRow(q.pool.Exec(ctx, "INSERT INTO problem_hosts(eventid,hostid,host_name) VALUES($1,nullif($2::bigint,0),$3)", openingID, id, name))
+	return id, name, err
+}
+
 // A concurrent INSERT/UPDATE of the same root makes a repeatable-read writer
 // abort with 40001. The retry sees the winner and never replaces an active root.
 func (p *Postgres) PlanAlertJob(ctx context.Context, j AlertJob, plan Planner) ([]string, error) {

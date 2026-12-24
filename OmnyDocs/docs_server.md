@@ -116,6 +116,13 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
   `retry event notification` содержит этап, попытку, возраст и задержку.
   При `scheduled=false` проверьте итог в БД и срок аренды. Ошибки `host`, `tags`,
   `correlation`, `timeperiod` требуют проверки соответствующих данных и прав.
+  При `host` проверьте версию схемы, права чтения `functions`, `items`, `hosts`,
+  чтения и вставки `problem_hosts`, а также соответствие ненулевого
+  `items.hostid` записи в `hosts`. Сверьте `eventid`, `recovery_of`, `attempt`,
+  `reason`, `delay` и `scheduled` в журнале. После устранения причины дождитесь
+  автоматического повтора. Отсутствие привязки или пустое имя допускается
+  без повтора. Проверьте техническое имя и регистрацию функций триггера,
+  если действие пропущено из-за данных. Снимок текущей проблемы сохраняется.
   В `invalid_suppression:17` и `invalid_correlation:23` число указывает на
   `suppressionid` или `correlationid`. Проверьте указанное правило.
   Для `invalid_condition:42` проверьте тип, оператор и значение условий
@@ -140,6 +147,14 @@ SELECT count(*) AS delivery_pending FROM alerts WHERE status = 0;
 
 ```sql
 \set opening_id 101
+SELECT p.eventid, h.hostid, h.host_name,
+       CASE WHEN h.eventid IS NULL THEN 'no_snapshot'
+            WHEN h.hostid IS NULL THEN 'unbound'
+            WHEN h.host_name ~ '^[[:space:]]*$' THEN 'empty_name'
+            ELSE 'known' END AS host_state
+FROM problem p LEFT JOIN problem_hosts h USING (eventid)
+WHERE p.eventid=:'opening_id'::bigint;
+
 SELECT p.eventid AS opening_id, p.r_eventid AS recovery_id, r.value,
        j.attempt, j.planned, j.outcome, j.last_error,
        j.available_at, j.lease_until, j.finished_at,
