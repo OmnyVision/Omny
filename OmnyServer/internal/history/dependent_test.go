@@ -354,3 +354,83 @@ func TestDependentBacklog(t *testing.T) {
 	s.expect("select count(*)=120 and bool_and(outcome='stored') from dependent_work")
 	s.expect("select count(*)=180 from history")
 }
+
+func TestDependentInvalidText(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`update items set value_type=4;
+ update items set preprocessing='[{"type":1,"params":"$.x"},{"type":9,"params":"30"}]' where itemid=2`)
+	bad := s.point("bad", 12, `{"x":"a\u0000b"}`)
+	good := s.point("good", 34, `{"x":"valid"}`)
+	bad.Value.ValueType, good.Value.ValueType = model.ValueTypeText, model.ValueTypeText
+	good.Value.Clock += 60
+	s.write(bad, good)
+	s.step()
+	s.pg.Close()
+	s.pg = s.connect()
+	s.expect("select not exists(select from preprocessing_state)")
+	s.expect("select outcome is not distinct from 'invalid_value' and attempt=1 from dependent_work order by input_id limit 1")
+	s.drain()
+	s.write(bad, good)
+	s.drain()
+	s.expect("select count(*)=2 from history_text where itemid=1")
+	s.expect("select count(*)=2 and count(distinct itemid)=2 and bool_and(value='valid' and clock=$1 and ns=34) from history_text where itemid in (2,3)", good.Value.Clock)
+	s.expect("select count(*)=1 and bool_and(version=1) from preprocessing_state")
+}
+
+func TestDependentEmptyThrottle(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`update items set value_type=4;
+ update items set preprocessing='[{"type":9,"params":"30"}]' where itemid=2`)
+	for _, offset := range []int64{0, 1, 30} {
+		a := s.point(fmt.Sprint(offset), offset, "valid")
+		a.Value.ValueType = model.ValueTypeText
+		a.Value.Clock += offset
+		if offset == 0 {
+			a.Value.Value = ""
+		}
+		s.write(a)
+		s.drain()
+		if offset == 0 {
+			s.pg.Close()
+			s.pg = s.connect()
+		}
+	}
+	s.expect("select count(*)=3 from history_text where itemid=1")
+	for _, id := range []int{2, 3} {
+		s.expect("select count(*)=2 and count(*) filter(where value='' and clock=$2 and ns=0)=1 and count(*) filter(where value='valid' and clock=$2+30 and ns=30)=1 from history_text where itemid=$1", id, s.clock)
+	}
+	s.expect("select count(*)=5 and count(*) filter(where target_id=2 and outcome='dropped')=1 and count(*) filter(where target_id=3)=2 from dependent_work")
+}
+
+func TestDependentBlockedHead(t *testing.T) {
+	s := newSeries(t)
+	s.exec(`insert into items(hostid,name,key_,type,master_itemid) values
+ (1,'E','e',2,null),(1,'F','f',18,4);
+ update items set preprocessing='[{"type":5}]' where itemid=2`)
+	const n = 32
+	batch := make([]model.HistoryValue, n)
+	for i := range batch {
+		batch[i] = model.HistoryValue{ItemID: 1, Clock: s.clock, NS: int64(i), Value: fmt.Sprint(i + 1)}
+	}
+	s.check(s.pg.InsertHistory(s.ctx, batch))
+	s.exec("update dependent_work set available_at=now()+interval '256 seconds' where input_id=1")
+	for _, locked := range []bool{false, true} {
+		if locked {
+			s.exec("update dependent_work set available_at=now() where input_id=1")
+			s.exec("begin;select from dependent_work where input_id=1 for update")
+		}
+		for i := range 5 {
+			s.check(s.pg.InsertHistory(s.ctx, []model.HistoryValue{{ItemID: 4, Clock: s.clock, NS: int64(i), Value: "7"}}))
+			s.step()
+		}
+		if locked {
+			s.exec("rollback")
+		}
+		s.expect("select count(*)=$1 and bool_and(attempt=0 and outcome is null) from dependent_work where target_id=2", n)
+	}
+	s.expect("select count(*)=10 from history where itemid=5")
+	s.drain()
+	for _, id := range []int{2, 3} {
+		s.expect("select count(*)=$2 and count(distinct ns)=$2 and min(ns)=0 and max(ns)=$2-1 and bool_and(value=1) from history where itemid=$1", id, n)
+	}
+}

@@ -99,18 +99,22 @@ func TestDeltaPerSecond(t *testing.T) {
 }
 
 func TestThrottling(t *testing.T) {
-	st := newMemStateStore()
-	c := Chain{{Type: StepThrottling, Params: "60"}}
-	out, err := c.ApplyContext(context.Background(), 1, st, "1", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out != "1" {
-		t.Fatalf("first got %q, want 1", out)
-	}
-	_, err = c.ApplyContext(context.Background(), 1, st, "2", 10)
-	if !errors.Is(err, ErrDrop) {
-		t.Fatalf("second got err %v, want ErrDrop", err)
+	for _, tc := range []struct{ name, value string }{{"number", "1"}, {"empty", ""}, {"decoded NUL", "a\x00b"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newMemStateStore()
+			c := Chain{{Type: StepThrottling, Params: "60"}}
+			out, err := c.ApplyContext(t.Context(), 1, st, tc.value, 0)
+			if err != nil || out != tc.value {
+				t.Fatalf("first: %q, %v", out, err)
+			}
+			state, err := st.GetPreprocessingState(t.Context(), 1, "throttling")
+			if err != nil || state.LastValue != "" || !state.HasTimestamp {
+				t.Fatalf("expected timestamp only, got %+v, %v", state, err)
+			}
+			if _, err := c.ApplyContext(t.Context(), 1, st, "2", 10); !errors.Is(err, ErrDrop) {
+				t.Fatalf("second got err %v, want ErrDrop", err)
+			}
+		})
 	}
 }
 

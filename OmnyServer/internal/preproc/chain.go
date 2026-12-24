@@ -255,10 +255,10 @@ func applyThrottling(ctx context.Context, itemID uint64, st StateStore, s Step, 
 	if err != nil {
 		return "", &StepError{s.Type, err}
 	}
-	if state.LastValue != "" && ts-state.LastTimestamp < interval {
+	if state.HasTimestamp && ts-state.LastTimestamp < interval {
 		return "", ErrDrop
 	}
-	if err := st.SetPreprocessingState(ctx, itemID, "throttling", model.PreprocessingState{LastValue: value, LastTimestamp: ts}); err != nil {
+	if err := st.SetPreprocessingState(ctx, itemID, "throttling", model.PreprocessingState{HasTimestamp: true, LastTimestamp: ts}); err != nil {
 		return "", &StepError{s.Type, err}
 	}
 	return value, nil

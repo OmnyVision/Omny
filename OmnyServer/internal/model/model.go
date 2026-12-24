@@ -49,6 +49,7 @@ type PreprocessingStep struct {
 
 // PreprocessingState — персистентное состояние stateful-шага предобработки.
 type PreprocessingState struct {
+	HasTimestamp  bool   `json:"-"`
 	LastValue     string `json:"last_value"`
 	LastTimestamp int64  `json:"last_timestamp"`
 }

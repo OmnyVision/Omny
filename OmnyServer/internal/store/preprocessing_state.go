@@ -43,6 +43,7 @@ func readPreprocessingState(ctx context.Context, q stateQueries, itemID uint64, 
 		s.LastValue = *lastValue
 	}
 	if lastTimestamp != nil {
+		s.HasTimestamp = true
 		s.LastTimestamp = *lastTimestamp
 	}
 	return s, nil
