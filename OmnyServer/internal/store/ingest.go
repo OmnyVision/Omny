@@ -255,6 +255,7 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 	}
 	batch := &pgx.Batch{}
 	var inserted []model.HistoryValue
+	var insertedIDs []string
 	for i, s := range fresh {
 		at := positions[i]
 		if r, ok := raced[s.ID]; ok {
@@ -265,6 +266,7 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 		switch s.Reason {
 		case "":
 			inserted = append(inserted, s.Value)
+			insertedIDs = append(insertedIDs, s.ID)
 			if err := s.queue(batch); err != nil {
 				return nil, err
 			}
@@ -280,6 +282,9 @@ func (p *Postgres) commitSamples(ctx context.Context, samples []Sample) ([]Outco
 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, err
 		}
+	}
+	if err := queueDependents(ctx, tx, inserted, insertedIDs, 0, nil); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

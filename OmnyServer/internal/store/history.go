@@ -36,6 +36,9 @@ func (p *Postgres) InsertHistory(ctx context.Context, values []model.HistoryValu
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
+	if err := queueDependents(ctx, tx, values, nil, 0, nil); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

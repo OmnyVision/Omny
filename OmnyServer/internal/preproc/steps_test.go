@@ -99,18 +99,22 @@ func TestDeltaPerSecond(t *testing.T) {
 }
 
 func TestThrottling(t *testing.T) {
-	st := newMemStateStore()
-	c := Chain{{Type: StepThrottling, Params: "60"}}
-	out, err := c.ApplyContext(context.Background(), 1, st, "1", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out != "1" {
-		t.Fatalf("first got %q, want 1", out)
-	}
-	_, err = c.ApplyContext(context.Background(), 1, st, "2", 10)
-	if !errors.Is(err, ErrDrop) {
-		t.Fatalf("second got err %v, want ErrDrop", err)
+	for _, tc := range []struct{ name, value string }{{"number", "1"}, {"empty", ""}, {"decoded NUL", "a\x00b"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newMemStateStore()
+			c := Chain{{Type: StepThrottling, Params: "60"}}
+			out, err := c.ApplyContext(t.Context(), 1, st, tc.value, 0)
+			if err != nil || out != tc.value {
+				t.Fatalf("first: %q, %v", out, err)
+			}
+			state, err := st.GetPreprocessingState(t.Context(), 1, "throttling")
+			if err != nil || state.LastValue != "" || !state.HasTimestamp {
+				t.Fatalf("expected timestamp only, got %+v, %v", state, err)
+			}
+			if _, err := c.ApplyContext(t.Context(), 1, st, "2", 10); !errors.Is(err, ErrDrop) {
+				t.Fatalf("second got err %v, want ErrDrop", err)
+			}
+		})
 	}
 }
 
@@ -208,5 +212,57 @@ func TestDeltaPersistsAcrossRestart(t *testing.T) {
 	}
 	if out != "50" {
 		t.Fatalf("after restart got %q, want 50", out)
+	}
+}
+
+func TestDeltaPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, prev, cur, want string
+		step                  int
+		elapsed               int64
+	}{
+		{"fraction", "1.75", "1.25", "-0.5", StepDelta, 1},
+		{"negative overflow", "9223372036854775807", "-9223372036854775808", "-18446744073709551615", StepDelta, 1},
+		{"positive overflow", "-9223372036854775808", "9223372036854775807", "18446744073709551615", StepDelta, 1},
+		{"rate", "9007199254740992", "9007199254740993", "0.5", StepDeltaPerSecond, 2},
+		{"integer rate", "0", "9223372036854775807", "9223372036854775807", StepDeltaPerSecond, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newMemStateStore()
+			chain := Chain{{Type: tc.step}}
+			if _, err := chain.ApplyContext(t.Context(), 1, st, tc.prev, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, tc.cur, tc.elapsed); err != nil || got != tc.want {
+				t.Fatalf("got %q, %v want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeltaNonFinite(t *testing.T) {
+	for _, step := range []int{StepDelta, StepDeltaPerSecond} {
+		rule := Step{Type: step}
+		t.Run(rule.stateKey(), func(t *testing.T) {
+			st := newMemStateStore()
+			chain := Chain{rule, {Type: StepFallback, Params: "7"}}
+			for _, v := range []string{"NaN", "+Inf", "-Inf", "Infinity", "nan"} {
+				if got, err := chain.ApplyContext(t.Context(), 1, st, v, 0); err != nil || got != "7" {
+					t.Fatalf("fallback for %s: %q, %v", v, got, err)
+				}
+			}
+			if len(st.m) != 0 {
+				t.Fatal("invalid baseline saved")
+			}
+			if _, err := chain.ApplyContext(t.Context(), 1, st, "100", 1); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, "-Inf", 1); err != nil || got != "7" {
+				t.Fatal(got, err)
+			}
+			if got, err := chain.ApplyContext(t.Context(), 1, st, "105", 2); err != nil || got != "5" {
+				t.Fatal(got, err)
+			}
+		})
 	}
 }
