@@ -10,35 +10,43 @@ import (
 )
 
 const (
-	maxBatches  = 8
-	drainWindow = 500 * time.Millisecond
+	maxBatches    = 8
+	drainWindow   = 500 * time.Millisecond
+	minDrainPause = 10 * time.Millisecond
 )
 
 var errAdmissionChanged = errors.New("delivery admission changed")
 
 func (s *Scheduler) runDelivery(ctx context.Context, kind string) {
 	for ctx.Err() == nil {
-		if err := s.drain(ctx, kind, maxBatches, time.Now().Add(drainWindow)); err != nil && ctx.Err() == nil {
+		start := time.Now()
+		budgetExhausted, err := s.drain(ctx, kind, maxBatches, start.Add(drainWindow))
+		if err != nil && ctx.Err() == nil {
 			s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
 		}
-		// Start the idle interval after the last exchange. A long failure must
-		// not leave a pending tick that immediately repeats the request.
+		// Only a productive, budget-limited pass earns credit for elapsed time.
+		// Failures and idle queues always get a fresh interval after completion.
+		pause := time.Second
+		if budgetExhausted {
+			pause = max(minDrainPause, time.Second-time.Since(start))
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(pause):
 		}
 	}
 }
 
-func (s *Scheduler) drain(ctx context.Context, kind string, limit int, until time.Time) error {
+func (s *Scheduler) drain(ctx context.Context, kind string, limit int, until time.Time) (budgetExhausted bool, err error) {
 	for i := 0; i < limit && time.Now().Before(until); i++ {
 		more, err := s.deliverBatch(ctx, kind)
 		if err != nil || !more {
-			return err
+			return false, err
 		}
+		budgetExhausted = true
 	}
-	return nil
+	return budgetExhausted, nil
 }
 
 func (s *Scheduler) deliver(ctx context.Context, kind string) error {

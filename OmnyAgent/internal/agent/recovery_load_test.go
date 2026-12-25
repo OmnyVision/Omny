@@ -146,7 +146,7 @@ func recoveryCycle(t *testing.T, path string, cycle, outage, recovery int) {
 	var workers sync.WaitGroup
 	workers.Go(func() { s.Run(ctx) })
 	defer func() { cancel(); workers.Wait() }()
-	stopPolling := pollRecoveryStatus(t, s.store)
+	stopPolling := pollRecoveryStatus(t, s.store, nil)
 	defer stopPolling()
 	t.Logf("setup=%v", time.Since(setup))
 
@@ -309,7 +309,7 @@ func recoveryLatency(t *testing.T, name string, samples []time.Duration) {
 	t.Logf("%s n=%d p50=%v p95=%v p99=%v", name, len(samples), p(50), p(95), p(99))
 }
 
-func pollRecoveryStatus(t *testing.T, store *outbox.Store) func() {
+func pollRecoveryStatus(t *testing.T, store *outbox.Store, updates chan<- outbox.Status) func() {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st, err := store.Status(r.Context())
@@ -351,6 +351,10 @@ func pollRecoveryStatus(t *testing.T, store *outbox.Store) func() {
 					return
 				}
 				samples[i] = append(samples[i], time.Since(start))
+				select {
+				case updates <- st:
+				default:
+				}
 				skipped := int(time.Since(next) / period)
 				missed[i] += skipped
 				next = next.Add(time.Duration(1+skipped) * period)

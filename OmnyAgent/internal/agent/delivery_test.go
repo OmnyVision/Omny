@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mattn/go-sqlite3"
@@ -55,8 +57,9 @@ func TestIS10BoundedDrain(t *testing.T) {
 			}
 			for _, limit := range []int{4, 8} {
 				start := time.Now()
-				if err := s.drain(t.Context(), "agent data", limit, start.Add(time.Minute)); err != nil {
-					t.Fatal(err)
+				exhausted, err := s.drain(t.Context(), "agent data", limit, start.Add(time.Minute))
+				if err != nil || exhausted != (n == 3072) {
+					t.Fatal("budget", limit, exhausted, err)
 				}
 				t.Logf("budget=%d sent=%d elapsed=%v", limit, sent, time.Since(start))
 				if limit == 4 && sent != min(n, 1024) {
@@ -66,6 +69,76 @@ func TestIS10BoundedDrain(t *testing.T) {
 			if sent != n || len(batches) != (n+255)/256 {
 				t.Fatal(sent, len(batches))
 			}
+		})
+	}
+}
+
+func TestIS10DeliveryCadence(t *testing.T) {
+	for _, tc := range []struct {
+		name, status            string
+		duration, second, third time.Duration
+	}{
+		{"fast", "stored", 490 * time.Millisecond, 490 * time.Millisecond, time.Second},
+		{"boundary", "stored", 500 * time.Millisecond, time.Second, 2 * time.Second},
+		{"slow", "stored", 550 * time.Millisecond, time.Second, 2 * time.Second},
+		{"overrun", "stored", 1200 * time.Millisecond, 1210 * time.Millisecond, 2420 * time.Millisecond},
+		{"slow failure", "error", 1200 * time.Millisecond, 2200 * time.Millisecond, 4400 * time.Millisecond},
+		{"empty ACK", "empty", 550 * time.Millisecond, 1550 * time.Millisecond, 3100 * time.Millisecond},
+		{"retry only", "retry", 550 * time.Millisecond, 1550 * time.Millisecond, 3100 * time.Millisecond},
+		{"bad ACK", "invalid", 550 * time.Millisecond, 1550 * time.Millisecond, 3100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := deliveryScheduler(t, ":memory:")
+				queueSamples(t, s, "agent data", 3*256)
+				var starts []time.Duration
+				start := time.Now()
+				s.exchange = func(req, out any) error {
+					d := req.(delivery)
+					starts = append(starts, time.Since(start))
+					if len(d.Data) != 256 {
+						t.Errorf("incomplete batch: %d", len(d.Data))
+					}
+					time.Sleep(tc.duration)
+					if tc.status == "error" {
+						return errors.New("offline")
+					}
+					if err := stored(req, out); err != nil {
+						return err
+					}
+					ack := out.(*protocol.InfoResponse)
+					switch tc.status {
+					case "empty":
+						ack.Results = nil
+					case "retry":
+						for i := range ack.Results {
+							ack.Results[i].Status = "retry"
+						}
+					case "invalid":
+						ack.BatchID = "wrong"
+					}
+					return nil
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan struct{})
+				go func() { defer close(done); s.runDelivery(ctx, "agent data") }()
+				time.Sleep(tc.third + tc.duration + time.Millisecond)
+				synctest.Wait()
+				stopped := time.Now()
+				cancel()
+				<-done
+				if !time.Now().Equal(stopped) {
+					t.Fatal("cancellation waited for timer")
+				}
+				if want := []time.Duration{0, tc.second, tc.third}; !slices.Equal(starts, want) {
+					t.Fatalf("starts %v, want %v", starts, want)
+				}
+				st, err := s.store.Status(t.Context())
+				if err != nil || (st.Bytes == 0) != (tc.status == "stored") {
+					t.Fatal(st, err)
+				}
+			})
 		})
 	}
 }
@@ -96,8 +169,8 @@ func TestIS10BackoffOnNoProgress(t *testing.T) {
 				}
 				return nil
 			}
-			err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute))
-			if (err != nil) != (mode == "offline") {
+			exhausted, err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute))
+			if exhausted || (err != nil) != (mode == "offline") {
 				t.Fatal(err)
 			}
 			st, err := s.store.Status(t.Context())
@@ -161,7 +234,7 @@ func TestIS10WireBudget(t *testing.T) {
 			calls++
 			return stored(req, out)
 		}
-		if err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute)); err != nil || calls != 2 {
+		if _, err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute)); err != nil || calls != 2 {
 			t.Fatal(err, calls)
 		}
 	}
@@ -294,7 +367,7 @@ func TestIS10PermitBetweenBatches(t *testing.T) {
 	}
 	checkSchedule(t, s, routeSchedule(logsA), false)
 	s.permit = a
-	if err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute)); err != nil || calls != 2 {
+	if _, err := s.drain(t.Context(), "log data", 8, time.Now().Add(time.Minute)); err != nil || calls != 2 {
 		t.Fatal(err, calls)
 	}
 	if st, err := s.store.Status(t.Context()); err != nil || st.Logs != 1 {
@@ -353,7 +426,7 @@ func TestIS10IndependentSenders(t *testing.T) {
 			}
 			cancel()
 			<-done
-			if err := s.drain(ctx, blocked, 8, time.Now().Add(time.Minute)); !errors.Is(err, context.Canceled) {
+			if _, err := s.drain(ctx, blocked, 8, time.Now().Add(time.Minute)); !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
 			}
 		})
@@ -423,7 +496,7 @@ func TestIS10LostAckRestart(t *testing.T) {
 	if renewals != 2 || !protocol.ValidSampleID(s.logID()) {
 		t.Fatal("renewal or issuance")
 	}
-	if err := s.drain(ctx, "log data", 8, time.Now().Add(time.Minute)); err != nil || attempts != 1 {
+	if _, err := s.drain(ctx, "log data", 8, time.Now().Add(time.Minute)); err != nil || attempts != 1 {
 		t.Fatal(err, attempts)
 	}
 	deadline(0)

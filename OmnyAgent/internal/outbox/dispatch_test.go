@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattn/go-sqlite3"
+
 	"omny.dev/pkg/protocol"
 )
 
@@ -40,7 +42,7 @@ func TestIS10DispatchOrder(t *testing.T) {
 					}
 				}
 				for _, budget := range []int{3, 6, 7, 100} {
-					batch, err := s.selectBatch(ctx, "log data", budget, allowed, true, time.UnixMilli(ms))
+					batch, err := s.selectBatch(ctx, "log data", budget, allowed, true, func() time.Time { return time.UnixMilli(ms) })
 					n := min(len(want), (budget+1)/4)
 					if err != nil || len(batch.Records) != n || (batch.Stop == ByteLimit) != (n < len(want)) {
 						t.Fatalf("ms=%d budget=%d got %+v want %v: %v", ms, budget, batch, want[:n], err)
@@ -69,6 +71,82 @@ func TestIS10DispatchOrder(t *testing.T) {
 	}
 	if _, err := s.Pending(ctx, "agent data", 1); !errors.Is(err, ErrRecordTooLarge) {
 		t.Fatal(err)
+	}
+}
+
+func TestIS10DueDuringAppend(t *testing.T) {
+	const prefix = "ol1:11111111111111111111111111111111:22222222222222222222222222222222:"
+	for _, tc := range []struct {
+		name, kind, namespace string
+		pending               bool
+	}{
+		{"metrics", "agent data", "", false},
+		{"pending", "agent data", "", true},
+		{"permitted logs", "log data", prefix, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := localStore(t, filepath.Join(t.TempDir(), "queue.db"))
+			if err := s.Bind(ctx, "server", "vm", false); err != nil {
+				t.Fatal(err)
+			}
+			first := "A"
+			if tc.namespace != "" {
+				first = tc.namespace + strings.Repeat("a", 64)
+			}
+			appendRecord := func(id string) error {
+				return s.Append(ctx, tc.kind, id, []byte(fmt.Sprintf(`{"sample_id":%q}`, id)), nil, 0)
+			}
+			read := func() ([]Record, error) {
+				if tc.pending {
+					return s.Pending(ctx, tc.kind, 1024)
+				}
+				b, err := s.NextBatch(ctx, tc.kind, 1024, tc.namespace)
+				return b.Records, err
+			}
+			if err := appendRecord(first); err != nil {
+				t.Fatal(err)
+			}
+
+			// Hand off to the reader inside the writer transaction. The new
+			// row cannot become visible until the earlier retry is eligible.
+			entered := make(chan struct{})
+			var due time.Time
+			err := s.conn.Raw(func(c any) error {
+				return c.(*sqlite3.SQLiteConn).RegisterFunc("hold_insert", func() int {
+					close(entered)
+					time.Sleep(time.Until(due))
+					return 0
+				}, false)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			execSQL(t, s, "CREATE TEMP TRIGGER hold BEFORE INSERT ON queue BEGIN SELECT hold_insert(); END")
+			due = time.Now().Add(200 * time.Millisecond)
+			execSQL(t, s, "INSERT INTO attempts VALUES(?,1,?)", first, due.UnixMilli())
+			if rows, err := read(); err != nil || len(rows) != 0 {
+				t.Fatal("early retry", rows, err)
+			}
+			written := make(chan error, 1)
+			go func() { written <- appendRecord("B") }()
+			select {
+			case <-entered:
+			case err := <-written:
+				t.Fatal("insert missed barrier", err)
+			}
+			started := time.Now()
+			rows, err := read()
+			if writeErr := <-written; writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if !started.Before(due) {
+				t.Fatal("reader missed retry boundary")
+			}
+			if err != nil || len(rows) != 2 || rows[0].ID != first || rows[1].ID != "B" {
+				t.Fatal("wrong eligible prefix", rows, err)
+			}
+		})
 	}
 }
 

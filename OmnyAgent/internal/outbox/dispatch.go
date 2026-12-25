@@ -71,7 +71,7 @@ type Batch struct {
 }
 
 func (s *Store) Pending(ctx context.Context, kind string, budget int) ([]Record, error) {
-	batch, err := s.selectBatch(ctx, kind, budget, "", false, time.Now())
+	batch, err := s.selectBatch(ctx, kind, budget, "", false, time.Now)
 	return batch.Records, err
 }
 
@@ -81,7 +81,7 @@ func (s *Store) PendingLogs(ctx context.Context, budget int, prefix string) ([]R
 }
 
 func (s *Store) NextBatch(ctx context.Context, kind string, budget int, prefix string) (Batch, error) {
-	return s.selectBatch(ctx, kind, budget, prefix, kind == "log data", time.Now())
+	return s.selectBatch(ctx, kind, budget, prefix, kind == "log data", time.Now)
 }
 
 // HasExtendedLogs includes rows waiting for a retry deadline.
@@ -101,11 +101,12 @@ const permittedRange = `
  UNION ALL SELECT seq FROM dispatch WHERE kind=?1 AND namespace=?3 AND due IS NULL
  UNION ALL SELECT seq FROM dispatch WHERE kind=?1 AND namespace=?3 AND due<=?2`
 
-func (s *Store) selectBatch(ctx context.Context, kind string, budget int, prefix string, filter bool, now time.Time) (Batch, error) {
+func (s *Store) selectBatch(ctx context.Context, kind string, budget int, prefix string, filter bool, now func() time.Time) (Batch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	selection := readyRange
-	args := []any{kind, now.UnixMilli()}
+	// A retry can become eligible while an earlier writer holds the lock.
+	args := []any{kind, now().UnixMilli()}
 	if !filter && kind == "log data" {
 		// Administrative reads include all namespaces, independently of routing.
 		selection = "SELECT seq FROM dispatch WHERE kind=?1 AND (due IS NULL OR due<=?2)"
