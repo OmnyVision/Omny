@@ -49,3 +49,55 @@ func TestDependentTrigger(t *testing.T) {
 	f.expect("select count(*)=2 from alerts")
 	f.expect("select last_clock=$2 from item_state where itemid=$1", f.item, now+1)
 }
+
+func TestIS47Delivery(t *testing.T) {
+	f := recoveryFixture(t)
+	ctx := t.Context()
+	f.sql("update triggers set expression='{h:k.nodata(5m)}=1';update action_operations set userid=(select userid from user_media)")
+	now := time.Now().Truncate(time.Second)
+	e := trigger.NewEngine(f.Postgres, nil, zerolog.Nop())
+	e.SetClock(func() time.Time { return now })
+	for i := range 2 {
+		n, err := e.ProcessDue(ctx)
+		f.check(err)
+		if n != 1 {
+			t.Fatal(n)
+		}
+		f.next(false)
+		f.expectRoutes(f.number("select max(eventid) from events"), false, f.action)
+		if len(f.receive()) != 1 {
+			t.Fatal("opening delivery")
+		}
+		f.sql("insert into history(itemid,clock,ns,value)values($1,$2,0,1)", f.item, now.Unix())
+		for range 2 {
+			f.check(e.ProcessItem(ctx, f.item))
+		}
+		f.next(false)
+		f.expectRoutes(f.number("select max(eventid) from events"), true, f.action)
+		if len(f.receive()) != 1 || len(f.receive()) != 0 {
+			t.Fatal("recovery delivery")
+		}
+		f.expect("select count(*)=$1 from problem_hosts where host_name='h'", i+1)
+		now = now.Add(5 * time.Minute)
+	}
+	f.expect("select count(*)=4 from events")
+	f.expect("select count(*)=4 from alerts")
+	f.expect("select count(*)=2 from problem where r_eventid is not null")
+}
+
+func TestIS47EarlyRecovery(t *testing.T) {
+	f := recoveryFixture(t)
+	f.sql("update triggers set expression='{h:k.nodata(1m)}=1';update action_operations set userid=(select userid from user_media)")
+	e := trigger.NewEngine(f.Postgres, nil, zerolog.Nop())
+	_, err := e.ProcessDue(t.Context())
+	f.check(err)
+	f.next(false)
+	f.sql("insert into history(itemid,clock,ns,value)values($1,$2,0,1)", f.item, time.Now().Unix()-1)
+	f.check(e.ProcessItem(t.Context(), f.item))
+	f.expect("select count(*)=1 and bool_and(status=3) from alerts")
+	f.expect("select count(*)=2 from events")
+	f.expect("select count(*)=1 from problem where r_eventid is not null")
+	if len(f.receive()) != 0 {
+		t.Fatal("cancelled opening delivered")
+	}
+}

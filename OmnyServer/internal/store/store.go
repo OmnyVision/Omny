@@ -51,6 +51,8 @@ type Store interface {
 	CreateTrigger(ctx context.Context, t model.Trigger) (model.Trigger, error)
 	UpdateTrigger(ctx context.Context, t model.Trigger) error
 	DeleteTrigger(ctx context.Context, id uint64) error
+	SeedTriggers(ctx context.Context) error
+	CheckTrigger(ctx context.Context, id uint64, clock func() time.Time) (TriggerCheck, error)
 	ListTriggersByItem(ctx context.Context, itemID uint64) ([]model.Trigger, error)
 	ListTriggersByTemplate(ctx context.Context, templateID uint64) ([]model.Trigger, error)
 	GetTriggerTags(ctx context.Context, triggerID uint64) (map[string]string, error)

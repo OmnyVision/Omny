@@ -109,6 +109,9 @@ jobs:
             TestDependentTextRate TestDependentRateRecovery TestDependentJSONInteger TestDeltaNonFinite TestJSONPathNumbers \
             TestDependentUintDelta TestDependentCounterReset TestDependentUintUpgrade TestDependentRepeatedSteps \
             TestDependentStepReorder TestDependentLockedPrefix TestDependentClaimScaling TestDeltaPrecision \
+            TestIS47Windows TestIS47Prototype TestIS47Migration TestIS47RaceDeadline TestIS47RaceWriter TestIS47Presence TestIS47MixedWindows \
+            TestIS47AtomicTransition TestIS47EarlyRecovery \
+            TestIS47Bindings TestIS47Failure TestIS47Crash TestIS47DependentTime TestIS47API TestIS47Delivery \
             TestDependentRollback TestDependentCrash TestDependentConcurrent TestDependentProducerOrder TestDependentJournal \
             TestDependentBacklog TestDependentState TestDependentTypes TestDependentGraph TestDependentAssignment \
             TestAlertEventExpiredInvalidSuppression TestAlertEventCorrelationUpdateDefaults TestAlertEventTriggerRemovedBeforePlan \

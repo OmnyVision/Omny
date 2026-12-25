@@ -164,6 +164,7 @@ func run(configPath string) error {
 			}
 		})
 		ingestion.Go(func() { alerter.New(st, log).Run(ctx) })
+		ingestion.Go(func() { engine.Run(ctx) })
 		ingestion.Go(func() { pg.RunIngestJobs(ctx, engine.ProcessItem, log) })
 		// Independent targets may progress concurrently. Reserve capacity for ingest and alerts.
 		for range 2 {

@@ -8,6 +8,8 @@ OmnyServer назначает проверки, принимает метрик�
 или `all` с той же БД. Перед обновлением проверьте
 [порядок переключения](../OmnyDocs/docs_database.md#переход-на-событийный-расчёт).
 
+Для [триггеров с периодом](../OmnyDocs/docs_triggers_events.md#окна-и-отсутствие-данных) нужен хотя бы один процесс с ролью `worker` или `all` и доступом к основной БД. Например, `{web-01:heartbeat.nodata(5m)}=1` проверяется и после остановки потока. Открытые проблемы доступны в `GET /api/v1/problems`. Перед включением проверьте [расписание и сроки хранения](../OmnyDocs/docs_database.md#расписание-триггеров).
+
 ## Запуск на стенде
 
 Проверьте [omny-server.yaml](../OmnyDeploy/config/omny-server.yaml). Заполните `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` и `JWT_SECRET` в `.env`. Compose запустит PostgreSQL и NATS. Подготовьте [окружение Compose](../OmnyDeploy/README.md#быстрый-старт) и выполните из корня репозитория

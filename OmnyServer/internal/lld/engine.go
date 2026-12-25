@@ -3,7 +3,7 @@ package lld
 import (
 	"context"
 	"errors"
-	"strings"
+	"omny.dev/server/internal/trigger/expression"
 	"time"
 
 	"omny.dev/server/internal/model"
@@ -28,7 +28,6 @@ type store interface {
 	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)
 	CreateTrigger(ctx context.Context, t model.Trigger) (model.Trigger, error)
-	AddTriggerFunction(ctx context.Context, triggerID, itemID uint64, name string) error
 }
 
 // RunResult — итог одного запуска LLD.
@@ -135,7 +134,7 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 
 		// Материализация triggers.
 		for _, tp := range triggerProtos {
-			if err := e.materializeTrigger(ctx, rule, tp, macros, items); err != nil {
+			if err := e.materializeTrigger(ctx, tp, macros); err != nil {
 				return res, err
 			}
 		}
@@ -216,33 +215,13 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 }
 
 // materializeTrigger создаёт триггер из прототипа и связывает с item.
-func (e *Engine) materializeTrigger(ctx context.Context, rule model.LLDRule, tp model.TriggerPrototype, macros map[string]string, existing []model.Item) error {
+func (e *Engine) materializeTrigger(ctx context.Context, tp model.TriggerPrototype, macros map[string]string) error {
 	expr := Expand(tp.Expression, macros)
-	name := Expand(tp.Name, macros)
-
-	// Найти item по ключу из выражения (для связывания через functions).
-	itemKey := extractItemKey(expr)
-	var target *model.Item
-	for i := range existing {
-		if existing[i].Key == itemKey {
-			target = &existing[i]
-			break
-		}
-	}
-
-	tr, err := e.store.CreateTrigger(ctx, model.Trigger{
-		Description: name,
-		Expression:  expr,
-		Priority:    tp.Priority,
-		Status:      0,
-	})
-	if err != nil {
+	if _, err := expression.Parse(expr); err != nil {
 		return err
 	}
-	if target != nil {
-		_ = e.store.AddTriggerFunction(ctx, tr.TriggerID, target.ItemID, "last")
-	}
-	return nil
+	_, err := e.store.CreateTrigger(ctx, model.Trigger{Description: Expand(tp.Name, macros), Expression: expr, Priority: tp.Priority})
+	return err
 }
 
 // applyGracePeriod помечает отсутствующие объекты stale/removed и удаляет их items.
@@ -291,27 +270,4 @@ func (e *Engine) deleteMaterializedItems(ctx context.Context, rule model.LLDRule
 		}
 	}
 	return nil
-}
-
-// extractItemKey извлекает ключ элемента из выражения {host:key.function()}.
-func extractItemKey(expr string) string {
-	open := strings.IndexByte(expr, '{')
-	if open < 0 {
-		return ""
-	}
-	closeIdx := strings.IndexByte(expr[open:], '}')
-	if closeIdx < 0 {
-		return ""
-	}
-	content := expr[open+1 : open+closeIdx]
-	colon := strings.IndexByte(content, ':')
-	if colon < 0 {
-		return ""
-	}
-	rest := content[colon+1:]
-	dot := strings.LastIndexByte(rest, '.')
-	if dot < 0 {
-		return rest
-	}
-	return rest[:dot]
 }
