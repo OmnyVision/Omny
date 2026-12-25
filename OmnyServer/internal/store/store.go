@@ -139,7 +139,7 @@ type Store interface {
 	ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error)
 	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
-	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
+	UpdateDiscoveredObjectState(ctx context.Context, object model.DiscoveredObject, state string) (bool, error)
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)
 	ListLLDRuns(ctx context.Context, ruleID uint64) ([]model.LLDRun, error)
 

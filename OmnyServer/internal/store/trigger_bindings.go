@@ -31,27 +31,34 @@ func (p *Postgres) saveTrigger(ctx context.Context, t model.Trigger, create bool
 				return err
 			}
 		} else {
-			tag, err := tx.Exec(ctx, `UPDATE triggers SET description=$1,expression=$2,priority=$3,status=$4,url=$5,templateid=$6,tags=$7,updated_at=now() WHERE triggerid=$8`, append(args, t.TriggerID)...)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() != 1 {
+			var suspended bool
+			err := tx.QueryRow(ctx, `UPDATE triggers SET description=$1,expression=$2,priority=$3,status=$4,url=$5,templateid=$6,tags=$7,updated_at=now() WHERE triggerid=$8 RETURNING discovery_suspended`, append(args, t.TriggerID)...).Scan(&suspended)
+			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
+			}
+			if err != nil || suspended {
+				return err
 			}
 		}
 		if t.TemplateID != nil {
 			_, err := tx.Exec(ctx, "DELETE FROM functions WHERE triggerid=$1", t.TriggerID)
 			return err
 		}
-		_, _, err := bindTrigger(ctx, tx, t.TriggerID, expression.CollectFuncs(node))
+		_, err := bindTrigger(ctx, tx, t.TriggerID, expression.CollectFuncs(node))
 		return err
 	})
 	return t, err
 }
 
+type triggerBindings struct {
+	items   []int64
+	enabled bool
+	changed bool
+}
+
 // Resolve all keys from the current database, locking in the same order as
 // ingest. A subsequent statement sees every writer that finished before us.
-func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.FuncNode) ([]int64, bool, error) {
+func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.FuncNode) (triggerBindings, error) {
 	hosts, keys, names := make([]string, len(refs)), make([]string, len(refs)), make([]string, len(refs))
 	for i, r := range refs {
 		hosts[i], keys[i], names[i] = r.Host, r.ItemKey, r.Function
@@ -61,7 +68,7 @@ func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.Fu
  JOIN hosts h ON h.name=u.host JOIN items i ON i.hostid=h.hostid AND i.key_=u.key
  ORDER BY i.itemid FOR NO KEY UPDATE OF i FOR SHARE OF h`, hosts, keys)
 	if err != nil {
-		return nil, false, err
+		return triggerBindings{}, err
 	}
 	defer rows.Close()
 	ids := make([]int64, len(refs))
@@ -71,17 +78,17 @@ func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.Fu
 		var enabled bool
 		var item int64
 		if err := rows.Scan(&pos, &item, &enabled); err != nil {
-			return nil, false, err
+			return triggerBindings{}, err
 		}
 		ids[pos-1] = item
 		active = active && enabled
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return triggerBindings{}, err
 	}
 	for _, item := range ids {
 		if item == 0 {
-			return nil, false, fmt.Errorf("%w: item not found", ErrTriggerConfig)
+			return triggerBindings{}, fmt.Errorf("%w: item not found", ErrTriggerConfig)
 		}
 	}
 	// Retain functionid for surviving links: it determines the primary host.
@@ -94,5 +101,15 @@ func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.Fu
  WITH ORDINALITY u(itemid,name,pos) ORDER BY itemid,pos) d
  WHERE NOT EXISTS (SELECT FROM functions f WHERE f.triggerid=$1 AND f.itemid=d.itemid)
  ORDER BY d.pos`, id, ids, names)
-	return ids, active, tx.SendBatch(ctx, batch).Close()
+	results := tx.SendBatch(ctx, batch)
+	removed, err := results.Exec()
+	if err != nil {
+		return triggerBindings{}, errors.Join(err, results.Close())
+	}
+	added, err := results.Exec()
+	return triggerBindings{
+		items:   ids,
+		enabled: active,
+		changed: removed.RowsAffected()+added.RowsAffected() > 0,
+	}, errors.Join(err, results.Close())
 }

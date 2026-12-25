@@ -61,3 +61,22 @@ func TestIS47DiscoveryUpgrade(t *testing.T) {
  and (select discovery_objectid is null and status=0 from triggers where triggerid=3)
  from problem where eventid=1 and r_eventid is null`)
 }
+
+func TestIS47RemovedOwnerUpgrade(t *testing.T) {
+	p := beforeAlertMigration(t, "00052")
+	migrationExec(t, p, `insert into hosts(name) values('h');
+ insert into items(hostid,name,key_) values(1,'k','k');
+ insert into lld_rule(hostid,name,key_) values(1,'discovery','list');
+ insert into discovered_objects(lld_ruleid,discovery_key,state) values(1,'old','removed');
+ insert into trigger_prototypes(lld_ruleid,name,expression)values(1,'lost','{h:k.nodata(5m)}=1');
+ insert into triggers(description,expression,discovery_objectid,discovery_prototypeid) values('lost','{h:k.nodata(5m)}=1',1,1);
+ insert into functions(triggerid,itemid,name) values(1,1,'nodata');
+ insert into events(source,object,objectid,clock,value,name)values(0,0,1,100,1,'lost');
+ insert into problem(eventid,objectid,clock,name)values(1,1,100,'lost');
+ insert into problem_hosts(eventid,hostid,host_name)values(1,1,'h')`)
+	migrateAlertsConcurrently(t, p)
+	migrationCheck(t, p, `select discovery_suspended and status=0 and not exists(select from functions)
+ and not exists(select from trigger_schedule) and exists(select from items where itemid=1)
+ and exists(select from problem join problem_hosts using(eventid) where eventid=1 and r_eventid is null and host_name='h')
+ from triggers where triggerid=1`)
+}

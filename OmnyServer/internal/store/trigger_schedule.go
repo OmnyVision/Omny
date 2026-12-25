@@ -26,10 +26,10 @@ func (p *Postgres) SeedTriggers(ctx context.Context) error {
 	_, err := p.pool.Exec(ctx, `WITH progress AS (
  SELECT cursor_id,last_id FROM trigger_backfill WHERE cursor_id<last_id FOR UPDATE SKIP LOCKED
  ), batch AS MATERIALIZED (
- SELECT triggerid,status,templateid FROM triggers,progress WHERE triggerid>cursor_id AND triggerid<=last_id ORDER BY triggerid LIMIT 128
+ SELECT triggerid,status,templateid,discovery_suspended FROM triggers,progress WHERE triggerid>cursor_id AND triggerid<=last_id ORDER BY triggerid LIMIT 128 FOR SHARE OF triggers
  ), seeded AS (
  INSERT INTO trigger_schedule(triggerid,due_clock)
- SELECT triggerid,0 FROM batch WHERE status=0 AND templateid IS NULL ON CONFLICT DO NOTHING
+ SELECT triggerid,0 FROM batch WHERE status=0 AND templateid IS NULL AND NOT discovery_suspended ON CONFLICT DO NOTHING
  ) UPDATE trigger_backfill b SET cursor_id=coalesce((SELECT max(triggerid) FROM batch),b.last_id) FROM progress`)
 	return err
 }
@@ -60,7 +60,7 @@ func (p *Postgres) CheckTrigger(parent context.Context, id uint64, clock func() 
 		var source string
 		var priority int
 		var active bool
-		err := tx.QueryRow(ctx, "SELECT expression,description,priority,status=0 AND templateid IS NULL FROM triggers WHERE triggerid=$1 FOR UPDATE", id).Scan(&source, &c.Name, &priority, &active)
+		err := tx.QueryRow(ctx, "SELECT expression,description,priority,status=0 AND templateid IS NULL AND NOT discovery_suspended FROM triggers WHERE triggerid=$1 FOR UPDATE", id).Scan(&source, &c.Name, &priority, &active)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -170,7 +170,6 @@ func (p *Postgres) failedTrigger(parent context.Context, c TriggerCheck, version
 		}
 	}
 	return c, err
-
 }
 
 func (c *TriggerCheck) schedule(ctx context.Context, tx pgx.Tx, next time.Time) error {
@@ -207,12 +206,12 @@ func (c *TriggerCheck) evaluate(ctx context.Context, tx pgx.Tx, node expression.
 	if !locked {
 		return ErrConflict
 	}
-	ids, enabled, err := bindTrigger(ctx, tx, c.ID, refs)
+	links, err := bindTrigger(ctx, tx, c.ID, refs)
 	if err != nil {
 		return err
 	}
 	at := clock()
-	if !enabled {
+	if !links.enabled {
 		c.Reason = "disabled_item"
 		return c.schedule(ctx, tx, at.Add(time.Minute))
 	}
@@ -225,7 +224,7 @@ func (c *TriggerCheck) evaluate(ctx context.Context, tx pgx.Tx, node expression.
 	}
 	r := readings{values: make(map[expressionKey]observation)}
 	for i, ref := range refs {
-		if err := r.read(ctx, tx, ids[i], ref, at); err != nil {
+		if err := r.read(ctx, tx, links.items[i], ref, at); err != nil {
 			return err
 		}
 	}

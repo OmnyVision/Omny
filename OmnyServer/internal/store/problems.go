@@ -31,7 +31,7 @@ func openProblem(ctx context.Context, tx pgx.Tx, pr model.Problem, expectedVersi
 	// The same trigger may have opened and recovered while history was read.
 	// Advance the generation only in the transaction that creates the opening.
 	tag, err := tx.Exec(ctx, `UPDATE triggers SET opening_version=opening_version+1
- WHERE triggerid=$1 AND opening_version=$2
+ WHERE triggerid=$1 AND opening_version=$2 AND NOT discovery_suspended
  AND NOT EXISTS (SELECT FROM problem WHERE objectid=$1 AND r_eventid IS NULL AND source=0 AND object=0)`,
 		pr.ObjectID, expectedVersion)
 	if err != nil {
@@ -136,7 +136,7 @@ func triggerState(ctx context.Context, q stateQueries, triggerID uint64) (Trigge
 		SELECT opening_version, COALESCE((
 			SELECT eventid FROM problem WHERE objectid=$1 AND r_eventid IS NULL
 			AND source=0 AND object=0 ORDER BY eventid DESC LIMIT 1
-		), 0) FROM triggers WHERE triggerid=$1`, triggerID).Scan(&state.Version, &state.OpeningID)
+		), 0) FROM triggers WHERE triggerid=$1 AND NOT discovery_suspended`, triggerID).Scan(&state.Version, &state.OpeningID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TriggerState{}, ErrNotFound
 	}
@@ -172,8 +172,9 @@ func closeProblem(ctx context.Context, tx pgx.Tx, triggerID, eventID uint64, clo
 	var name string
 	var severity int
 	err := tx.QueryRow(ctx, `
-		SELECT name, severity FROM problem
-		WHERE objectid=$1 AND eventid=$2 AND source=0 AND object=0 AND r_eventid IS NULL FOR UPDATE`, triggerID, eventID).Scan(&name, &severity)
+		SELECT p.name, p.severity FROM problem p JOIN triggers t ON t.triggerid=p.objectid
+		WHERE p.objectid=$1 AND p.eventid=$2 AND p.source=0 AND p.object=0 AND p.r_eventid IS NULL
+		AND NOT t.discovery_suspended FOR UPDATE OF p FOR SHARE OF t`, triggerID, eventID).Scan(&name, &severity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}

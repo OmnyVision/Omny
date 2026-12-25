@@ -36,17 +36,27 @@ func (p *Postgres) UpsertDiscoveredTrigger(ctx context.Context, objectID uint64,
  VALUES($1,$2,$3,$4,$5)
  ON CONFLICT(discovery_objectid,discovery_prototypeid) WHERE discovery_objectid IS NOT NULL
  DO UPDATE SET description=excluded.description,expression=excluded.expression,
- priority=excluded.priority,updated_at=now()
- WHERE (t.description,t.expression,t.priority) IS DISTINCT FROM
+ priority=excluded.priority,discovery_suspended=false,updated_at=now()
+ WHERE t.discovery_suspended OR (t.description,t.expression,t.priority) IS DISTINCT FROM
  (excluded.description,excluded.expression,excluded.priority)
  RETURNING triggerid`, objectID, prototype.PrototypeID, t.Description, t.Expression, t.Priority).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // Unchanged: preserve the pending deadline.
+		unchanged := errors.Is(err, pgx.ErrNoRows)
+		if unchanged {
+			// ON CONFLICT locked the unchanged row. A separate statement sees
+			// a concurrent insert even if it committed during the upsert.
+			err = tx.QueryRow(ctx, `SELECT triggerid FROM triggers
+ WHERE discovery_objectid=$1 AND discovery_prototypeid=$2`, objectID, prototype.PrototypeID).Scan(&id)
 		}
 		if err != nil {
 			return err
 		}
-		_, _, err = bindTrigger(ctx, tx, id, expression.CollectFuncs(node))
+		links, err := bindTrigger(ctx, tx, id, expression.CollectFuncs(node))
+		if err == nil && unchanged && links.changed {
+			// Ingestion may have drained the first sample before the link existed.
+			_, err = tx.Exec(ctx, `INSERT INTO trigger_schedule(triggerid,due_clock)
+ SELECT triggerid,0 FROM triggers WHERE triggerid=$1 AND status=0 AND templateid IS NULL
+ ON CONFLICT(triggerid) DO UPDATE SET due_clock=0,due_ns=0,failures=0,reason=''`, id)
+		}
 		return err
 	})
 }

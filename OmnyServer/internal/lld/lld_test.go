@@ -21,7 +21,6 @@ type fakeStore struct {
 	objects    []model.DiscoveredObject
 	created    int
 	updated    int
-	deleted    int
 	triggers   []model.Trigger
 }
 
@@ -54,10 +53,6 @@ func (f *fakeStore) UpdateItem(_ context.Context, it model.Item) error {
 	}
 	return nil
 }
-func (f *fakeStore) DeleteItem(_ context.Context, id uint64) error {
-	f.deleted++
-	return nil
-}
 func (f *fakeStore) ListItemPrototypes(_ context.Context, _ uint64) ([]model.ItemPrototype, error) {
 	return f.itemProtos, nil
 }
@@ -88,14 +83,14 @@ func (f *fakeStore) UpsertDiscoveredObject(_ context.Context, o model.Discovered
 	f.objects = append(f.objects, o)
 	return o, nil
 }
-func (f *fakeStore) UpdateDiscoveredObjectState(_ context.Context, id uint64, state string) error {
+func (f *fakeStore) UpdateDiscoveredObjectState(_ context.Context, o model.DiscoveredObject, state string) (bool, error) {
 	for i := range f.objects {
-		if f.objects[i].ID == id {
+		if f.objects[i].ID == o.ID && f.objects[i].Generation == o.Generation && f.objects[i].State == o.State {
 			f.objects[i].State = state
-			return nil
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 func (f *fakeStore) CreateLLDRun(_ context.Context, _ model.LLDRun) (model.LLDRun, error) {
 	return model.LLDRun{}, nil

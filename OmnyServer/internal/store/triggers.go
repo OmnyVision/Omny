@@ -195,7 +195,7 @@ func (p *Postgres) ListTriggersByItem(ctx context.Context, itemID uint64) ([]mod
 	rows, err := p.pool.Query(ctx, `
 		SELECT t.triggerid, t.description, t.expression, t.priority, t.status, t.url, t.templateid, t.tags, t.created_at, t.updated_at
 		FROM triggers t
-		WHERE t.templateid IS NULL AND EXISTS (SELECT FROM functions f WHERE f.triggerid=t.triggerid AND f.itemid=$1)
+		WHERE t.templateid IS NULL AND NOT t.discovery_suspended AND EXISTS (SELECT FROM functions f WHERE f.triggerid=t.triggerid AND f.itemid=$1)
 		ORDER BY t.triggerid`, itemID)
 	if err != nil {
 		return nil, err

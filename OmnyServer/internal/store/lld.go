@@ -286,9 +286,26 @@ func (p *Postgres) UpsertDiscoveredObject(ctx context.Context, o model.Discovere
 }
 
 // UpdateDiscoveredObjectState меняет состояние объекта (stale/removed).
-func (p *Postgres) UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE discovered_objects SET state = $1 WHERE id = $2`, state, id)
-	return err
+func (p *Postgres) UpdateDiscoveredObjectState(ctx context.Context, object model.DiscoveredObject, state string) (bool, error) {
+	// A concurrent discovery increments generation even when state stays active.
+	var changed bool
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE discovered_objects SET state=$1
+ WHERE id=$2 AND generation=$3 AND state=$4`, state, object.ID, object.Generation, object.State)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		changed = true
+		if state == "removed" {
+			// The owner and its triggers are locked before deleting owned items.
+			_, err = tx.Exec(ctx, `DELETE FROM items i USING discovered_objects o, lld_rule r
+ WHERE o.id=$1 AND r.lld_ruleid=o.lld_ruleid AND i.hostid=r.hostid
+ AND i.params->>'_lld_rule_id'=o.lld_ruleid::text
+ AND i.params->>'_lld_discovery_key'=o.discovery_key`, object.ID)
+		}
+		return err
+	})
+	return changed && err == nil, err
 }
 
 func (p *Postgres) CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error) {

@@ -18,14 +18,13 @@ type store interface {
 	GetLatestValue(ctx context.Context, itemID uint64) (string, error)
 	CreateItem(ctx context.Context, it model.Item) (model.Item, error)
 	UpdateItem(ctx context.Context, it model.Item) error
-	DeleteItem(ctx context.Context, id uint64) error
 	ListItemPrototypes(ctx context.Context, ruleID uint64) ([]model.ItemPrototype, error)
 	ListTriggerPrototypes(ctx context.Context, ruleID uint64) ([]model.TriggerPrototype, error)
 	ListLLDFilters(ctx context.Context, ruleID uint64) ([]model.LLDFilter, error)
 	ListLLDOverrides(ctx context.Context, ruleID uint64) ([]model.LLDOverride, error)
 	ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error)
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
-	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
+	UpdateDiscoveredObjectState(ctx context.Context, object model.DiscoveredObject, state string) (bool, error)
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)
 	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 }
@@ -235,39 +234,26 @@ func (e *Engine) applyGracePeriod(ctx context.Context, rule model.LLDRule, seen 
 		if seen[o.DiscoveryKey] {
 			continue
 		}
-		switch o.State {
-		case "active":
-			if err := e.store.UpdateDiscoveredObjectState(ctx, o.ID, "stale"); err != nil {
-				return stale, removed, err
-			}
-			stale++
-		case "stale":
-			if now.Sub(o.LastSeen) >= time.Duration(rule.GracePeriod)*time.Second {
-				if err := e.store.UpdateDiscoveredObjectState(ctx, o.ID, "removed"); err != nil {
-					return stale, removed, err
-				}
-				if err := e.deleteMaterializedItems(ctx, rule, o.DiscoveryKey); err != nil {
-					return stale, removed, err
-				}
+		var next string
+		switch {
+		case o.State == "active":
+			next = "stale"
+		case o.State == "stale" && now.Sub(o.LastSeen) >= time.Duration(rule.GracePeriod)*time.Second:
+			next = "removed"
+		default:
+			continue
+		}
+		changed, err := e.store.UpdateDiscoveredObjectState(ctx, o, next)
+		if err != nil {
+			return stale, removed, err
+		}
+		if changed {
+			if next == "stale" {
+				stale++
+			} else {
 				removed++
 			}
 		}
 	}
 	return stale, removed, nil
-}
-
-// deleteMaterializedItems удаляет items, созданные LLD для discovery_key.
-func (e *Engine) deleteMaterializedItems(ctx context.Context, rule model.LLDRule, discoveryKey string) error {
-	items, err := e.store.ListItemsByHost(ctx, rule.HostID)
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		if dk, _ := it.Params["_lld_discovery_key"].(string); dk == discoveryKey {
-			if err := e.store.DeleteItem(ctx, it.ItemID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
