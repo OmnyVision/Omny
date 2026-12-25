@@ -23,12 +23,7 @@ type diskDiscovery struct {
 
 func newDiskDiscovery(t *testing.T) *diskDiscovery {
 	s := newSeries(t)
-	r, err := s.pg.CreateLLDRule(s.ctx, model.LLDRule{HostID: 1, Name: "test", Key: "a", Delay: "10s", GracePeriod: 10})
-	s.check(err)
-	_, err = s.pg.CreateItemPrototype(s.ctx, model.ItemPrototype{LLDRuleID: r.LLDRuleID, Name: "heartbeat", Key: "disk[{#DEV}]", Type: 2, Delay: "1s", History: "7d", Trends: "30d"})
-	s.check(err)
-	_, err = s.pg.CreateTriggerPrototype(s.ctx, model.TriggerPrototype{LLDRuleID: r.LLDRuleID, Name: "lost {#SERIAL}", Expression: "{demo:disk[{#DEV}].nodata(5s)}=1"})
-	s.check(err)
+	r := s.createDiskRule()
 	d := &diskDiscovery{series: s, rule: r, now: time.Now().Truncate(time.Second)}
 	d.worker = d.replica()
 	d.discover("A", lld.NewEngine(s.pg))
@@ -255,6 +250,25 @@ func (d *diskDiscovery) raceClaimedDeadline(pattern string, update func(context.
 	}
 	updated := make(chan error, 1)
 	wg.Go(func() { updated <- update(ctx) })
+	d.waitForLock(ctx, pattern)
+	resume()
+	d.check(<-checked)
+	d.check(<-updated)
+}
+
+func (s *series) createDiskRule() model.LLDRule {
+	s.Helper()
+	r, err := s.pg.CreateLLDRule(s.ctx, model.LLDRule{HostID: 1, Name: "test", Key: "a", Delay: "10s", GracePeriod: 10})
+	s.check(err)
+	_, err = s.pg.CreateItemPrototype(s.ctx, model.ItemPrototype{LLDRuleID: r.LLDRuleID, Name: "heartbeat", Key: "disk[{#DEV}]", Type: 2, Delay: "1s", History: "7d", Trends: "30d"})
+	s.check(err)
+	_, err = s.pg.CreateTriggerPrototype(s.ctx, model.TriggerPrototype{LLDRuleID: r.LLDRuleID, Name: "lost {#SERIAL}", Expression: "{demo:disk[{#DEV}].nodata(5s)}=1"})
+	s.check(err)
+	return r
+}
+
+func (d *diskDiscovery) waitForLock(ctx context.Context, pattern string) {
+	d.Helper()
 	for {
 		var blocked bool
 		d.check(d.db.QueryRow(ctx, `select exists(select from pg_stat_activity
@@ -265,7 +279,4 @@ func (d *diskDiscovery) raceClaimedDeadline(pattern string, update func(context.
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	resume()
-	d.check(<-checked)
-	d.check(<-updated)
 }

@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"omny.dev/pkg/api"
 	"omny.dev/server/internal/lld"
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/store"
 )
 
 func (s *Server) listLLDRules(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +110,10 @@ func (s *Server) runLLDRule(w http.ResponseWriter, r *http.Request) {
 	}
 	engine := lld.NewEngine(s.store)
 	res, err := engine.Run(r.Context(), rule)
+	if errors.Is(err, store.ErrConflict) {
+		writeError(w, http.StatusConflict, api.NewError(api.CodeConflict, "discovery ownership conflict"))
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, err.Error()))
 		return

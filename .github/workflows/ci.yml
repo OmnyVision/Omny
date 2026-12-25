@@ -109,6 +109,7 @@ jobs:
             TestDependentTextRate TestDependentRateRecovery TestDependentJSONInteger TestDeltaNonFinite TestJSONPathNumbers \
             TestDependentUintDelta TestDependentCounterReset TestDependentUintUpgrade TestDependentRepeatedSteps \
             TestDependentStepReorder TestDependentLockedPrefix TestDependentClaimScaling TestDeltaPrecision \
+            TestIS47RecreateRule TestIS47DiscoveryConflict TestIS47DependentHandoff TestIS47DependentHandoffQueue TestIS47DependentHandoffRace \
             TestIS47DiscoveryHandoff TestIS47DiscoveryStaleOwner TestIS47DiscoveryLateBinding TestIS47DiscoveryHandoffRollback TestIS47DiscoveryHandoffRace \
             TestIS47DiscoveryReuse TestIS47DiscoveryReturn TestIS47DiscoveryRemovalRace TestIS47DiscoveryLinkRepair TestIS47RemovedOwnerUpgrade \
             TestIS47ClockRollback TestIS47DeadlineProgress TestIS47DeadlineSuperseded TestIS47DiscoveryIdentity TestIS47DiscoveryUpgrade TestIS47SampleTies \

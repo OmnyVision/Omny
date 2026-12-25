@@ -49,8 +49,11 @@ func (j dependentJob) graph(ctx context.Context, tx pgx.Tx) (string, error) {
 func (j dependentJob) apply(ctx context.Context, tx pgx.Tx) (string, error) {
 	var raw []byte
 	var typ int
-	err := tx.QueryRow(ctx, `SELECT i.value_type,i.preprocessing`+activeDependency+`
- AND i.itemid=$1 AND i.master_itemid=$2 AND i.dependent_version=$3 FOR SHARE OF i,h,a,ah`, j.target, j.value.ItemID, j.version).Scan(&typ, &raw)
+	// Acquire the source before locking the child, as ingestion and LLD do.
+	err := tx.QueryRow(ctx, `WITH source AS MATERIALIZED (
+ SELECT itemid FROM items WHERE itemid=$2 FOR SHARE)
+ SELECT i.value_type,i.preprocessing`+activeDependency+`
+ AND i.itemid=$1 AND i.master_itemid=(SELECT itemid FROM source) AND i.dependent_version=$3 FOR SHARE OF i,h,a,ah`, j.target, j.value.ItemID, j.version).Scan(&typ, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "changed", nil
 	}
