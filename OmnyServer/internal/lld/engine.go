@@ -3,10 +3,10 @@ package lld
 import (
 	"context"
 	"errors"
-	"omny.dev/server/internal/trigger/expression"
 	"time"
 
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/trigger/expression"
 )
 
 // Clock — инъекция времени для тестов.
@@ -27,7 +27,7 @@ type store interface {
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
 	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)
-	CreateTrigger(ctx context.Context, t model.Trigger) (model.Trigger, error)
+	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 }
 
 // RunResult — итог одного запуска LLD.
@@ -111,11 +111,12 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 		seen[key] = true
 
 		// Upsert discovered object (идемпотентно).
-		if _, err := e.store.UpsertDiscoveredObject(ctx, model.DiscoveredObject{
+		discovered, err := e.store.UpsertDiscoveredObject(ctx, model.DiscoveredObject{
 			LLDRuleID:    rule.LLDRuleID,
 			DiscoveryKey: key,
 			MacroValues:  macros,
-		}); err != nil {
+		})
+		if err != nil {
 			return res, err
 		}
 
@@ -134,7 +135,7 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 
 		// Материализация triggers.
 		for _, tp := range triggerProtos {
-			if err := e.materializeTrigger(ctx, tp, macros); err != nil {
+			if err := e.materializeTrigger(ctx, discovered.ID, tp, macros); err != nil {
 				return res, err
 			}
 		}
@@ -215,13 +216,12 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 }
 
 // materializeTrigger создаёт триггер из прототипа и связывает с item.
-func (e *Engine) materializeTrigger(ctx context.Context, tp model.TriggerPrototype, macros map[string]string) error {
+func (e *Engine) materializeTrigger(ctx context.Context, objectID uint64, tp model.TriggerPrototype, macros map[string]string) error {
 	expr := Expand(tp.Expression, macros)
 	if _, err := expression.Parse(expr); err != nil {
 		return err
 	}
-	_, err := e.store.CreateTrigger(ctx, model.Trigger{Description: Expand(tp.Name, macros), Expression: expr, Priority: tp.Priority})
-	return err
+	return e.store.UpsertDiscoveredTrigger(ctx, objectID, tp, model.Trigger{Description: Expand(tp.Name, macros), Expression: expr, Priority: tp.Priority})
 }
 
 // applyGracePeriod помечает отсутствующие объекты stale/removed и удаляет их items.

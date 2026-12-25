@@ -52,7 +52,7 @@ type Store interface {
 	UpdateTrigger(ctx context.Context, t model.Trigger) error
 	DeleteTrigger(ctx context.Context, id uint64) error
 	SeedTriggers(ctx context.Context) error
-	CheckTrigger(ctx context.Context, id uint64, clock func() time.Time) (TriggerCheck, error)
+	CheckTrigger(ctx context.Context, id uint64, clock func() time.Time, visited ...uint64) (TriggerCheck, error)
 	ListTriggersByItem(ctx context.Context, itemID uint64) ([]model.Trigger, error)
 	ListTriggersByTemplate(ctx context.Context, templateID uint64) ([]model.Trigger, error)
 	GetTriggerTags(ctx context.Context, triggerID uint64) (map[string]string, error)
@@ -137,6 +137,7 @@ type Store interface {
 	CreateLLDOverride(ctx context.Context, o model.LLDOverride) (model.LLDOverride, error)
 	DeleteLLDOverride(ctx context.Context, id uint64) error
 	ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error)
+	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
 	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)

@@ -100,10 +100,10 @@ func (f *fakeStore) UpdateDiscoveredObjectState(_ context.Context, id uint64, st
 func (f *fakeStore) CreateLLDRun(_ context.Context, _ model.LLDRun) (model.LLDRun, error) {
 	return model.LLDRun{}, nil
 }
-func (f *fakeStore) CreateTrigger(_ context.Context, t model.Trigger) (model.Trigger, error) {
+func (f *fakeStore) UpsertDiscoveredTrigger(_ context.Context, _ uint64, _ model.TriggerPrototype, t model.Trigger) error {
 	t.TriggerID = uint64(len(f.triggers) + 1)
 	f.triggers = append(f.triggers, t)
-	return t, nil
+	return nil
 }
 func (f *fakeStore) AddTriggerFunction(_ context.Context, _, _ uint64, _ string) error {
 	return nil

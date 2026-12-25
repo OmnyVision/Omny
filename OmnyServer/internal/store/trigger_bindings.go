@@ -85,16 +85,14 @@ func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.Fu
 		}
 	}
 	// Retain functionid for surviving links: it determines the primary host.
-	_, err = tx.Exec(ctx, `DELETE FROM functions f WHERE triggerid=$1 AND NOT EXISTS
+	batch := &pgx.Batch{}
+	batch.Queue(`DELETE FROM functions f WHERE triggerid=$1 AND NOT EXISTS
  (SELECT FROM unnest($2::bigint[]) i WHERE i=f.itemid)`, id, ids)
-	if err != nil {
-		return nil, false, err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO functions(triggerid,itemid,name)
+	batch.Queue(`INSERT INTO functions(triggerid,itemid,name)
  SELECT $1,d.itemid,d.name FROM (
  SELECT DISTINCT ON (itemid) itemid,name,pos FROM unnest($2::bigint[],$3::text[])
  WITH ORDINALITY u(itemid,name,pos) ORDER BY itemid,pos) d
  WHERE NOT EXISTS (SELECT FROM functions f WHERE f.triggerid=$1 AND f.itemid=d.itemid)
  ORDER BY d.pos`, id, ids, names)
-	return ids, active, err
+	return ids, active, tx.SendBatch(ctx, batch).Close()
 }

@@ -1,8 +1,10 @@
 package trigger
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"omny.dev/server/internal/trigger/expression"
@@ -35,7 +37,7 @@ func ApplyFunctionAt(fn string, params []string, values []HistoryPoint, at time.
 			values = values[:len(values)-1]
 		}
 		if w.Limit > 0 && int64(len(values)) > w.Limit {
-			values = values[int64(len(values))-w.Limit:]
+			values = latestPoints(values, int(w.Limit))
 		}
 		if w.Period > 0 {
 			from := at.Add(-w.Period)
@@ -110,4 +112,25 @@ func ApplyFunctionAt(fn string, params []string, values []HistoryPoint, at time.
 	}
 
 	return 0, fmt.Errorf("unsupported function %q", fn)
+}
+
+// Only ties straddling the cut affect which points belong to the result.
+// SQL breaks ties by descending numeric value. Never reorder caller data.
+func latestPoints(points []HistoryPoint, n int) []HistoryPoint {
+	cut := len(points) - n
+	boundary := points[cut]
+	same := func(p HistoryPoint) bool { return p.Clock == boundary.Clock && p.NS == boundary.NS }
+	if !same(points[cut-1]) {
+		return points[cut:]
+	}
+	lo, hi := cut-1, cut+1
+	for lo > 0 && same(points[lo-1]) {
+		lo--
+	}
+	for hi < len(points) && same(points[hi]) {
+		hi++
+	}
+	tied := slices.Clone(points[lo:hi])
+	slices.SortFunc(tied, func(a, b HistoryPoint) int { return cmp.Compare(a.Value, b.Value) })
+	return append(tied[cut-lo:], points[hi:]...)
 }

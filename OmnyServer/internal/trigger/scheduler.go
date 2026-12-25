@@ -26,22 +26,20 @@ func (e *Engine) publish(c store.TriggerCheck) {
 	}
 }
 
-func (e *Engine) check(ctx context.Context, id uint64) (bool, error) {
+func (e *Engine) check(ctx context.Context, id uint64, visited ...uint64) (uint64, error) {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	c, err := e.store.CheckTrigger(ctx, id, e.clock)
+	c, err := e.store.CheckTrigger(ctx, id, e.clock, visited...)
 	if err == nil {
 		e.publish(c)
 	}
 	event := e.log.Debug()
-	if err != nil || c.Reason == "invalid_rule" || c.Reason == "missing_item" {
+	if err != nil || c.ClockRollback > 0 || c.Reason == "invalid_rule" || c.Reason == "missing_item" {
 		event = e.log.Warn()
 	}
 	if c.ID != 0 || err != nil {
-		event.Uint64("triggerid", c.ID).Str("reason", c.Reason).Bool("failed", err != nil).Dur("lag", c.Lag).Dur("elapsed", time.Since(start)).Msg("trigger evaluation")
+		event.Uint64("triggerid", c.ID).Str("reason", c.Reason).Bool("failed", err != nil).Dur("clock_rollback", c.ClockRollback).Dur("lag", c.Lag).Dur("elapsed", time.Since(start)).Msg("trigger evaluation")
 	}
-	return c.ID != 0, err
+	return c.ID, err
 }
 
 // ProcessDue handles a bounded batch with at most one connection at a time.
@@ -53,14 +51,21 @@ func (e *Engine) ProcessDue(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	var failures error
-	for n := 0; n < triggerBatchSize; n++ {
-		found, err := e.check(ctx, 0)
-		failures = errors.Join(failures, err)
-		if !found {
-			return n, failures
+	visited := make([]uint64, 0, triggerBatchSize)
+	for len(visited) < triggerBatchSize {
+		if ctx.Err() != nil {
+			return len(visited), errors.Join(failures, ctx.Err())
 		}
+		id, err := e.check(ctx, 0, visited...)
+		if err != nil {
+			failures = errors.Join(failures, err)
+		}
+		if id == 0 {
+			break
+		}
+		visited = append(visited, id)
 	}
-	return triggerBatchSize, failures
+	return len(visited), failures
 }
 
 func (e *Engine) Run(ctx context.Context) {
