@@ -136,11 +136,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		s.dispatch(ctx, ticker.C)
 	})
 	for _, kind := range []string{"agent data", "log data"} {
-		loop(time.Second, func() {
-			if err := s.deliver(ctx, kind); err != nil {
-				s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
-			}
-		})
+		workers.Go(func() { s.runDelivery(ctx, kind) })
 	}
 	workers.Wait()
 }
@@ -252,14 +248,15 @@ func sampleID() string {
 }
 
 type delivery struct {
-	Request string            `json:"request"`
-	Host    string            `json:"host"`
-	Batch   string            `json:"batch_id"`
-	Data    []json.RawMessage `json:"data"`
+	beforeWrite func() error
+	Request     string            `json:"request"`
+	Host        string            `json:"host"`
+	Batch       string            `json:"batch_id"`
+	Data        []json.RawMessage `json:"data"`
 }
 
 func envelope(host, kind, id string) (delivery, int) {
-	d := delivery{kind, host, id, []json.RawMessage{}}
+	d := delivery{Request: kind, Host: host, Batch: id, Data: []json.RawMessage{}}
 	b, _ := json.Marshal(d)
 	return d, (1 << 20) - len(b) - 1
 }
@@ -276,37 +273,4 @@ func enqueue(ctx context.Context, store *outbox.Store, host, kind, id string, va
 		return outbox.ErrRecordTooLarge
 	}
 	return store.Append(ctx, kind, id, b, pos, end)
-}
-func (s *Scheduler) deliver(ctx context.Context, kind string) error {
-	transport, allowed := s.transport(kind)
-	if transport == nil {
-		return nil
-	}
-	d, budget := envelope(s.hostname, kind, sampleID())
-	var rows []outbox.Record
-	var err error
-	if kind == "log data" {
-		rows, err = s.store.PendingLogs(ctx, budget, allowed)
-	} else {
-		rows, err = s.store.Pending(ctx, kind, budget)
-	}
-	if err != nil || len(rows) == 0 {
-		return err
-	}
-	// Recheck admission after SQLite I/O and pin the selected transport through Apply.
-	exchange, current := s.transport(kind)
-	if exchange == nil || allowed != "" && current != allowed {
-		return nil
-	}
-	if err = s.store.Attempt(ctx, rows); err != nil {
-		return err
-	}
-	for _, r := range rows {
-		d.Data = append(d.Data, r.Payload)
-	}
-	var ack protocol.InfoResponse
-	if err = exchange(d, &ack); err != nil {
-		return err
-	}
-	return s.store.Apply(ctx, d.Batch, rows, ack)
 }

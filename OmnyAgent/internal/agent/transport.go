@@ -41,6 +41,11 @@ func exchangeMessage(conn io.ReadWriter, format protocol.Format, req, out any) e
 	if err != nil {
 		return err
 	}
+	if d, ok := req.(delivery); ok && d.beforeWrite != nil {
+		if err := d.beforeWrite(); err != nil {
+			return err
+		}
+	}
 	if err := format.Write(conn, payload); err != nil {
 		return err
 	}

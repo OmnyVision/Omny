@@ -81,7 +81,7 @@ func (s *Store) Initialize(ctx context.Context, p Position, digest Digest, fresh
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func (s *Store) Initialize(ctx context.Context, p Position, digest Digest, fresh
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }
 
 func moveCursor(ctx context.Context, tx *sql.Tx, from, to Position, window Digest) error {
@@ -165,7 +165,7 @@ func (s *Store) Deferred(ctx context.Context, p Position) (Observation, error) {
 func (s *Store) RememberLogTime(ctx context.Context, p Position, o Observation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -177,5 +177,5 @@ func (s *Store) RememberLogTime(ctx context.Context, p Position, o Observation) 
 	if err = requireOne(tx.ExecContext(ctx, "INSERT OR REPLACE INTO deferred_log_line(source,generation,position,length,digest) VALUES(?,?,?,?,?)", p.Source, p.Generation, p.Offset, o.Length, o.Digest[:])); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }

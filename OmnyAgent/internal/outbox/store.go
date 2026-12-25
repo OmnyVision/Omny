@@ -34,9 +34,14 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := historySchema(ctx, conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	for _, stmt := range []string{
 		"PRAGMA synchronous=FULL",
 		"PRAGMA busy_timeout=3000",
+		"CREATE TABLE IF NOT EXISTS skip_totals(reason TEXT PRIMARY KEY,n INTEGER NOT NULL CHECK(typeof(n)='integer' AND n>0)) WITHOUT ROWID",
 		"CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY,value BLOB NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS log_ranges(id TEXT PRIMARY KEY,source TEXT,generation TEXT,start INTEGER,end INTEGER,UNIQUE(source,generation,start))",
 		"CREATE TABLE IF NOT EXISTS skips(source TEXT,generation TEXT,start INTEGER,end INTEGER,reason TEXT,PRIMARY KEY(source,generation,start))",
@@ -64,6 +69,8 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload BLOB NOT NULL, reason TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS usage (
 			bucket TEXT PRIMARY KEY, bytes INTEGER NOT NULL CHECK(bytes >= 0))`,
+		"CREATE TABLE IF NOT EXISTS queue_stats(id INTEGER PRIMARY KEY CHECK(id=1),logs INTEGER NOT NULL CHECK(logs>=0))",
+		"CREATE INDEX IF NOT EXISTS rejected_reason ON rejected(reason)",
 		"INSERT OR IGNORE INTO usage VALUES ('queue',0),('rejected',0)",
 	} {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
@@ -75,12 +82,16 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 		conn.Close()
 		return nil, err
 	}
+	if err := migrateSkips(ctx, conn, false); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	return &Store{conn: conn, limit: limit, paused: make(map[string]error)}, nil
 }
 
 // Reconcile from the actual payloads, including databases last used by an older agent.
 func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
-	tx, err := conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -89,15 +100,29 @@ func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
 	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO usage VALUES ('queue_logs',0)"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `WITH sizes AS MATERIALIZED (
-		SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) AS total,
-		       coalesce(sum(length(CAST(payload AS BLOB))) FILTER (WHERE kind='log data'),0) AS logs FROM queue
-	) UPDATE usage SET bytes=CASE bucket WHEN 'queue' THEN (SELECT total FROM sizes)
-		ELSE (SELECT logs FROM sizes) END WHERE bucket IN ('queue','queue_logs')`)
+	var total, logs, count int64
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(length(CAST(payload AS BLOB))),0),
+		coalesce(sum(length(CAST(payload AS BLOB))) FILTER (WHERE kind='log data'),0),
+		count(*) FILTER (WHERE kind='log data') FROM queue`).Scan(&total, &logs, &count)
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if _, err = tx.ExecContext(ctx, `UPDATE usage SET bytes=CASE bucket WHEN 'queue' THEN ? ELSE ? END
+		WHERE bucket IN ('queue','queue_logs')`, total, logs); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO queue_stats VALUES(1,?)", count); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE usage SET bytes=(
+		SELECT coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(reason AS BLOB))),0) FROM rejected
+	) WHERE bucket='rejected'`); err != nil {
+		return err
+	}
+	if err = initDispatch(ctx, tx); err != nil {
+		return err
+	}
+	return commitWrite(ctx, tx)
 }
 
 func (s *Store) logLimit() int64 {
@@ -137,7 +162,7 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	if err != nil {
 		return err
 	}
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -152,7 +177,7 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	}
 	if n == 1 && !adopt {
 		var legacy bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM cursor) OR EXISTS(SELECT 1 FROM rejected) OR EXISTS(SELECT 1 FROM state WHERE key!='recipient')").Scan(&legacy); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM cursor) OR EXISTS(SELECT 1 FROM rejected) OR EXISTS(SELECT 1 FROM skips) OR EXISTS(SELECT 1 FROM skip_totals) OR EXISTS(SELECT 1 FROM state WHERE key!='recipient')").Scan(&legacy); err != nil {
 			return err
 		}
 		if legacy {
@@ -166,7 +191,10 @@ func (s *Store) Bind(ctx context.Context, server, host string, adopt bool) error
 	if stored != string(owner) && stored != "ol1:"+string(owner) {
 		return errors.New("queue belongs to a different recipient: use its original configuration or a separate QueueDir")
 	}
-	return tx.Commit()
+	if err := commitWrite(ctx, tx); err != nil {
+		return err
+	}
+	return migrateSkips(ctx, s.conn, true)
 }
 
 func reserve(ctx context.Context, tx *sql.Tx, bucket string, size, limit int64, full error) error {
@@ -196,7 +224,7 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 	if size > s.limit || (kind == "log data" && size > s.logLimit()) {
 		return ErrRecordTooLarge
 	}
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -242,14 +270,14 @@ func (s *Store) Append(ctx context.Context, kind, id string, payload json.RawMes
 			return err
 		}
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }
 
 // Reject persists a locally rejected measurement without putting it in the delivery queue.
 func (s *Store) Reject(ctx context.Context, kind, id string, payload json.RawMessage, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -260,7 +288,7 @@ func (s *Store) Reject(ctx context.Context, kind, id string, payload json.RawMes
 	if _, err := tx.ExecContext(ctx, "INSERT INTO rejected(id,kind,payload,reason) VALUES(?,?,?,?)", id, kind, []byte(payload), reason); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }
 
 type Record struct {
@@ -268,75 +296,32 @@ type Record struct {
 	Payload json.RawMessage
 }
 
-// Pending copies one bounded prefix and releases the read cursor before network I/O.
-// budget excludes the caller's encoded request wrapper and newline.
-func (s *Store) Pending(ctx context.Context, kind string, budget int) ([]Record, error) {
-	return s.pending(ctx, kind, budget, "", false)
-}
-
-// PendingLogs excludes non-routable namespaces before both the row and byte limits.
-func (s *Store) PendingLogs(ctx context.Context, budget int, prefix string) ([]Record, error) {
-	return s.pending(ctx, "log data", budget, prefix, true)
-}
-
-// HasExtendedLogs includes rows waiting for a retry deadline.
-func (s *Store) HasExtendedLogs(ctx context.Context) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var found bool
-	err := s.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM queue WHERE kind='log data' AND length(id)=134 AND id GLOB 'ol1:*')").Scan(&found)
-	return found, err
-}
-
-func (s *Store) pending(ctx context.Context, kind string, budget int, prefix string, filter bool) ([]Record, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.conn.QueryContext(ctx, `SELECT id,payload FROM queue WHERE kind=?
- AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.id=queue.id AND due>?)
- AND (NOT ? OR length(CAST(id AS BLOB))<=128 OR (?<>'' AND length(id)=134 AND substr(id,1,length(?))=? AND substr(id,-64) NOT GLOB '*[^0-9a-f]*'))
- ORDER BY seq LIMIT 256`, kind, time.Now().UnixMilli(), filter, prefix, prefix, prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		var r Record
-		var b []byte
-		if err := rows.Scan(&r.ID, &b); err != nil {
-			return nil, err
-		}
-		if len(out) > 0 {
-			budget--
-		}
-		if len(b) > budget {
-			break
-		}
-		budget -= len(b)
-		r.Payload = b
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse) error {
+	_, err := s.ApplyResults(ctx, batch, sent, ack)
+	return err
+}
+
+// ApplyResults reports only terminal removals committed by this transaction.
+func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if batch == "" || ack.Response != "success" || ack.BatchID != batch {
-		return errors.New("invalid acknowledgment")
+		return 0, errors.New("invalid acknowledgment")
 	}
 	remaining := make(map[string]bool, len(sent))
 	for _, r := range sent {
 		remaining[r.ID] = true
 	}
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
+	removed := 0
+	stored := false
 	for _, r := range ack.Results {
 		if !remaining[r.SampleID] {
-			return errors.New("unknown or duplicate sample result")
+			return 0, errors.New("unknown or duplicate sample result")
 		}
 		delete(remaining, r.SampleID)
 		switch r.Status {
@@ -345,15 +330,15 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 		case "stored":
 		case "rejected":
 			if r.Reason == "" {
-				return errors.New("missing rejection reason")
+				return 0, errors.New("missing rejection reason")
 			}
 		default:
-			return errors.New("unknown result status")
+			return 0, errors.New("unknown result status")
 		}
 		var size int64
 		var kind string
 		if err := tx.QueryRowContext(ctx, "SELECT kind,length(CAST(payload AS BLOB)) FROM queue WHERE id=?", r.SampleID).Scan(&kind, &size); err != nil {
-			return err
+			return 0, err
 		}
 		if r.Status == "rejected" {
 			err := reserve(ctx, tx, "rejected", size+int64(len(r.Reason)), s.limit, errQuota)
@@ -367,27 +352,25 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 				}
 			}
 			if err != nil {
-				return err
+				return 0, err
 			}
 		}
 		if r.Status == "stored" {
-			if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO state VALUES('last_success',?)", time.Now().Unix()); err != nil {
-				return err
-			}
+			stored = true
 			if _, err := tx.ExecContext(ctx, "DELETE FROM log_ranges WHERE id=?", r.SampleID); err != nil {
-				return err
+				return 0, err
 			}
+		}
+		if err := requireOne(tx.ExecContext(ctx, "DELETE FROM queue WHERE id=?", r.SampleID)); err != nil {
+			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM attempts WHERE id=?", r.SampleID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM queue WHERE id=?", r.SampleID); err != nil {
-			return err
+			return 0, err
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE usage SET bytes=bytes-?
 			WHERE bucket='queue' OR (bucket='queue_logs' AND ?='log data')`, size, kind)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		expected := int64(1)
 		if kind == "log data" {
@@ -395,30 +378,44 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if n != expected {
-			return errors.New("missing outbox usage bucket")
+			return 0, errors.New("missing outbox usage bucket")
+		}
+		removed++
+	}
+	if stored {
+		if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO state VALUES('last_success',?)", time.Now().Unix()); err != nil {
+			return 0, err
 		}
 	}
-	return tx.Commit()
+	if err := commitWrite(ctx, tx); err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 func (s *Store) Attempt(ctx context.Context, rows []Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO attempts VALUES(?,1,?+1000) ON CONFLICT(id) DO UPDATE SET n=min(n+1,7),due=?+1000*min(60,1<<min(n,6))`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	now := time.Now().UnixMilli()
 	for _, r := range rows {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO attempts VALUES(?,1,?+1000) ON CONFLICT(id) DO UPDATE SET n=min(n+1,7),due=?+1000*min(60,1<<min(n,6))`, r.ID, now, now); err != nil {
+		if _, err := stmt.ExecContext(ctx, r.ID, now, now); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }
 func (s *Store) Save(ctx context.Context, key string, b []byte) error {
 	s.mu.Lock()
@@ -438,7 +435,7 @@ func (s *Store) Saved(ctx context.Context, key string) ([]byte, error) {
 func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tx, err := s.conn.BeginTx(ctx, nil)
+	tx, err := beginWrite(ctx, s.conn)
 	if err != nil {
 		return err
 	}
@@ -451,12 +448,12 @@ func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, r
 		end = from.Offset
 	}
 	if reason != "" {
-		_, err = tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, end, reason)
+		err = requireOne(tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, end, reason))
 		if err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return commitWrite(ctx, tx)
 }
 
 func (s *Store) MetricLost()  { s.lost.Add(1); s.firstLoss.CompareAndSwap(0, time.Now().Unix()) }
@@ -516,11 +513,12 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			(SELECT bytes FROM usage WHERE bucket='rejected') AS rejected_bytes,
 			COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock'))
 			          FROM queue ORDER BY seq LIMIT 1),0) AS oldest_age_sec,
-			(SELECT COUNT(*) FROM queue WHERE kind='log data') AS pending_logs,
+			(SELECT logs FROM queue_stats WHERE id=1) AS pending_logs,
 			COALESCE((SELECT value FROM state WHERE key='last_success'),0) AS last_success,
-			(SELECT COUNT(*) FROM skips) AS skipped_ranges,
+			(SELECT coalesce(sum(n),0) FROM skip_totals) +
+			CASE WHEN (SELECT user_version FROM pragma_user_version)<? THEN (SELECT count(*) FROM skips) ELSE 0 END AS skipped_ranges,
 			COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0) AS rejected_overflow
-	`).Scan(
+	`, historyVersion).Scan(
 		&st.LogBytes,
 		&st.Bytes,
 		&st.RejectedBytes,
