@@ -144,6 +144,10 @@ func (p *Postgres) GetItem(ctx context.Context, id uint64) (model.Item, error) {
 
 // Создаёт элемент данных и возвращает его со сгенерированными полями.
 func (p *Postgres) CreateItem(ctx context.Context, it model.Item) (model.Item, error) {
+	return createItem(ctx, p.pool, it)
+}
+
+func createItem(ctx context.Context, q stateQueries, it model.Item) (model.Item, error) {
 	params, err := marshalJSONB(it.Params)
 	if err != nil {
 		return it, err
@@ -156,7 +160,7 @@ func (p *Postgres) CreateItem(ctx context.Context, it model.Item) (model.Item, e
 	if err != nil {
 		return it, err
 	}
-	err = p.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		INSERT INTO items (hostid, name, key_, type, value_type, delay, history, trends, units, status, params, headers, preprocessing, auth_ref, timeout, retries, proxy_id, master_itemid, security_profile_id, templateid)
 		VALUES (NULLIF($1, 0), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		RETURNING itemid, created_at, updated_at`,

@@ -137,6 +137,7 @@ type Store interface {
 	CreateLLDOverride(ctx context.Context, o model.LLDOverride) (model.LLDOverride, error)
 	DeleteLLDOverride(ctx context.Context, id uint64) error
 	ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error)
+	UpsertDiscoveredItem(ctx context.Context, owner model.DiscoveredObject, it model.Item) (bool, error)
 	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
 	UpdateDiscoveredObjectState(ctx context.Context, object model.DiscoveredObject, state string) (bool, error)

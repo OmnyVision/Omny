@@ -66,7 +66,11 @@ func bindTrigger(ctx context.Context, tx pgx.Tx, id uint64, refs []expression.Fu
 	rows, err := tx.Query(ctx, `SELECT u.pos,i.itemid,h.status=0 AND i.status=0 FROM
  unnest($1::text[],$2::text[]) WITH ORDINALITY AS u(host,key,pos)
  JOIN hosts h ON h.name=u.host JOIN items i ON i.hostid=h.hostid AND i.key_=u.key
- ORDER BY i.itemid FOR NO KEY UPDATE OF i FOR SHARE OF h`, hosts, keys)
+ WHERE NOT (i.params ? '_lld_discovery_key') OR NOT EXISTS (
+ SELECT FROM triggers t JOIN discovered_objects o ON o.id=t.discovery_objectid
+ WHERE t.triggerid=$3 AND (o.lld_ruleid::text,o.discovery_key) IS DISTINCT FROM
+ (i.params->>'_lld_rule_id',i.params->>'_lld_discovery_key'))
+ ORDER BY i.itemid FOR NO KEY UPDATE OF i FOR SHARE OF h`, hosts, keys, id)
 	if err != nil {
 		return triggerBindings{}, err
 	}

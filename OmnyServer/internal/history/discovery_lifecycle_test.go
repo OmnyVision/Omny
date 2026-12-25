@@ -69,9 +69,13 @@ func (d *diskDiscovery) expire() {
 }
 
 func (d *diskDiscovery) pulse() uint64 {
+	return d.sendPulse("pulse")
+}
+
+func (d *diskDiscovery) sendPulse(sampleID string) uint64 {
 	var item uint64
 	d.check(d.db.QueryRow(d.ctx, "select itemid from items where key_='disk[sda]'").Scan(&item))
-	d.write(LocalSample("test", "pulse", model.HistoryValue{ItemID: item, Clock: d.now.Unix(), Value: "1"}))
+	d.write(LocalSample("test", sampleID, model.HistoryValue{ItemID: item, Clock: d.now.Unix(), Value: "1"}))
 	d.expect("select count(*)=1 from history where itemid=$1 and clock=$2", item, d.now.Unix())
 	d.expect("select count(*)=1 from ingest_jobs where itemid=$1", item)
 	peer := d.connect()
@@ -188,6 +192,40 @@ func TestIS47DiscoveryRemovalRace(t *testing.T) {
 	objects, err := d.pg.ListDiscoveredObjects(d.ctx, d.rule.LLDRuleID)
 	d.check(err)
 	d.now = d.now.Add(20 * time.Second)
+	d.raceClaimedDeadline("UPDATE discovered_objects SET state=%", func(ctx context.Context) error {
+		_, err := d.pg.UpdateDiscoveredObjectState(ctx, objects[0], "removed")
+		return err
+	})
+	d.expect("select count(*)=1 from problem where r_eventid is null")
+	d.expect("select not exists(select from functions) and not exists(select from trigger_schedule)")
+	// A stale ProcessItem candidate cannot resurrect or recover the retired rule.
+	_, err = d.pg.CheckTrigger(d.ctx, 1, func() time.Time { return d.now })
+	d.check(err)
+	d.due(d.replica(), 0)
+	d.expect("select count(*)=1 from alert_event_jobs")
+}
+
+func TestIS47DiscoveryLinkRepair(t *testing.T) {
+	d := newDiskDiscovery(t)
+	d.due(d.worker, 1)
+	objects, err := d.pg.ListDiscoveredObjects(d.ctx, d.rule.LLDRuleID)
+	d.check(err)
+	d.exec("delete from functions;insert into functions(triggerid,itemid,name) values(1,2,'nodata')")
+	d.now = d.now.Add(time.Second)
+	item := d.pulse()
+	d.discover("A", lld.NewEngine(d.pg))
+	changed, err := d.pg.UpdateDiscoveredObjectState(d.ctx, objects[0], "stale")
+	d.check(err)
+	if changed {
+		t.Fatal("obsolete generation changed the current object")
+	}
+	d.expect("select count(*)=1 and min(itemid)=$1 from functions", item)
+	d.due(d.replica(), 1)
+	d.expect("select count(*)=1 from problem where r_eventid is not null")
+}
+
+func (d *diskDiscovery) raceClaimedDeadline(pattern string, update func(context.Context) error) {
+	d.Helper()
 	// The second clock read runs under the claimed trigger and item locks.
 	claimed, release := make(chan struct{}), make(chan struct{})
 	calls := 0
@@ -213,15 +251,15 @@ func TestIS47DiscoveryRemovalRace(t *testing.T) {
 	select {
 	case <-claimed:
 	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+		d.Fatal(ctx.Err())
 	}
-	removed := make(chan error, 1)
-	wg.Go(func() { _, err := d.pg.UpdateDiscoveredObjectState(ctx, objects[0], "removed"); removed <- err })
+	updated := make(chan error, 1)
+	wg.Go(func() { updated <- update(ctx) })
 	for {
 		var blocked bool
 		d.check(d.db.QueryRow(ctx, `select exists(select from pg_stat_activity
- where datname=current_database() and query like 'UPDATE discovered_objects SET state=%'
- and cardinality(pg_blocking_pids(pid))>0)`).Scan(&blocked))
+ where datname=current_database() and query like $1
+ and cardinality(pg_blocking_pids(pid))>0)`, pattern).Scan(&blocked))
 		if blocked {
 			break
 		}
@@ -229,31 +267,5 @@ func TestIS47DiscoveryRemovalRace(t *testing.T) {
 	}
 	resume()
 	d.check(<-checked)
-	d.check(<-removed)
-	d.expect("select count(*)=1 from problem where r_eventid is null")
-	d.expect("select not exists(select from functions) and not exists(select from trigger_schedule)")
-	// A stale ProcessItem candidate cannot resurrect or recover the retired rule.
-	_, err = d.pg.CheckTrigger(ctx, 1, func() time.Time { return d.now })
-	d.check(err)
-	d.due(d.replica(), 0)
-	d.expect("select count(*)=1 from alert_event_jobs")
-}
-
-func TestIS47DiscoveryLinkRepair(t *testing.T) {
-	d := newDiskDiscovery(t)
-	d.due(d.worker, 1)
-	objects, err := d.pg.ListDiscoveredObjects(d.ctx, d.rule.LLDRuleID)
-	d.check(err)
-	d.exec("delete from functions;insert into functions(triggerid,itemid,name) values(1,2,'nodata')")
-	d.now = d.now.Add(time.Second)
-	item := d.pulse()
-	d.discover("A", lld.NewEngine(d.pg))
-	changed, err := d.pg.UpdateDiscoveredObjectState(d.ctx, objects[0], "stale")
-	d.check(err)
-	if changed {
-		t.Fatal("obsolete generation changed the current object")
-	}
-	d.expect("select count(*)=1 and min(itemid)=$1 from functions", item)
-	d.due(d.replica(), 1)
-	d.expect("select count(*)=1 from problem where r_eventid is not null")
+	d.check(<-updated)
 }

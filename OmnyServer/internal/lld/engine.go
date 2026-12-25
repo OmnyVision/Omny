@@ -16,8 +16,7 @@ type Clock func() time.Time
 type store interface {
 	ListItemsByHost(ctx context.Context, hostID uint64) ([]model.Item, error)
 	GetLatestValue(ctx context.Context, itemID uint64) (string, error)
-	CreateItem(ctx context.Context, it model.Item) (model.Item, error)
-	UpdateItem(ctx context.Context, it model.Item) error
+	UpsertDiscoveredItem(ctx context.Context, owner model.DiscoveredObject, it model.Item) (bool, error)
 	ListItemPrototypes(ctx context.Context, ruleID uint64) ([]model.ItemPrototype, error)
 	ListTriggerPrototypes(ctx context.Context, ruleID uint64) ([]model.TriggerPrototype, error)
 	ListLLDFilters(ctx context.Context, ruleID uint64) ([]model.LLDFilter, error)
@@ -121,7 +120,7 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 
 		// Материализация items.
 		for _, p := range prototypes {
-			created, err := e.materializeItem(ctx, rule, p, macros, overrides, items)
+			created, err := e.materializeItem(ctx, rule.HostID, discovered, p, overrides)
 			if err != nil {
 				return res, err
 			}
@@ -159,7 +158,8 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 }
 
 // materializeItem создаёт или обновляет item из прототипа. Возвращает true, если создан.
-func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p model.ItemPrototype, macros map[string]string, overrides []model.LLDOverride, existing []model.Item) (bool, error) {
+func (e *Engine) materializeItem(ctx context.Context, hostID uint64, owner model.DiscoveredObject, p model.ItemPrototype, overrides []model.LLDOverride) (bool, error) {
+	macros := owner.MacroValues
 	key := Expand(p.Key, macros)
 	name := Expand(p.Name, macros)
 	delay := p.Delay
@@ -167,36 +167,12 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 		delay = d
 	}
 
-	params := map[string]any{
-		"_lld_rule_id":       rule.LLDRuleID,
-		"_lld_discovery_key": DiscoveryKey(macros),
-	}
-
-	// Найти существующий item по ключу.
-	for i := range existing {
-		if existing[i].Key == key {
-			it := existing[i]
-			it.Name = name
-			it.ValueType = p.ValueType
-			it.Delay = delay
-			it.Units = p.Units
-			it.History = p.History
-			it.Trends = p.Trends
-			it.Params = params
-			if err := e.store.UpdateItem(ctx, it); err != nil {
-				return false, err
-			}
-			return false, nil
-		}
-	}
-
-	// Создать новый item.
 	itemType := p.Type
 	if itemType == 0 {
 		itemType = model.ItemTypeAgent
 	}
-	_, err := e.store.CreateItem(ctx, model.Item{
-		HostID:    rule.HostID,
+	return e.store.UpsertDiscoveredItem(ctx, owner, model.Item{
+		HostID:    hostID,
 		Name:      name,
 		Key:       key,
 		Type:      itemType,
@@ -205,13 +181,7 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 		History:   p.History,
 		Trends:    p.Trends,
 		Units:     p.Units,
-		Status:    0,
-		Params:    params,
 	})
-	if err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // materializeTrigger создаёт триггер из прототипа и связывает с item.

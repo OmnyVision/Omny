@@ -37,21 +37,19 @@ func (f *fakeStore) GetLatestValue(_ context.Context, itemID uint64) (string, er
 	}
 	return v, nil
 }
-func (f *fakeStore) CreateItem(_ context.Context, it model.Item) (model.Item, error) {
+func (f *fakeStore) UpsertDiscoveredItem(_ context.Context, _ model.DiscoveredObject, it model.Item) (bool, error) {
+	for i, current := range f.items {
+		if current.HostID == it.HostID && current.Key == it.Key {
+			it.ItemID = current.ItemID
+			f.items[i] = it
+			f.updated++
+			return false, nil
+		}
+	}
 	it.ItemID = uint64(len(f.items) + 1)
 	f.items = append(f.items, it)
 	f.created++
-	return it, nil
-}
-func (f *fakeStore) UpdateItem(_ context.Context, it model.Item) error {
-	for i := range f.items {
-		if f.items[i].ItemID == it.ItemID {
-			f.items[i] = it
-			f.updated++
-			return nil
-		}
-	}
-	return nil
+	return true, nil
 }
 func (f *fakeStore) ListItemPrototypes(_ context.Context, _ uint64) ([]model.ItemPrototype, error) {
 	return f.itemProtos, nil
