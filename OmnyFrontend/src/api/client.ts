@@ -110,13 +110,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (result == null ? [] : result) as T
 }
 
+// PostgreSQL stores severity as a signed integer, including levels without a UI label.
+function isSeverity(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= -2_147_483_648 && value <= 2_147_483_647
+}
+
 function isProblem(value: unknown): value is Problem {
   if (!value || typeof value !== 'object') return false
   const row = value as Partial<Problem>
   return typeof row.eventid === 'number' && Number.isSafeInteger(row.eventid) && row.eventid > 0 &&
     typeof row.name === 'string' && typeof row.clock === 'number' && Number.isSafeInteger(row.clock) &&
     Number.isFinite(new Date(row.clock * 1000).getTime()) &&
-    typeof row.severity === 'number' && Number.isInteger(row.severity) && row.severity >= 0 && row.severity <= 5 &&
+    isSeverity(row.severity) &&
     (row.acknowledged === 0 || row.acknowledged === 1)
 }
 

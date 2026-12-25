@@ -87,7 +87,7 @@ function createSession(update: (patch: Partial<State>) => void) {
         awaitingSnapshot.clear()
         update({
           rows, reading: false, error: undefined, blocked: blocked(),
-          ...(status === 'open' && !dirty && { stale: false }),
+          stale: status !== 'open' || dirty,
         })
       } else {
         update({ reading: false, error: 'syncFailed', stale: true })
@@ -116,8 +116,9 @@ function createSession(update: (patch: Partial<State>) => void) {
         update({ blocked: blocked() })
       } else {
         awaitingSnapshot.add(id)
-        cancelRead()
-        update({ reading: false, stale: true, error: 'ackUnknown' })
+        update({ stale: true, error: 'ackUnknown' })
+        // A scheduled read still covers this ACK. An in-flight snapshot may predate it.
+        if (read) refresh()
         toast.warning(i18n.t('problems.ackUnknown'))
       }
     })
