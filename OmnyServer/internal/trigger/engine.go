@@ -12,6 +12,7 @@ import (
 	"omny.dev/server/internal/cache"
 	"omny.dev/server/internal/model"
 	"omny.dev/server/internal/store"
+	"omny.dev/server/internal/trigger/expression"
 )
 
 // BroadcastFunc отправляет realtime-событие в канал.
@@ -23,11 +24,12 @@ type Engine struct {
 	cache     *cache.Config
 	log       zerolog.Logger
 	window    time.Duration
+	clock     func() time.Time
 	broadcast BroadcastFunc
 }
 
 func NewEngine(st store.Store, c *cache.Config, log zerolog.Logger) *Engine {
-	return &Engine{store: st, cache: c, log: log, window: time.Hour}
+	return &Engine{store: st, cache: c, log: log, clock: time.Now, window: time.Hour}
 }
 
 // SetBroadcast подключает колбэк realtime-вещания (необязательный).
@@ -53,10 +55,14 @@ func (e *Engine) ProcessItem(ctx context.Context, itemID uint64) error {
 func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 	node, err := Parse(tr.Expression)
 	if err != nil {
-		e.log.Error().Err(err).Uint64("triggerid", tr.TriggerID).Msg("parse trigger")
+		// The durable configuration check reports malformed rules once per edit.
 		return nil
 	}
 
+	if expression.Scheduled(CollectFuncs(node)) {
+		_, err := e.check(ctx, tr.TriggerID)
+		return err
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		state, err := e.store.GetTriggerState(ctx, tr.TriggerID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -65,7 +71,7 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 		if err != nil {
 			return err
 		}
-		provider := &provider{ctx: ctx, cache: e.cache, store: e.store, window: e.window}
+		provider := &provider{at: e.clock(), ctx: ctx, cache: e.cache, store: e.store, window: e.window}
 		result, err := node.Eval(provider)
 		if err != nil {
 			e.log.Debug().Err(err).Uint64("triggerid", tr.TriggerID).Msg("eval trigger")
@@ -82,7 +88,7 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 			}
 			continue
 		}
-		changed, err := e.transition(ctx, tr, state)
+		changed, err := e.transition(ctx, tr, state, provider.at.Unix())
 		if err != nil {
 			return err
 		}
@@ -101,9 +107,9 @@ func (e *Engine) evaluate(ctx context.Context, tr model.Trigger) error {
 	return store.ErrConflict
 }
 
-func (e *Engine) transition(ctx context.Context, tr model.Trigger, state store.TriggerState) (bool, error) {
+func (e *Engine) transition(ctx context.Context, tr model.Trigger, state store.TriggerState, now int64) (bool, error) {
 	opening := state.OpeningID
-	now := time.Now().Unix()
+
 	if opening == 0 {
 		pr, err := e.store.CreateProblem(ctx, model.Problem{
 			ObjectID: tr.TriggerID,
@@ -118,11 +124,7 @@ func (e *Engine) transition(ctx context.Context, tr model.Trigger, state store.T
 		if pr.EventID == 0 {
 			return false, nil
 		}
-		e.log.Info().Uint64("eventid", pr.EventID).Str("name", tr.Description).Msg("problem created")
-		if e.broadcast != nil {
-			e.broadcast("problems", pr)
-			e.broadcast("events", map[string]any{"eventid": pr.EventID, "value": 1, "name": tr.Description, "severity": tr.Priority})
-		}
+		e.publish(store.TriggerCheck{Opened: pr})
 		return true, nil
 	}
 	recoveryID, err := e.store.RecoverProblem(ctx, tr.TriggerID, opening, now)
@@ -133,16 +135,13 @@ func (e *Engine) transition(ctx context.Context, tr model.Trigger, state store.T
 	if recoveryID == 0 {
 		return false, nil
 	}
-	e.log.Info().Uint64("triggerid", tr.TriggerID).Msg("problem recovered")
-	if e.broadcast != nil {
-		e.broadcast("problems", map[string]any{"objectid": tr.TriggerID, "recovered": true})
-		e.broadcast("events", map[string]any{"objectid": tr.TriggerID, "value": 0, "name": tr.Description})
-	}
+	e.publish(store.TriggerCheck{ID: tr.TriggerID, Name: tr.Description, Recovered: recoveryID})
 	return true, nil
 }
 
 // provider реализует DataProvider поверх store и cache.
 type provider struct {
+	at          time.Time
 	readErr     error
 	readHistory bool
 	ctx         context.Context
@@ -158,7 +157,7 @@ func (p *provider) Function(host, itemKey, function string, params []string) (fl
 		return 0, fmt.Errorf("item not found: %s:%s", host, itemKey)
 	}
 
-	till := time.Now().Unix()
+	till := p.at.Unix()
 	from := till - int64(p.window.Seconds())
 	p.readHistory = true
 	values, err := p.store.QueryHistory(p.ctx, []uint64{item.ItemID}, from, till)

@@ -33,6 +33,13 @@ func (p *Postgres) InsertHistory(ctx context.Context, values []model.HistoryValu
 		return err
 	}
 	defer tx.Rollback(ctx)
+	ids := make([]int64, len(values))
+	for i, v := range values {
+		ids[i] = int64(v.ItemID)
+	}
+	if _, err := tx.Exec(ctx, "SELECT itemid FROM items WHERE itemid=ANY($1) ORDER BY itemid FOR SHARE", ids); err != nil {
+		return err
+	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}

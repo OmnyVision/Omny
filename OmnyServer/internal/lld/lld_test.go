@@ -21,7 +21,6 @@ type fakeStore struct {
 	objects    []model.DiscoveredObject
 	created    int
 	updated    int
-	deleted    int
 	triggers   []model.Trigger
 }
 
@@ -38,25 +37,19 @@ func (f *fakeStore) GetLatestValue(_ context.Context, itemID uint64) (string, er
 	}
 	return v, nil
 }
-func (f *fakeStore) CreateItem(_ context.Context, it model.Item) (model.Item, error) {
+func (f *fakeStore) UpsertDiscoveredItem(_ context.Context, _ model.DiscoveredObject, it model.Item) (bool, error) {
+	for i, current := range f.items {
+		if current.HostID == it.HostID && current.Key == it.Key {
+			it.ItemID = current.ItemID
+			f.items[i] = it
+			f.updated++
+			return false, nil
+		}
+	}
 	it.ItemID = uint64(len(f.items) + 1)
 	f.items = append(f.items, it)
 	f.created++
-	return it, nil
-}
-func (f *fakeStore) UpdateItem(_ context.Context, it model.Item) error {
-	for i := range f.items {
-		if f.items[i].ItemID == it.ItemID {
-			f.items[i] = it
-			f.updated++
-			return nil
-		}
-	}
-	return nil
-}
-func (f *fakeStore) DeleteItem(_ context.Context, id uint64) error {
-	f.deleted++
-	return nil
+	return true, nil
 }
 func (f *fakeStore) ListItemPrototypes(_ context.Context, _ uint64) ([]model.ItemPrototype, error) {
 	return f.itemProtos, nil
@@ -88,22 +81,22 @@ func (f *fakeStore) UpsertDiscoveredObject(_ context.Context, o model.Discovered
 	f.objects = append(f.objects, o)
 	return o, nil
 }
-func (f *fakeStore) UpdateDiscoveredObjectState(_ context.Context, id uint64, state string) error {
+func (f *fakeStore) UpdateDiscoveredObjectState(_ context.Context, o model.DiscoveredObject, state string) (bool, error) {
 	for i := range f.objects {
-		if f.objects[i].ID == id {
+		if f.objects[i].ID == o.ID && f.objects[i].Generation == o.Generation && f.objects[i].State == o.State {
 			f.objects[i].State = state
-			return nil
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 func (f *fakeStore) CreateLLDRun(_ context.Context, _ model.LLDRun) (model.LLDRun, error) {
 	return model.LLDRun{}, nil
 }
-func (f *fakeStore) CreateTrigger(_ context.Context, t model.Trigger) (model.Trigger, error) {
+func (f *fakeStore) UpsertDiscoveredTrigger(_ context.Context, _ uint64, _ model.TriggerPrototype, t model.Trigger) error {
 	t.TriggerID = uint64(len(f.triggers) + 1)
 	f.triggers = append(f.triggers, t)
-	return t, nil
+	return nil
 }
 func (f *fakeStore) AddTriggerFunction(_ context.Context, _, _ uint64, _ string) error {
 	return nil

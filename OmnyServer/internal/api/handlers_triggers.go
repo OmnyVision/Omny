@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"omny.dev/pkg/api"
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/store"
 	"omny.dev/server/internal/trigger"
 )
 
@@ -34,21 +36,19 @@ func (s *Server) createTrigger(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, "expression is required"))
 		return
 	}
-	created, err := s.store.CreateTrigger(r.Context(), t)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, api.NewError(api.CodeInternal, err.Error()))
+	if _, err := trigger.Parse(t.Expression); err != nil {
+		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, err.Error()))
 		return
 	}
-
-	// Заполняем таблицу функций (обратный индекс trigger -> item).
-	if node, err := trigger.Parse(created.Expression); err == nil {
-		for _, fn := range trigger.CollectFuncs(node) {
-			if item, ok := s.cache.ItemByKey(fn.Host, fn.ItemKey); ok {
-				_ = s.store.AddTriggerFunction(r.Context(), created.TriggerID, item.ItemID, fn.Function)
-			}
-		}
+	created, err := s.store.CreateTrigger(r.Context(), t)
+	if errors.Is(err, store.ErrTriggerConfig) {
+		writeError(w, http.StatusBadRequest, api.NewError(api.CodeInvalidRequest, err.Error()))
+		return
 	}
-
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	s.audit(r, "create", "trigger", &created.TriggerID, created.Description)
 	writeJSON(w, http.StatusCreated, map[string]any{"result": created})
 }

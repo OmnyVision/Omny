@@ -85,35 +85,12 @@ func (p *Postgres) GetTrigger(ctx context.Context, id uint64) (model.Trigger, er
 }
 
 func (p *Postgres) CreateTrigger(ctx context.Context, t model.Trigger) (model.Trigger, error) {
-	tags, err := marshalTags(t.Tags)
-	if err != nil {
-		return t, err
-	}
-	err = p.pool.QueryRow(ctx, `
-		INSERT INTO triggers (description, expression, priority, status, url, templateid, tags)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING triggerid, created_at, updated_at`,
-		t.Description, t.Expression, t.Priority, t.Status, t.URL, t.TemplateID, tags,
-	).Scan(&t.TriggerID, &t.CreatedAt, &t.UpdatedAt)
-	return t, err
+	return p.saveTrigger(ctx, t, true)
 }
 
 func (p *Postgres) UpdateTrigger(ctx context.Context, t model.Trigger) error {
-	tags, err := marshalTags(t.Tags)
-	if err != nil {
-		return err
-	}
-	tag, err := p.pool.Exec(ctx, `
-		UPDATE triggers SET description = $1, expression = $2, priority = $3, status = $4, url = $5, templateid = $6, tags = $7, updated_at = now()
-		WHERE triggerid = $8`,
-		t.Description, t.Expression, t.Priority, t.Status, t.URL, t.TemplateID, tags, t.TriggerID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	_, err := p.saveTrigger(ctx, t, false)
+	return err
 }
 
 func (p *Postgres) DeleteTrigger(ctx context.Context, id uint64) error {
@@ -208,8 +185,7 @@ func (p *Postgres) ListTriggersByTemplate(ctx context.Context, templateID uint64
 func (p *Postgres) AddTriggerFunction(ctx context.Context, triggerID, itemID uint64, name string) error {
 	_, err := p.pool.Exec(ctx, `
 		INSERT INTO functions (triggerid, itemid, name)
-		VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING`,
+		SELECT $1,$2,$3 WHERE NOT EXISTS (SELECT FROM functions WHERE triggerid=$1 AND itemid=$2)`,
 		triggerID, itemID, name)
 	return err
 }
@@ -219,8 +195,7 @@ func (p *Postgres) ListTriggersByItem(ctx context.Context, itemID uint64) ([]mod
 	rows, err := p.pool.Query(ctx, `
 		SELECT t.triggerid, t.description, t.expression, t.priority, t.status, t.url, t.templateid, t.tags, t.created_at, t.updated_at
 		FROM triggers t
-		JOIN functions f ON f.triggerid = t.triggerid
-		WHERE f.itemid = $1
+		WHERE t.templateid IS NULL AND NOT t.discovery_suspended AND EXISTS (SELECT FROM functions f WHERE f.triggerid=t.triggerid AND f.itemid=$1)
 		ORDER BY t.triggerid`, itemID)
 	if err != nil {
 		return nil, err

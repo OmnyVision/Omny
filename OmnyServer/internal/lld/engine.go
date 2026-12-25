@@ -3,10 +3,10 @@ package lld
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"omny.dev/server/internal/model"
+	"omny.dev/server/internal/trigger/expression"
 )
 
 // Clock — инъекция времени для тестов.
@@ -16,19 +16,16 @@ type Clock func() time.Time
 type store interface {
 	ListItemsByHost(ctx context.Context, hostID uint64) ([]model.Item, error)
 	GetLatestValue(ctx context.Context, itemID uint64) (string, error)
-	CreateItem(ctx context.Context, it model.Item) (model.Item, error)
-	UpdateItem(ctx context.Context, it model.Item) error
-	DeleteItem(ctx context.Context, id uint64) error
+	UpsertDiscoveredItem(ctx context.Context, owner model.DiscoveredObject, it model.Item) (bool, error)
 	ListItemPrototypes(ctx context.Context, ruleID uint64) ([]model.ItemPrototype, error)
 	ListTriggerPrototypes(ctx context.Context, ruleID uint64) ([]model.TriggerPrototype, error)
 	ListLLDFilters(ctx context.Context, ruleID uint64) ([]model.LLDFilter, error)
 	ListLLDOverrides(ctx context.Context, ruleID uint64) ([]model.LLDOverride, error)
 	ListDiscoveredObjects(ctx context.Context, ruleID uint64) ([]model.DiscoveredObject, error)
 	UpsertDiscoveredObject(ctx context.Context, o model.DiscoveredObject) (model.DiscoveredObject, error)
-	UpdateDiscoveredObjectState(ctx context.Context, id uint64, state string) error
+	UpdateDiscoveredObjectState(ctx context.Context, object model.DiscoveredObject, state string) (bool, error)
 	CreateLLDRun(ctx context.Context, r model.LLDRun) (model.LLDRun, error)
-	CreateTrigger(ctx context.Context, t model.Trigger) (model.Trigger, error)
-	AddTriggerFunction(ctx context.Context, triggerID, itemID uint64, name string) error
+	UpsertDiscoveredTrigger(ctx context.Context, objectID uint64, prototype model.TriggerPrototype, t model.Trigger) error
 }
 
 // RunResult — итог одного запуска LLD.
@@ -112,17 +109,18 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 		seen[key] = true
 
 		// Upsert discovered object (идемпотентно).
-		if _, err := e.store.UpsertDiscoveredObject(ctx, model.DiscoveredObject{
+		discovered, err := e.store.UpsertDiscoveredObject(ctx, model.DiscoveredObject{
 			LLDRuleID:    rule.LLDRuleID,
 			DiscoveryKey: key,
 			MacroValues:  macros,
-		}); err != nil {
+		})
+		if err != nil {
 			return res, err
 		}
 
 		// Материализация items.
 		for _, p := range prototypes {
-			created, err := e.materializeItem(ctx, rule, p, macros, overrides, items)
+			created, err := e.materializeItem(ctx, rule.HostID, discovered, p, overrides)
 			if err != nil {
 				return res, err
 			}
@@ -135,7 +133,7 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 
 		// Материализация triggers.
 		for _, tp := range triggerProtos {
-			if err := e.materializeTrigger(ctx, rule, tp, macros, items); err != nil {
+			if err := e.materializeTrigger(ctx, discovered.ID, tp, macros); err != nil {
 				return res, err
 			}
 		}
@@ -160,7 +158,8 @@ func (e *Engine) Run(ctx context.Context, rule model.LLDRule) (RunResult, error)
 }
 
 // materializeItem создаёт или обновляет item из прототипа. Возвращает true, если создан.
-func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p model.ItemPrototype, macros map[string]string, overrides []model.LLDOverride, existing []model.Item) (bool, error) {
+func (e *Engine) materializeItem(ctx context.Context, hostID uint64, owner model.DiscoveredObject, p model.ItemPrototype, overrides []model.LLDOverride) (bool, error) {
+	macros := owner.MacroValues
 	key := Expand(p.Key, macros)
 	name := Expand(p.Name, macros)
 	delay := p.Delay
@@ -168,36 +167,12 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 		delay = d
 	}
 
-	params := map[string]any{
-		"_lld_rule_id":       rule.LLDRuleID,
-		"_lld_discovery_key": DiscoveryKey(macros),
-	}
-
-	// Найти существующий item по ключу.
-	for i := range existing {
-		if existing[i].Key == key {
-			it := existing[i]
-			it.Name = name
-			it.ValueType = p.ValueType
-			it.Delay = delay
-			it.Units = p.Units
-			it.History = p.History
-			it.Trends = p.Trends
-			it.Params = params
-			if err := e.store.UpdateItem(ctx, it); err != nil {
-				return false, err
-			}
-			return false, nil
-		}
-	}
-
-	// Создать новый item.
 	itemType := p.Type
 	if itemType == 0 {
 		itemType = model.ItemTypeAgent
 	}
-	_, err := e.store.CreateItem(ctx, model.Item{
-		HostID:    rule.HostID,
+	return e.store.UpsertDiscoveredItem(ctx, owner, model.Item{
+		HostID:    hostID,
 		Name:      name,
 		Key:       key,
 		Type:      itemType,
@@ -206,43 +181,16 @@ func (e *Engine) materializeItem(ctx context.Context, rule model.LLDRule, p mode
 		History:   p.History,
 		Trends:    p.Trends,
 		Units:     p.Units,
-		Status:    0,
-		Params:    params,
 	})
-	if err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // materializeTrigger создаёт триггер из прототипа и связывает с item.
-func (e *Engine) materializeTrigger(ctx context.Context, rule model.LLDRule, tp model.TriggerPrototype, macros map[string]string, existing []model.Item) error {
+func (e *Engine) materializeTrigger(ctx context.Context, objectID uint64, tp model.TriggerPrototype, macros map[string]string) error {
 	expr := Expand(tp.Expression, macros)
-	name := Expand(tp.Name, macros)
-
-	// Найти item по ключу из выражения (для связывания через functions).
-	itemKey := extractItemKey(expr)
-	var target *model.Item
-	for i := range existing {
-		if existing[i].Key == itemKey {
-			target = &existing[i]
-			break
-		}
-	}
-
-	tr, err := e.store.CreateTrigger(ctx, model.Trigger{
-		Description: name,
-		Expression:  expr,
-		Priority:    tp.Priority,
-		Status:      0,
-	})
-	if err != nil {
+	if _, err := expression.Parse(expr); err != nil {
 		return err
 	}
-	if target != nil {
-		_ = e.store.AddTriggerFunction(ctx, tr.TriggerID, target.ItemID, "last")
-	}
-	return nil
+	return e.store.UpsertDiscoveredTrigger(ctx, objectID, tp, model.Trigger{Description: Expand(tp.Name, macros), Expression: expr, Priority: tp.Priority})
 }
 
 // applyGracePeriod помечает отсутствующие объекты stale/removed и удаляет их items.
@@ -256,62 +204,26 @@ func (e *Engine) applyGracePeriod(ctx context.Context, rule model.LLDRule, seen 
 		if seen[o.DiscoveryKey] {
 			continue
 		}
-		switch o.State {
-		case "active":
-			if err := e.store.UpdateDiscoveredObjectState(ctx, o.ID, "stale"); err != nil {
-				return stale, removed, err
-			}
-			stale++
-		case "stale":
-			if now.Sub(o.LastSeen) >= time.Duration(rule.GracePeriod)*time.Second {
-				if err := e.store.UpdateDiscoveredObjectState(ctx, o.ID, "removed"); err != nil {
-					return stale, removed, err
-				}
-				if err := e.deleteMaterializedItems(ctx, rule, o.DiscoveryKey); err != nil {
-					return stale, removed, err
-				}
+		var next string
+		switch {
+		case o.State == "active":
+			next = "stale"
+		case o.State == "stale" && now.Sub(o.LastSeen) >= time.Duration(rule.GracePeriod)*time.Second:
+			next = "removed"
+		default:
+			continue
+		}
+		changed, err := e.store.UpdateDiscoveredObjectState(ctx, o, next)
+		if err != nil {
+			return stale, removed, err
+		}
+		if changed {
+			if next == "stale" {
+				stale++
+			} else {
 				removed++
 			}
 		}
 	}
 	return stale, removed, nil
-}
-
-// deleteMaterializedItems удаляет items, созданные LLD для discovery_key.
-func (e *Engine) deleteMaterializedItems(ctx context.Context, rule model.LLDRule, discoveryKey string) error {
-	items, err := e.store.ListItemsByHost(ctx, rule.HostID)
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		if dk, _ := it.Params["_lld_discovery_key"].(string); dk == discoveryKey {
-			if err := e.store.DeleteItem(ctx, it.ItemID); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// extractItemKey извлекает ключ элемента из выражения {host:key.function()}.
-func extractItemKey(expr string) string {
-	open := strings.IndexByte(expr, '{')
-	if open < 0 {
-		return ""
-	}
-	closeIdx := strings.IndexByte(expr[open:], '}')
-	if closeIdx < 0 {
-		return ""
-	}
-	content := expr[open+1 : open+closeIdx]
-	colon := strings.IndexByte(content, ':')
-	if colon < 0 {
-		return ""
-	}
-	rest := content[colon+1:]
-	dot := strings.LastIndexByte(rest, '.')
-	if dot < 0 {
-		return rest
-	}
-	return rest[:dot]
 }
