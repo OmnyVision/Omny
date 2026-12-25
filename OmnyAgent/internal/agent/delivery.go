@@ -1,0 +1,95 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"omny.dev/agent/internal/outbox"
+	"omny.dev/pkg/protocol"
+)
+
+const (
+	maxBatches  = 8
+	drainWindow = 500 * time.Millisecond
+)
+
+var errAdmissionChanged = errors.New("delivery admission changed")
+
+func (s *Scheduler) runDelivery(ctx context.Context, kind string) {
+	for ctx.Err() == nil {
+		if err := s.drain(ctx, kind, maxBatches, time.Now().Add(drainWindow)); err != nil && ctx.Err() == nil {
+			s.log.Warn().Err(err).Str("kind", kind).Msg("delivery failed")
+		}
+		// Start the idle interval after the last exchange. A long failure must
+		// not leave a pending tick that immediately repeats the request.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (s *Scheduler) drain(ctx context.Context, kind string, limit int, until time.Time) error {
+	for i := 0; i < limit && time.Now().Before(until); i++ {
+		more, err := s.deliverBatch(ctx, kind)
+		if err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Scheduler) deliver(ctx context.Context, kind string) error {
+	_, err := s.deliverBatch(ctx, kind)
+	return err
+}
+
+func (s *Scheduler) deliverBatch(ctx context.Context, kind string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	exchange, allowed := s.transport(kind)
+	if exchange == nil {
+		return false, nil
+	}
+	d, budget := envelope(s.hostname, kind, sampleID())
+	batch, err := s.store.NextBatch(ctx, kind, budget, allowed.prefix)
+	if err != nil || len(batch.Records) == 0 {
+		return false, err
+	}
+	d.beforeWrite = func() error {
+		if current, now := s.transport(kind); current == nil || now != allowed {
+			return errAdmissionChanged
+		}
+		return ctx.Err()
+	}
+	if err := d.beforeWrite(); err != nil {
+		return stopDelivery(err)
+	}
+	if err := s.store.Attempt(ctx, batch.Records); err != nil {
+		return false, err
+	}
+	for _, r := range batch.Records {
+		d.Data = append(d.Data, r.Payload)
+	}
+	// Attempt is durable even if admission changes. Keep its backoff.
+	if err := d.beforeWrite(); err != nil {
+		return stopDelivery(err)
+	}
+	var ack protocol.InfoResponse
+	if err := exchange(d, &ack); err != nil {
+		return stopDelivery(err)
+	}
+	removed, err := s.store.ApplyResults(ctx, d.Batch, batch.Records, ack)
+	return batch.Stop != outbox.Exhausted && removed > 0, err
+}
+
+// A schedule change is a normal end of this wake-up, just like no route.
+func stopDelivery(err error) (bool, error) {
+	if errors.Is(err, errAdmissionChanged) {
+		return false, nil
+	}
+	return false, err
+}
