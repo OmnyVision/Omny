@@ -1,24 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
-import { openWebSocket, type SessionStatus, type WSMessage } from '../api/ws'
+import { openWebSocket, type SessionStatus } from '../api/ws'
 
-// useWebSocket подписывается на канал и вызывает onEvent на каждое сообщение.
-// Использует ref для актуального callback, чтобы избежать stale closure.
-export function useWebSocket(channel: string, onEvent: (event: unknown) => void) {
-  const [status, setStatus] = useState<SessionStatus>('connecting')
-  const onEventRef = useRef(onEvent)
-  onEventRef.current = onEvent
-
+export function useWebSocket(
+  channel: string,
+  onEvent: (event: unknown) => void,
+  onStatus: (status: SessionStatus) => void,
+) {
+  const [attempt, setAttempt] = useState(0)
+  const callbacks = useRef({ onEvent, onStatus })
   useEffect(() => {
-    const close = openWebSocket({
-      channel,
-      onStatus: setStatus,
-      onMessage: (msg: WSMessage) => {
-        if (msg.channel === channel) {
-          onEventRef.current(msg.event)
-        }
-      },
-    })
-    return close
-  }, [channel])
-  return status
+    callbacks.current = { onEvent, onStatus }
+  }, [onEvent, onStatus])
+
+  // Deliver every transition, including two opens in one React batch.
+  useEffect(() => openWebSocket({
+    channel,
+    onStatus: status => callbacks.current.onStatus(status),
+    onMessage: msg => {
+      if (msg.channel === channel) callbacks.current.onEvent(msg.event)
+    },
+  }), [channel, attempt])
+
+  return () => setAttempt(value => value + 1)
 }

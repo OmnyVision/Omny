@@ -206,7 +206,16 @@ export const ru = {
     'problems.open': 'Открыта',
     'problems.acknowledge': 'Подтвердить',
     'problems.acknowledgedToast': 'Проблема подтверждена',
-    'problems.ackFailed': 'Не удалось подтвердить',
+    'problems.disconnected': 'Связь прервана. Данные могут быть устаревшими.',
+    'problems.connecting': 'Подключение. Данные могут быть устаревшими.',
+    'problems.syncing': 'Сверяем список. Данные могут быть устаревшими.',
+    'problems.syncFailed': 'Не удалось обновить список. Данные могут быть устаревшими.',
+    'problems.refresh': 'Обновить список',
+    'problems.reconnect': 'Переподключиться',
+    'problems.emptySnapshot': 'В последнем снимке нет открытых проблем',
+    'problems.noMatch': 'Нет проблем выбранной важности',
+    'problems.ackDenied': 'Недостаточно прав для подтверждения',
+    'problems.ackUnknown': 'Результат подтверждения неизвестен. Обновите список.',
     'problems.loading': 'Загрузка проблем…',
 
     // Templates
