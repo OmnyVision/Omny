@@ -78,8 +78,8 @@ function checkSession(res: Response, signal?: AbortSignal | null) {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getToken()
+async function requestJSON(path: string, init?: RequestInit, session?: string | null) {
+  const token = session === undefined ? getToken() : session
   const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
@@ -89,20 +89,35 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     },
   })
 
+  // Another tab can replace the token before its storage event is delivered.
+  if (session !== undefined && session !== getToken()) throw new DOMException('Session changed', 'AbortError')
   checkSession(res, init?.signal)
-  if (res.status === 204) {
-    return undefined as T
-  }
+  if (res.status === 204) return undefined
   if (!res.ok) {
     const body = await res.json().catch(() => null)
     const err = new Error(body?.error?.message ?? `HTTP ${res.status}`) as Error & { status?: number }
     err.status = res.status
     throw err
   }
-  const data = await res.json()
+  return res.json()
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const data = await requestJSON(path, init)
+  if (data === undefined) return undefined as T
   // Сервер возвращает {"result": null} для пустых списков — нормализуем в [].
   const result = data && 'result' in data ? data.result : data
   return (result == null ? [] : result) as T
+}
+
+function isProblem(value: unknown): value is Problem {
+  if (!value || typeof value !== 'object') return false
+  const row = value as Partial<Problem>
+  return typeof row.eventid === 'number' && Number.isSafeInteger(row.eventid) && row.eventid > 0 &&
+    typeof row.name === 'string' && typeof row.clock === 'number' && Number.isSafeInteger(row.clock) &&
+    Number.isFinite(new Date(row.clock * 1000).getTime()) &&
+    typeof row.severity === 'number' && Number.isInteger(row.severity) && row.severity >= 0 && row.severity <= 5 &&
+    (row.acknowledged === 0 || row.acknowledged === 1)
 }
 
 function isLogEntry(value: unknown, hostid: number): value is LogEntry {
@@ -186,9 +201,18 @@ export const api = {
 
   monitoringSummary: () => request<FleetSummary>('/monitoring/summary'),
 
-  listProblems: () => request<Problem[]>('/problems'),
-  ackProblem: (id: number) =>
-    request<void>(`/problems/${id}/ack`, { method: 'POST' }),
+  async listProblems(signal?: AbortSignal): Promise<Problem[]> {
+    const data = await requestJSON('/problems', { signal }, getToken())
+    const rows: unknown = data?.result
+    if (rows === null) return []
+    if (!Array.isArray(rows) || !rows.every(isProblem) ||
+        new Set(rows.map(row => row.eventid)).size !== rows.length) throw new Error('Invalid problem list')
+    return rows
+  },
+  async ackProblem(id: number, signal?: AbortSignal) {
+    const data = await requestJSON(`/problems/${id}/ack`, { method: 'POST', signal }, getToken())
+    if (data?.result?.eventid !== id) throw new Error('Invalid acknowledgement')
+  },
 
   listDashboards: () => request<Dashboard[]>('/dashboards'),
   createDashboard: (name: string) =>

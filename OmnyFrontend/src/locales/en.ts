@@ -206,7 +206,16 @@ export const en = {
     'problems.open': 'Open',
     'problems.acknowledge': 'Acknowledge',
     'problems.acknowledgedToast': 'Problem acknowledged',
-    'problems.ackFailed': 'Failed to acknowledge',
+    'problems.disconnected': 'Connection lost. Data may be out of date.',
+    'problems.connecting': 'Connecting. Data may be out of date.',
+    'problems.syncing': 'Refreshing list. Data may be out of date.',
+    'problems.syncFailed': 'Could not refresh the list. Data may be out of date.',
+    'problems.refresh': 'Refresh list',
+    'problems.reconnect': 'Reconnect',
+    'problems.emptySnapshot': 'No open problems in the last snapshot',
+    'problems.noMatch': 'No problems match this severity',
+    'problems.ackDenied': 'Permission denied for acknowledgement',
+    'problems.ackUnknown': 'Acknowledgement outcome unknown. Refresh the list.',
     'problems.loading': 'Loading problems…',
 
     // Templates
