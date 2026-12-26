@@ -2,7 +2,6 @@ package logtail
 
 import (
 	"bufio"
-
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -31,6 +30,8 @@ type CursorReader struct {
 	oversized       bool
 	committed, tail window
 	deferred        outbox.Observation
+	rewind, waiting bool
+	unlinked        unlinkWindow
 }
 
 func (s *CursorReader) Close() {
@@ -39,6 +40,8 @@ func (s *CursorReader) Close() {
 		s.file = nil
 	}
 	s.deferred = outbox.Observation{}
+	s.rewind, s.waiting = false, false
+	s.unlinked = unlinkWindow{}
 	s.reader = nil
 	s.fragment = nil
 	s.oversized = false
@@ -46,56 +49,70 @@ func (s *CursorReader) Close() {
 
 // Recovery can find the saved inode under non-numeric archive names too.
 // An inaccessible candidate only matters if no other path proves a match.
-func (s *CursorReader) findGeneration(generation string) (string, bool, error) {
-	dir := filepath.Dir(s.Path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", false, err
-	}
-	paths := []string{s.Path}
-	prefix := filepath.Base(s.Path) + "."
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
-			paths = append(paths, filepath.Join(dir, entry.Name()))
-		}
-	}
+func (s *CursorReader) findGeneration(saved string) (generation, bool, error) {
+	active, err := os.Stat(s.Path)
 	var firstErr error
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
+	matches := func(info os.FileInfo, err error) bool {
 		if err == nil {
 			var id string
 			id, err = fileID(info)
-			if err == nil && strings.HasPrefix(generation, id) {
-				return path, true, nil
+			if err == nil {
+				return strings.HasPrefix(saved, id)
 			}
 		}
-		if err != nil && firstErr == nil {
+		if !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
 		}
+		return false
 	}
-	return s.Path, false, firstErr
+	current := generation{s.Path, active}
+	if matches(active, err) {
+		return current, true, nil
+	}
+	dir := filepath.Dir(s.Path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return generation{}, false, err
+	}
+	prefix := filepath.Base(s.Path) + "."
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(path)
+		if matches(info, err) {
+			return generation{path, info}, true, nil
+		}
+	}
+	return current, false, firstErr
 }
 
-func (s *CursorReader) open(ctx context.Context) error {
+func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, error)) error {
 	key := s.host + "\x00" + s.Name + "\x00" + s.Path
 	p, saved, err := s.store.Checkpoint(ctx, key)
 	fresh := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !fresh {
 		return err
 	}
-	path := s.Path
+	target := generation{path: s.Path}
+	retired := retiredGeneration(p.Generation)
 	var found bool
-	if !fresh {
-		path, found, err = s.findGeneration(p.Generation)
+	if !fresh && !retired {
+		target, found, err = s.findGeneration(p.Generation)
 		if err != nil {
 			return err
 		}
+		if target.info == nil {
+			return &os.PathError{Op: "stat", Path: s.Path, Err: os.ErrNotExist}
+		}
 	}
-	f, err := openLog(path)
+	f, err := open(target.path)
 	if err != nil {
+		if retired && os.IsNotExist(err) {
+			s.waiting = true
+			return nil
+		}
 		return err
 	}
 	defer func() {
@@ -110,23 +127,60 @@ func (s *CursorReader) open(ctx context.Context) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("log source is not a regular file")
 	}
+	if target.info != nil && !os.SameFile(info, target.info) {
+		return errors.New("log generation changed while reopening")
+	}
 	prefix, err := fileID(info)
 	if err != nil {
 		return err
 	}
 	if fresh {
 		p = outbox.Position{Source: key, Generation: prefix + s.newID(), Offset: info.Size()}
-	} else if found && !strings.HasPrefix(p.Generation, prefix) {
-		return errors.New("log generation changed while reopening")
+	} else if retired {
+		p, err = s.newGeneration(ctx, p, prefix, "")
+		if err != nil {
+			return err
+		}
 	}
-	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, !fresh && !found); err != nil {
+	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, !fresh && !found && !retired); err != nil {
 		return err
 	}
 	if _, err = f.Seek(s.pos.Offset, io.SeekStart); err != nil {
 		return err
 	}
 	s.file = f
-	s.reader = bufio.NewReaderSize(f, 8192)
+	s.waiting = false
+	s.reader = bufio.NewReaderSize(f, readerSize)
+	return nil
+}
+
+// An unsuccessful append may leave the descriptor as the last copy of the
+// refused bytes. Discard read-ahead and revalidate the durable boundary on it.
+func (s *CursorReader) resume(ctx context.Context) error {
+	p, saved, err := s.store.Checkpoint(ctx, s.pos.Source)
+	if err != nil {
+		return err
+	}
+	info, err := s.file.Stat()
+	if err != nil {
+		return err
+	}
+	prefix, err := fileID(info)
+	if err != nil {
+		return err
+	}
+	if p.Generation != s.pos.Generation || !strings.HasPrefix(p.Generation, prefix) {
+		s.Close()
+		return errors.New("log generation changed during retry")
+	}
+	if err = s.restoreBoundary(ctx, s.file, p, saved, prefix, false, false); err != nil {
+		return err
+	}
+	if _, err = s.file.Seek(s.pos.Offset, io.SeekStart); err != nil {
+		return err
+	}
+	s.reader.Reset(s.file)
+	s.rewind = false
 	return nil
 }
 
@@ -176,6 +230,9 @@ func (s *CursorReader) restoreBoundary(ctx context.Context, f *os.File, p outbox
 		return err
 	}
 	s.committed, s.tail = w, w
+	if p.Generation != s.pos.Generation {
+		s.unlinked = unlinkWindow{}
+	}
 	s.pos = p
 	s.offset = p.Offset
 	return nil
@@ -233,7 +290,7 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 		return err
 	}
 	current, ok := files[0]
-	if !ok || !os.SameFile(current.info, active) {
+	if ok != (active != nil) || ok && !os.SameFile(current.info, active) {
 		return nil
 	}
 	old, err := s.file.Stat()
@@ -249,11 +306,17 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	}
 	nextNumber := 0
 	for n := range files {
-		if nextNumber < n && n < number {
+		if number < 0 && s.unlinked.successor != nil && os.SameFile(files[n].info, s.unlinked.successor) && n > nextNumber {
+			nextNumber = n
+		} else if nextNumber < n && n < number {
 			nextNumber = n
 		}
 	}
-	chosen := files[nextNumber]
+	chosen, exists := files[nextNumber]
+	if !exists {
+		// The replacement also disappeared before it could be pinned.
+		return s.retire(ctx)
+	}
 	f, err := open(chosen.path)
 	if os.IsNotExist(err) {
 		return nil
@@ -291,6 +354,8 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	}
 	reason := ""
 	switch {
+	case !s.unlinked.first.IsZero() && s.offset > s.pos.Offset:
+		reason = "incomplete_rotated_line"
 	case number < 0:
 		reason = "rotation_order_unknown"
 	case number > nextNumber+1:
@@ -306,6 +371,13 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if err != nil || !ok {
 		return err
 	}
+	// A late write during directory validation still belongs to the old file.
+	if old, err = s.file.Stat(); err != nil || old.Size() != s.offset {
+		return err
+	}
+	if gone, err := unlinked(old); err != nil || gone && !s.UnlinkedAtEOF() {
+		return err
+	}
 	next, err := s.newGeneration(ctx, s.pos, id, reason)
 	if err != nil {
 		return err
@@ -313,7 +385,7 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	s.committed, s.tail = window{}, window{}
 	s.Close()
 	s.file = f
-	s.reader = bufio.NewReaderSize(f, 8192)
+	s.reader = bufio.NewReaderSize(f, readerSize)
 	s.pos = next
 	s.offset = 0
 	return nil
@@ -331,6 +403,7 @@ func (l Line) Message() string       { return strings.TrimSuffix(strings.TrimSuf
 func (l Line) Digest() outbox.Digest { return sha256.Sum256([]byte(l.raw)) }
 
 const (
+	readerSize      = 8192
 	maxLinesPerPoll = 256
 	maxBytesPerPoll = 1 << 20
 	maxLineBytes    = 64 << 10
@@ -339,15 +412,38 @@ const (
 // ReadNew emits complete lines. After a callback error the next call resumes at the persisted cursor.
 func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error) (result error) {
 	defer func() {
-		if result != nil {
-			s.Close()
+		if result != nil && s.file != nil {
+			if ctx.Err() != nil || errors.Is(result, os.ErrClosed) {
+				s.Close()
+				return
+			}
+			s.rewind = true
+			s.fragment = nil
+			s.oversized = false
+			s.reader.Reset(s.file)
+		}
+		// Line.raw owns its bytes. Reuse scratch within a poll, then keep
+		// only a small buffer or an unfinished line that needs the capacity.
+		if cap(s.fragment) > readerSize && len(s.fragment) <= readerSize {
+			s.fragment = append([]byte(nil), s.fragment...)
 		}
 	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if s.file == nil {
-		if err := s.open(ctx); err != nil {
+		if s.waiting {
+			if _, err := os.Stat(s.Path); os.IsNotExist(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+		if err := s.open(ctx, openLog); err != nil || s.file == nil {
+			return err
+		}
+	} else if s.rewind {
+		if err := s.resume(ctx); err != nil {
 			return err
 		}
 	} else if ok, err := s.verify(ctx, s.offset > s.pos.Offset); err != nil || !ok {
@@ -368,6 +464,12 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 				s.oversized = true
 				s.fragment = nil
 			} else {
+				// Grow once for long lines instead of repeatedly copying the prefix.
+				if need := len(s.fragment) + len(chunk); need > 2*readerSize && need > cap(s.fragment) {
+					b := make([]byte, len(s.fragment), maxLineBytes+2)
+					copy(b, s.fragment)
+					s.fragment = b
+				}
 				s.fragment = append(s.fragment, chunk...)
 			}
 		}
@@ -380,21 +482,7 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 					return e
 				}
 			}
-			current, e := os.Stat(s.Path)
-			if os.IsNotExist(e) {
-				return nil
-			}
-			if e != nil {
-				return e
-			}
-			prefix, e := fileID(current)
-			if e != nil {
-				return e
-			}
-			if strings.HasPrefix(s.pos.Generation, prefix) && current.Size() >= s.offset {
-				return nil
-			}
-			return s.rotate(ctx, current, openLog)
+			return s.atEOF(ctx)
 		}
 		if err != nil {
 			return err

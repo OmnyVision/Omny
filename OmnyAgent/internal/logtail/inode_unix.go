@@ -33,3 +33,14 @@ func fileID(info os.FileInfo) (string, error) {
 	}
 	return fmt.Sprintf("%d/%d/", st.Dev, st.Ino), nil
 }
+
+func unlinked(info os.FileInfo) (bool, error) {
+	if info == nil || !info.Mode().IsRegular() {
+		return false, fmt.Errorf("missing regular file information")
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return false, fmt.Errorf("missing link count for %q", info.Name())
+	}
+	return st.Nlink == 0, nil
+}
