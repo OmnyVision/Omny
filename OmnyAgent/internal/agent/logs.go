@@ -2,8 +2,9 @@ package agent
 
 import (
 	"context"
-
 	"errors"
+	"os"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -19,12 +20,39 @@ type LogCollector struct {
 	host      string
 	sources   []*logtail.CursorReader
 	log       zerolog.Logger
+	warned    map[*logtail.CursorReader]time.Time
 }
 
 func NewLogCollector(cfg config.Config, log zerolog.Logger, store *outbox.Store) *LogCollector {
 	c := &LogCollector{store: store, host: cfg.Hostname, log: log}
+	// Exact repeats already share one durable cursor. Give it one owner.
+	keys := make(map[string]bool)
+	paths := make(map[string]bool)
+	files := make(map[[2]uint64]bool)
+	var duplicate, shared, alias int
 	for _, src := range cfg.Logs.Sources {
+		key := src.Name + "\x00" + src.Path
+		if keys[key] {
+			duplicate++
+			continue
+		}
+		keys[key] = true
+		if paths[src.Path] {
+			shared++
+		} else if info, err := os.Stat(src.Path); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
+				id := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
+				if files[id] {
+					alias++
+				}
+				files[id] = true
+			}
+		}
+		paths[src.Path] = true
 		c.sources = append(c.sources, logtail.NewCursorReader(cfg.Hostname, src.Path, src.Name, store, sampleID))
+	}
+	if duplicate+shared+alias != 0 {
+		log.Warn().Int("repeated_sources", duplicate).Int("shared_paths", shared).Int("aliased_files", alias).Msg("repeated log sources share a cursor only for identical names and paths")
 	}
 	return c
 }
@@ -33,44 +61,46 @@ func (s *Scheduler) LogCollector(cfg config.Config, log zerolog.Logger, store *o
 	c.scheduler = s
 	return c
 }
-func (c *LogCollector) Run(ctx context.Context) {
-	defer c.Close()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	for ctx.Err() == nil {
-		for _, s := range c.sources {
-			c.collectSource(ctx, s)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
+
+// Forced reads and scheduled reads publish exactly the same pause state.
+func (c *LogCollector) collectSource(ctx context.Context, s *logtail.CursorReader) error {
+	wasUnlinked := s.UnlinkedAtEOF()
+	err := c.read(ctx, s)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if s.UnlinkedAtEOF() != wasUnlinked {
+		event := c.log.Info().Str("path", s.Path)
+		if wasUnlinked {
+			event.Msg("deleted log EOF wait ended after rotation or retirement")
+		} else {
+			event.Msg("waiting for late writes to deleted log at EOF")
 		}
 	}
-}
-
-// A quota error leaves the cursor on the first unqueued line for the next tick.
-func (c *LogCollector) collectSource(ctx context.Context, s *logtail.CursorReader) {
-	err := c.read(ctx, s)
-	key := s.Name + "\x00" + s.Path
+	var reason error
 	switch {
 	case errors.Is(err, outbox.ErrQueueQuota):
-		c.store.SetLogPause(key, outbox.ErrQueueQuota)
+		reason = outbox.ErrQueueQuota
 	case errors.Is(err, outbox.ErrLogQuota):
-		c.store.SetLogPause(key, outbox.ErrLogQuota)
-	default:
-		c.store.SetLogPause(key, nil)
-		if err != nil && ctx.Err() == nil {
-			s.Close()
-			c.store.SourceError()
+		reason = outbox.ErrLogQuota
+	case err != nil:
+		c.store.SourceError()
+		if time.Since(c.warned[s]) >= time.Minute {
+			if c.warned == nil {
+				c.warned = make(map[*logtail.CursorReader]time.Time)
+			}
+			c.warned[s] = time.Now()
 			c.log.Warn().Err(err).Str("path", s.Path).Msg("log collection paused")
 		}
 	}
+	c.store.SetLogPause(s.Name+"\x00"+s.Path, reason)
+	return reason
 }
 
 func (c *LogCollector) Close() {
 	for _, s := range c.sources {
 		s.Close()
+		c.store.SetLogPause(s.Name+"\x00"+s.Path, nil)
 	}
 }
 

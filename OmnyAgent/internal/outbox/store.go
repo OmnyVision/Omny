@@ -16,13 +16,15 @@ import (
 )
 
 type Store struct {
-	mu           sync.Mutex // serialize transactions on the dedicated SQLite connection
-	conn         *sql.Conn
-	limit        int64
-	paused       map[string]error // last temporary admission failure per source
-	lost         atomic.Uint64
-	firstLoss    atomic.Int64
-	sourceErrors atomic.Uint64
+	mu                    sync.Mutex // serialize transactions on the dedicated SQLite connection
+	conn                  *sql.Conn
+	limit                 int64
+	space                 chan struct{}
+	releases, logReleases atomic.Uint64
+	paused                map[string]error // last temporary admission failure per source
+	lost                  atomic.Uint64
+	firstLoss             atomic.Int64
+	sourceErrors          atomic.Uint64
 }
 
 // Open owns a dedicated connection so SQLite's synchronous setting applies to every commit.
@@ -86,7 +88,7 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &Store{conn: conn, limit: limit, paused: make(map[string]error)}, nil
+	return &Store{conn: conn, limit: limit, space: make(chan struct{}, 1), paused: make(map[string]error)}, nil
 }
 
 // Reconcile from the actual payloads, including databases last used by an older agent.
@@ -304,7 +306,16 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 // ApplyResults reports only terminal removals committed by this transaction.
 func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	notify := false
+	defer func() {
+		s.mu.Unlock()
+		if notify {
+			select {
+			case s.space <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	if batch == "" || ack.Response != "success" || ack.BatchID != batch {
 		return 0, errors.New("invalid acknowledgment")
 	}
@@ -318,7 +329,7 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 	}
 	defer tx.Rollback()
 	removed := 0
-	stored := false
+	stored, logs := false, false
 	for _, r := range ack.Results {
 		if !remaining[r.SampleID] {
 			return 0, errors.New("unknown or duplicate sample result")
@@ -375,6 +386,7 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		expected := int64(1)
 		if kind == "log data" {
 			expected = 2
+			logs = true
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
@@ -393,7 +405,24 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 	if err := commitWrite(ctx, tx); err != nil {
 		return 0, err
 	}
+	if removed > 0 {
+		if logs {
+			s.logReleases.Add(1)
+		}
+		s.releases.Add(1)
+		notify = true
+	}
 	return removed, nil
+}
+
+// SpaceAvailable coalesces committed releases for the single log collector.
+// The channel stays open for the lifetime of the store.
+func (s *Store) SpaceAvailable() <-chan struct{} { return s.space }
+
+type Releases struct{ Queue, Logs uint64 }
+
+func (s *Store) Releases() Releases {
+	return Releases{Queue: s.releases.Load(), Logs: s.logReleases.Load()}
 }
 
 func (s *Store) Attempt(ctx context.Context, rows []Record) error {

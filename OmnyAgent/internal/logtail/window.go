@@ -123,7 +123,9 @@ func (s *CursorReader) verify(ctx context.Context, hadFragment bool) (bool, erro
 			return true, nil
 		}
 		if s.pos.Offset != 0 && !hadFragment {
-			s.Close()
+			s.rewind = true
+			s.fragment = nil
+			s.oversized = false
 			return false, nil
 		}
 	}
@@ -163,6 +165,7 @@ func (s *CursorReader) restart(ctx context.Context, offset int64, anchor window,
 	}
 	s.reader.Reset(s.file)
 	s.deferred = outbox.Observation{}
+	s.unlinked = unlinkWindow{}
 	s.pos = next
 	s.offset = offset
 	s.fragment = nil
