@@ -84,6 +84,17 @@ func (files generations) successor(ids []string) (int, string, error) {
 	return next, reason, nil
 }
 
+// A larger archive number is older. Zero denotes the active file.
+// A non-numbered path alone cannot establish an ordering conflict.
+func (files generations) precedes(archive int, candidate os.FileInfo) bool {
+	for n, g := range files {
+		if n < archive && os.SameFile(g.info, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 // A validated archive number orders even replacements that were never
 // seen under the active name. Keep only files newer than the pinned one.
 func (files generations) following(pinned int) ([]string, error) {

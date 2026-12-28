@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"omny.dev/agent/internal/outbox"
 )
 
 func TestIS67OldestRemainingArchive(t *testing.T) {
@@ -143,4 +145,61 @@ func TestIS67ReopenSuccessiveArchives(t *testing.T) {
 			t.Fatal(st, err)
 		}
 	})
+}
+
+// Simulate inode reuse even on filesystems that never recycle it in this test.
+func TestIS67ReusedInodeAfterStop(t *testing.T) {
+	for _, mode := range []string{"active", "archive", "rescan"} {
+		t.Run(mode, func(t *testing.T) {
+			c := newCursorFixture(t, "A\n")
+			ctx := t.Context()
+			a := c.pos
+			c.Close()
+			checkFile(t, os.Remove(c.Path))
+			create := func(path, message string) string {
+				t.Helper()
+				checkFile(t, os.WriteFile(path, []byte(message+"\n"), 0600))
+				info, err := os.Stat(path)
+				checkFile(t, err)
+				id, err := fileID(info)
+				checkFile(t, err)
+				return id
+			}
+			archive, recycled := c.Path+".1", c.Path
+			want := []string{"C", "D"}
+			if mode == "archive" {
+				archive, recycled = c.Path+".2", c.Path+".1"
+				create(c.Path, "E")
+				want = append(want, "E")
+			}
+			next := create(archive, "C")
+			b := outbox.Position{Source: a.Source, Generation: create(recycled, "D") + "old-B"}
+			checkFile(t, c.store.Rotate(ctx, a, b, "", []string{next}))
+			if mode == "rescan" {
+				err := c.open(ctx, func(path string) (*os.File, error) {
+					f, err := openLog(path)
+					checkFile(t, err)
+					checkFile(t, os.Rename(c.Path, c.Path+".2"))
+					return f, nil
+				})
+				if err == nil || c.file != nil {
+					t.Fatal("accepted a changing directory")
+				}
+				p, err := c.store.Position(ctx, b.Source)
+				checkFile(t, err)
+				saved, err := c.store.Successors(ctx, p)
+				checkFile(t, err)
+				if p != b || saved.Unlinked || !slices.Equal(saved.IDs, []string{next}) {
+					t.Fatal(p, saved)
+				}
+				checkFile(t, os.Rename(c.Path+".2", c.Path))
+			}
+			for range 5 {
+				c.poll()
+			}
+			if !slices.Equal(c.lines, want) {
+				t.Fatalf("got %q, want %q", c.lines, want)
+			}
+		})
+	}
 }

@@ -287,3 +287,127 @@ func TestIS67RotationChain(t *testing.T) {
 		})
 	}
 }
+
+func TestIS67RotationDuringStop(t *testing.T) {
+	for _, mode := range []string{"normal", "allocate_D_first", "retain_B_on_quota"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				cfg := logTestConfig()
+				path := filepath.Join(t.TempDir(), "app")
+				cfg.Logs.Sources[0].Path = path
+				writeLogFile(t, path, "A\n")
+				var q *outbox.Store
+				var c *LogCollector
+				var stop func()
+				start := func() {
+					db := inspectQueue(t, path+".db")
+					store, err := outbox.Open(ctx, db, 1024)
+					checkPoll(t, err)
+					q = store
+					c = NewLogCollector(cfg, zerolog.Nop(), q)
+					stop = func() { c.Close(); checkPoll(t, store.Close()); checkPoll(t, db.Close()) }
+				}
+				start()
+				defer func() { stop() }()
+				read := func() error { return c.read(ctx, c.sources[0]) }
+				key := "vm\x00app\x00" + path
+				checkPoll(t, read())
+				writer, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+				checkPoll(t, err)
+				defer func() { checkPoll(t, writer.Close()) }()
+				checkPoll(t, os.Remove(path))
+				keep := mode == "retain_B_on_quota"
+				payload := ""
+				second := strings.Repeat("b", 550)
+				if keep {
+					payload = "B\n" + second + "\n"
+				}
+				writeLogFile(t, path, payload)
+				checkPoll(t, read())
+				checkPoll(t, os.Rename(path, path+".1"))
+				writeLogFile(t, path, "C\n")
+				time.Sleep(5 * time.Second)
+				checkPoll(t, read())
+				b, err := os.Stat(path + ".1")
+				checkPoll(t, err)
+				p, err := q.Position(ctx, key)
+				checkPoll(t, err)
+				saved, err := q.Successors(ctx, p)
+				checkPoll(t, err)
+				if p.Offset != 0 || saved.Unlinked || len(saved.IDs) != 1 {
+					t.Fatal(p, saved)
+				}
+				if keep {
+					if err = read(); !errors.Is(err, outbox.ErrLogQuota) {
+						t.Fatal(err)
+					}
+					assertLogMessages(t, q, "B")
+					p, err = q.Position(ctx, key)
+					checkPoll(t, err)
+					if p.Offset != 2 {
+						t.Fatal(p)
+					}
+				}
+				stop()
+				rotateWhileStopped(t, path, mode, b)
+				start()
+				if keep {
+					if err = read(); !errors.Is(err, outbox.ErrLogQuota) {
+						t.Fatal(err)
+					}
+					got, err := q.Position(ctx, key)
+					checkPoll(t, err)
+					if got != p {
+						t.Fatal(got, p)
+					}
+					stop()
+					start()
+					ack := func(message string) {
+						t.Helper()
+						assertLogMessages(t, q, message)
+						rows, err := q.PendingLogs(ctx, 8192, "")
+						checkPoll(t, err)
+						confirmPoll(t, q, rows[0].ID)
+					}
+					ack("B")
+					checkPoll(t, read())
+					ack(second)
+				}
+				for range 5 {
+					checkPoll(t, read())
+				}
+				assertLogMessages(t, q, "C", "D")
+				st, err := q.Status(ctx)
+				checkPoll(t, err)
+				// A missing B is reported even when it happened to be empty.
+				var wantSkips int64 = 1
+				if keep {
+					wantSkips = 0
+				}
+				if st.SourceErrors != 0 || st.Skips != wantSkips {
+					t.Fatal(st)
+				}
+			})
+		})
+	}
+}
+
+func rotateWhileStopped(t *testing.T, path, mode string, b os.FileInfo) {
+	t.Helper()
+	if mode == "retain_B_on_quota" {
+		checkPoll(t, os.Rename(path+".1", path+".2"))
+	}
+	if mode == "allocate_D_first" {
+		writeLogFile(t, path+".new", "D\n")
+	}
+	checkPoll(t, os.Rename(path, path+".1"))
+	if mode == "allocate_D_first" {
+		checkPoll(t, os.Rename(path+".new", path))
+	} else {
+		writeLogFile(t, path, "D\n")
+	}
+	d, err := os.Stat(path)
+	checkPoll(t, err)
+	t.Logf("reuse=%v", os.SameFile(b, d))
+}

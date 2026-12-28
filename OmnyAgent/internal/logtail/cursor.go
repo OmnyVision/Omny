@@ -103,12 +103,11 @@ func (s *CursorReader) locate(ctx context.Context, p outbox.Position) (reopenTar
 	if err != nil {
 		return reopenTarget{}, err
 	}
-	// An inherited list doesn't imply the pinned file was lost. After a
-	// confirmed unlink even a matching inode can be a recycled identity.
+	var target reopenTarget
 	if !saved.Unlinked {
-		g, found, err := s.findGeneration(p.Generation)
-		if err != nil || found || len(saved.IDs) == 0 {
-			return reopenTarget{generation: g, found: found, remaining: saved.IDs}, err
+		target.generation, target.found, err = s.findGeneration(p.Generation)
+		if err != nil || len(saved.IDs) == 0 {
+			return target, err
 		}
 	}
 	files, err := s.generations()
@@ -118,6 +117,13 @@ func (s *CursorReader) locate(ctx context.Context, p outbox.Position) (reopenTar
 	n, reason, err := files.successor(saved.IDs)
 	if err != nil {
 		return reopenTarget{}, err
+	}
+	// While stopped, the filesystem may have reused the cursor inode for
+	// a file newer than one of its known successors, even at offset zero.
+	if target.found && !files.precedes(n, target.info) {
+		target.observed = files
+		target.remaining = saved.IDs
+		return target, nil
 	}
 	_, err = s.store.Deferred(ctx, p)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -178,16 +184,16 @@ func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, er
 	if fresh {
 		p = outbox.Position{Source: key, Generation: prefix + s.newID(), Offset: info.Size()}
 	}
-	if retired || target.observed != nil {
-		if target.observed != nil {
-			after, err := s.generations()
-			if err != nil {
-				return err
-			}
-			if !target.observed.same(after) {
-				return errors.New("log generations changed while recovering replacement")
-			}
+	if target.observed != nil {
+		after, err := s.generations()
+		if err != nil {
+			return err
 		}
+		if !target.observed.same(after) {
+			return errors.New("log generations changed while recovering replacement")
+		}
+	}
+	if retired || target.observed != nil && !target.found {
 		p, err = s.newGeneration(ctx, p, prefix, target.reason, target.remaining)
 		if err != nil {
 			return err
