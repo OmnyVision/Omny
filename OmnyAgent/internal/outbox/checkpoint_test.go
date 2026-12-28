@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -246,12 +247,65 @@ func TestIS67SuccessorCheckpoint(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	ids, err := s.Successors(ctx, got)
-	if err != nil || len(ids) != 2 || ids[0] != "1/2/" || ids[1] != "1/3/" {
+	if err != nil || !ids.Unlinked || len(ids.IDs) != 2 || ids.IDs[0] != "1/2/" || ids.IDs[1] != "1/3/" {
 		t.Fatal(ids, err)
+	}
+	if err := s.Rotate(ctx, rewrite, next, "rotation_gap", []string{"1/3/"}); err == nil {
+		t.Fatal("committed failed successor transfer")
+	}
+	if got, digest, err := s.Checkpoint(ctx, p.Source); err != nil || got != rewrite || digest == nil || *digest != w {
+		t.Fatal(got, digest, err)
+	}
+	saved, err := s.Successors(ctx, rewrite)
+	if err != nil || !saved.Unlinked || !slices.Equal(saved.IDs, ids.IDs) {
+		t.Fatal(saved, err)
 	}
 	execSQL(t, s, "DROP TRIGGER fail_transition")
 	check(s.Advance(ctx, rewrite, next, w, "rotation_gap"))
-	if ids, err := s.Successors(ctx, rewrite); err != nil || len(ids) != 0 {
+	if ids, err := s.Successors(ctx, rewrite); err != nil || len(ids.IDs) != 0 {
 		t.Fatal(ids, err)
 	}
+}
+
+func TestIS67SuccessorMigration(t *testing.T) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "state.db")
+	s := localStore(t, file)
+	a := Position{Source: "app", Generation: "A", Offset: 2}
+	b := Position{Source: a.Source, Generation: "B"}
+	if err := s.Initialize(ctx, a, sha256.Sum256([]byte("A\n")), true); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, s, "DROP TABLE log_successors")
+	execSQL(t, s, "CREATE TABLE log_successors(source TEXT PRIMARY KEY,generation TEXT NOT NULL,identities BLOB NOT NULL) WITHOUT ROWID")
+	execSQL(t, s, "INSERT INTO log_successors VALUES (?,?,?)", a.Source, a.Generation, []byte(`["B","C"]`))
+	reopen := func() {
+		t.Helper()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = localStore(t, file)
+	}
+	check := func(p Position, unlinked bool, want ...string) {
+		t.Helper()
+		got, err := s.Successors(ctx, p)
+		if err != nil || got.Unlinked != unlinked || !slices.Equal(got.IDs, want) {
+			t.Fatal(p, got, err)
+		}
+	}
+	reopen()
+	check(a, true, "B", "C")
+	if err := s.Rotate(ctx, a, b, "", []string{"C"}); err != nil {
+		t.Fatal(err)
+	}
+	reopen()
+	check(a, false)
+	check(b, false, "C")
+	if err := s.Rotate(ctx, a, b, "", []string{"stale"}); !errors.Is(err, errStale) {
+		t.Fatal(err)
+	}
+	check(b, false, "C")
+	// A writer using the earlier three-column statement still records an unlink.
+	execSQL(t, s, "INSERT OR REPLACE INTO log_successors(source,generation,identities) VALUES (?,?,?)", b.Source, b.Generation, []byte(`["C","D"]`))
+	check(b, true, "C", "D")
 }

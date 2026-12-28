@@ -32,6 +32,7 @@ type CursorReader struct {
 	deferred        outbox.Observation
 	rewind, waiting bool
 	unlinked        unlinkWindow
+	successors      outbox.Successors
 }
 
 func (s *CursorReader) Close() {
@@ -42,6 +43,7 @@ func (s *CursorReader) Close() {
 	s.deferred = outbox.Observation{}
 	s.rewind, s.waiting = false, false
 	s.unlinked = unlinkWindow{}
+	s.successors = outbox.Successors{}
 	s.reader = nil
 	s.fragment = nil
 	s.oversized = false
@@ -90,36 +92,42 @@ func (s *CursorReader) findGeneration(saved string) (generation, bool, error) {
 
 type reopenTarget struct {
 	generation
-	found    bool
-	observed generations
-	reason   string
+	found     bool
+	observed  generations
+	remaining []string
+	reason    string
 }
 
 func (s *CursorReader) locate(ctx context.Context, p outbox.Position) (reopenTarget, error) {
-	ids, err := s.store.Successors(ctx, p)
+	saved, err := s.store.Successors(ctx, p)
 	if err != nil {
 		return reopenTarget{}, err
 	}
-	if len(ids) == 0 {
+	// An inherited list doesn't imply the pinned file was lost. After a
+	// confirmed unlink even a matching inode can be a recycled identity.
+	if !saved.Unlinked {
 		g, found, err := s.findGeneration(p.Generation)
-		return reopenTarget{generation: g, found: found}, err
+		if err != nil || found || len(saved.IDs) == 0 {
+			return reopenTarget{generation: g, found: found, remaining: saved.IDs}, err
+		}
 	}
-	// These observations were made only after the old inode lost its last
-	// link. Even a matching device/inode can now be a recycled identity.
 	files, err := s.generations()
 	if err != nil {
 		return reopenTarget{}, err
 	}
-	n, reason, err := files.successor(ids)
+	n, reason, err := files.successor(saved.IDs)
 	if err != nil {
 		return reopenTarget{}, err
 	}
-	if _, err = s.store.Deferred(ctx, p); err == nil {
-		reason = "generation_missing_or_truncated"
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	_, err = s.store.Deferred(ctx, p)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return reopenTarget{}, err
 	}
-	return reopenTarget{generation: files[n], observed: files, reason: reason}, nil
+	if !saved.Unlinked || err == nil {
+		reason = "generation_missing_or_truncated"
+	}
+	remaining, err := files.following(n)
+	return reopenTarget{generation: files[n], observed: files, remaining: remaining, reason: reason}, err
 }
 
 func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, error)) error {
@@ -180,7 +188,7 @@ func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, er
 				return errors.New("log generations changed while recovering replacement")
 			}
 		}
-		p, err = s.newGeneration(ctx, p, prefix, target.reason)
+		p, err = s.newGeneration(ctx, p, prefix, target.reason, target.remaining)
 		if err != nil {
 			return err
 		}
@@ -193,6 +201,7 @@ func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, er
 		return err
 	}
 	s.file = f
+	s.successors.IDs = target.remaining
 	s.waiting = false
 	s.reader = bufio.NewReaderSize(f, readerSize)
 	return nil
@@ -266,7 +275,7 @@ func (s *CursorReader) restoreBoundary(ctx context.Context, f *os.File, p outbox
 	if reason != "" {
 		s.deferred = outbox.Observation{}
 		if missing {
-			p, err = s.newGeneration(ctx, p, prefix, reason)
+			p, err = s.newGeneration(ctx, p, prefix, reason, nil)
 		} else {
 			p, err = s.rewrite(ctx, p, prefix, 0, window{}, reason)
 		}
@@ -360,8 +369,8 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	}
 	nextNumber := 0
 	reason := ""
-	if number < 0 && len(s.unlinked.successors) > 0 {
-		nextNumber, reason, err = files.successor(s.unlinked.successors)
+	if number < 0 && len(s.successors.IDs) > 0 {
+		nextNumber, reason, err = files.successor(s.successors.IDs)
 		if err != nil {
 			return err
 		}
@@ -401,6 +410,10 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if !os.SameFile(info, chosen.info) {
 		return nil
 	}
+	remaining, err := files.following(nextNumber)
+	if err != nil {
+		return err
+	}
 	after, err := s.generations()
 	if os.IsNotExist(err) {
 		return nil
@@ -429,12 +442,13 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if gone, err := unlinked(old); err != nil || gone && !s.UnlinkedAtEOF() {
 		return err
 	}
-	next, err := s.newGeneration(ctx, s.pos, id, reason)
+	next, err := s.newGeneration(ctx, s.pos, id, reason, remaining)
 	if err != nil {
 		return err
 	}
 	s.committed, s.tail = window{}, window{}
 	s.Close()
+	s.successors.IDs = remaining
 	s.file = f
 	s.reader = bufio.NewReaderSize(f, readerSize)
 	s.pos = next

@@ -16,7 +16,6 @@ const (
 type unlinkWindow struct {
 	first, last time.Time
 	offset      int64
-	successors  []string
 }
 
 func (w *unlinkWindow) expired(now time.Time, offset int64) bool {
@@ -71,7 +70,7 @@ func (s *CursorReader) atEOF(ctx context.Context) error {
 	if current != nil && !current.Mode().IsRegular() {
 		return errors.New("log source is not a regular file")
 	}
-	if current != nil || len(s.unlinked.successors) > 0 {
+	if current != nil || gone && len(s.successors.IDs) > 0 {
 		return s.rotate(ctx, current, openLog)
 	}
 	if !gone {
@@ -95,13 +94,13 @@ func (s *CursorReader) retire(ctx context.Context) error {
 		return err
 	}
 	reason := ""
-	if len(s.unlinked.successors) > 0 {
+	if len(s.successors.IDs) > 0 {
 		reason = "rotation_gap"
 	}
 	if s.offset > s.pos.Offset {
 		reason = "incomplete_rotated_line"
 	}
-	if _, err = s.newGeneration(ctx, s.pos, prefix+"retired:", reason); err != nil {
+	if _, err = s.newGeneration(ctx, s.pos, prefix+"retired:", reason, nil); err != nil {
 		return err
 	}
 	s.Close()

@@ -101,3 +101,46 @@ func TestIS67DanglingArchive(t *testing.T) {
 		}
 	})
 }
+
+func TestIS67ReopenSuccessiveArchives(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newCursorFixture(t, "A\n")
+		ctx := t.Context()
+		old, pos := c.file, c.pos
+		checkFile(t, os.Remove(c.Path))
+		checkFile(t, os.WriteFile(c.Path, []byte("B\n"), 0600))
+		c.poll()
+		checkFile(t, os.Rename(c.Path, c.Path+".1"))
+		checkFile(t, os.WriteFile(c.Path, []byte("C\n"), 0600))
+		c.poll()
+		time.Sleep(unlinkQuiet)
+		if len(c.successors.IDs) != 2 {
+			t.Fatal(c.successors)
+		}
+		saved := slices.Clone(c.successors.IDs)
+		c.Close()
+		checkFile(t, c.open(ctx, openLog))
+		if c.file == old || c.pos == pos || c.pos.Offset != 0 || c.UnlinkedAtEOF() || c.successors.Unlinked || !slices.Equal(c.successors.IDs, saved[1:]) {
+			t.Fatal(c.pos, c.successors)
+		}
+		c.Close()
+		checkFile(t, c.open(ctx, openLog))
+		checkFile(t, os.Rename(c.Path, c.Path+".1"))
+		checkFile(t, os.WriteFile(c.Path, []byte("D\n"), 0600))
+		c.poll()
+		if !c.UnlinkedAtEOF() || !c.successors.Unlinked || len(c.successors.IDs) != 2 {
+			t.Fatal(c.successors)
+		}
+		time.Sleep(unlinkQuiet)
+		for range 4 {
+			c.poll()
+		}
+		if !slices.Equal(c.lines, []string{"B", "C", "D"}) {
+			t.Fatal(c.lines)
+		}
+		st, err := c.store.Status(ctx)
+		if err != nil || st.Skips != 0 {
+			t.Fatal(st, err)
+		}
+	})
+}

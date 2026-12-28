@@ -86,9 +86,9 @@ func changedFirstLine(f *os.File, o outbox.Observation) (bool, error) {
 	return sha256.Sum256(b) != o.Digest, nil
 }
 
-func (s *CursorReader) newGeneration(ctx context.Context, from outbox.Position, prefix, reason string) (outbox.Position, error) {
+func (s *CursorReader) newGeneration(ctx context.Context, from outbox.Position, prefix, reason string, remaining []string) (outbox.Position, error) {
 	next := outbox.Position{Source: from.Source, Generation: prefix + s.newID()}
-	return next, s.store.Advance(ctx, from, next, sha256.Sum256(nil), reason)
+	return next, s.store.Rotate(ctx, from, next, reason, remaining)
 }
 
 // Only a changed committed prefix proves that accepted lines may be replayed.

@@ -53,7 +53,8 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS cursor (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS log_successors(
-            source TEXT PRIMARY KEY, generation TEXT NOT NULL, identities BLOB NOT NULL) WITHOUT ROWID`,
+            source TEXT PRIMARY KEY, generation TEXT NOT NULL, identities BLOB NOT NULL,
+            unlinked INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS deferred_log_time (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL,
 			clock INTEGER NOT NULL, ns INTEGER NOT NULL)`,
@@ -82,7 +83,7 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			return nil, err
 		}
 	}
-	if err := initQueueUsage(ctx, conn); err != nil {
+	if err := initQueueState(ctx, conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -94,7 +95,7 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 }
 
 // Reconcile from the actual payloads, including databases last used by an older agent.
-func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
+func initQueueState(ctx context.Context, conn *sql.Conn) error {
 	tx, err := beginWrite(ctx, conn)
 	if err != nil {
 		return err
@@ -121,6 +122,9 @@ func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
 	if _, err = tx.ExecContext(ctx, `UPDATE usage SET bytes=(
 		SELECT coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(reason AS BLOB))),0) FROM rejected
 	) WHERE bucket='rejected'`); err != nil {
+		return err
+	}
+	if err = migrateSuccessors(ctx, tx); err != nil {
 		return err
 	}
 	if err = initDispatch(ctx, tx); err != nil {
@@ -464,15 +468,15 @@ func (s *Store) Saved(ctx context.Context, key string) ([]byte, error) {
 
 // Advance records a skipped byte range or a generation change atomically with its diagnostic.
 func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, reason string) error {
-	return s.advance(ctx, from, to, window, reason, false)
+	return s.advance(ctx, from, to, window, reason, false, nil)
 }
 
 // Rewrite changes the logical generation on the same pinned file.
 func (s *Store) Rewrite(ctx context.Context, from, to Position, window Digest, reason string) error {
-	return s.advance(ctx, from, to, window, reason, true)
+	return s.advance(ctx, from, to, window, reason, true, nil)
 }
 
-func (s *Store) advance(ctx context.Context, from, to Position, window Digest, reason string, rewrite bool) error {
+func (s *Store) advance(ctx context.Context, from, to Position, window Digest, reason string, rewrite bool, remaining []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := beginWrite(ctx, s.conn)
@@ -486,9 +490,12 @@ func (s *Store) advance(ctx context.Context, from, to Position, window Digest, r
 	end := to.Offset
 	if from.Generation != to.Generation {
 		end = from.Offset
-		if rewrite {
+		switch {
+		case rewrite:
 			_, err = tx.ExecContext(ctx, "UPDATE log_successors SET generation=? WHERE source=? AND generation=?", to.Generation, from.Source, from.Generation)
-		} else {
+		case len(remaining) > 0:
+			err = saveSuccessors(ctx, tx, to, remaining, false)
+		default:
 			_, err = tx.ExecContext(ctx, "DELETE FROM log_successors WHERE source=?", from.Source)
 		}
 		if err != nil {

@@ -11,26 +11,36 @@ import (
 const maxSuccessors = 64
 
 func (s *CursorReader) observeSuccessor(ctx context.Context, current os.FileInfo) error {
-	if current == nil || !current.Mode().IsRegular() {
+	ids := s.successors.IDs
+	changed := false
+	if current != nil && current.Mode().IsRegular() {
+		id, err := fileID(current)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(ids, id) {
+			ids = appendSuccessor(ids, id)
+			changed = true
+		}
+	}
+	// The first unlink also invalidates a linked checkpoint when the
+	// replacement was already known, or has temporarily lost its name.
+	if len(ids) == 0 || !changed && s.successors.Unlinked {
 		return nil
 	}
-	id, err := fileID(current)
-	if err != nil {
+	if err := s.store.RememberSuccessors(ctx, s.pos, ids); err != nil {
 		return err
 	}
-	ids := s.unlinked.successors
-	if slices.Contains(ids, id) {
-		return nil
-	}
+	s.successors.IDs = ids
+	s.successors.Unlinked = true
+	return nil
+}
+
+func appendSuccessor(ids []string, id string) []string {
 	if len(ids) == maxSuccessors {
 		ids = append([]string{ids[0]}, ids[2:]...)
 	}
-	ids = append(ids, id)
-	if err = s.store.RememberSuccessors(ctx, s.pos, ids); err != nil {
-		return err
-	}
-	s.unlinked.successors = ids
-	return nil
+	return append(ids, id)
 }
 
 // A quota refusal can precede EOF. Record a visible replacement without
@@ -45,10 +55,7 @@ func (s *CursorReader) observeOnRefusal(ctx context.Context) error {
 		return err
 	}
 	current, err := os.Stat(s.Path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return s.observeSuccessor(ctx, current)
@@ -75,6 +82,36 @@ func (files generations) successor(ids []string) (int, string, error) {
 		}
 	}
 	return next, reason, nil
+}
+
+// A validated archive number orders even replacements that were never
+// seen under the active name. Keep only files newer than the pinned one.
+func (files generations) following(pinned int) ([]string, error) {
+	if pinned == 0 {
+		return nil, nil
+	}
+	var numbers []int
+	for n := range files {
+		if n < pinned {
+			numbers = append(numbers, n)
+		}
+	}
+	slices.Sort(numbers)
+	var ids []string
+	for i := len(numbers) - 1; i >= 0; i-- {
+		info := files[numbers[i]].info
+		if os.SameFile(info, files[pinned].info) {
+			continue
+		}
+		id, err := fileID(info)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ids, id) {
+			ids = appendSuccessor(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (files generations) same(other generations) bool {
