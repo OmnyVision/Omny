@@ -86,9 +86,9 @@ func changedFirstLine(f *os.File, o outbox.Observation) (bool, error) {
 	return sha256.Sum256(b) != o.Digest, nil
 }
 
-func (s *CursorReader) newGeneration(ctx context.Context, from outbox.Position, prefix, reason string) (outbox.Position, error) {
+func (s *CursorReader) newGeneration(ctx context.Context, from outbox.Position, prefix, reason string, remaining []string) (outbox.Position, error) {
 	next := outbox.Position{Source: from.Source, Generation: prefix + s.newID()}
-	return next, s.store.Advance(ctx, from, next, sha256.Sum256(nil), reason)
+	return next, s.store.Rotate(ctx, from, next, reason, remaining)
 }
 
 // Only a changed committed prefix proves that accepted lines may be replayed.
@@ -123,7 +123,9 @@ func (s *CursorReader) verify(ctx context.Context, hadFragment bool) (bool, erro
 			return true, nil
 		}
 		if s.pos.Offset != 0 && !hadFragment {
-			s.Close()
+			s.rewind = true
+			s.fragment = nil
+			s.oversized = false
 			return false, nil
 		}
 	}
@@ -143,6 +145,16 @@ func (s *CursorReader) verify(ctx context.Context, hadFragment bool) (bool, erro
 	return false, s.restart(ctx, offset, anchor, reason)
 }
 
+// A rewrite changes the byte boundary, not the physical file or unlink deadline.
+func (s *CursorReader) rewrite(ctx context.Context, from outbox.Position, prefix string, offset int64, anchor window, reason string) (outbox.Position, error) {
+	next := outbox.Position{Source: from.Source, Generation: prefix + s.newID(), Offset: offset}
+	if err := s.store.Rewrite(ctx, from, next, anchor.digest(), reason); err != nil {
+		return from, err
+	}
+	s.unlinked.offset = offset
+	return next, nil
+}
+
 // A new generation keeps a zero-length diagnostic at the old boundary from
 // colliding with a later skipped line starting at the same byte.
 func (s *CursorReader) restart(ctx context.Context, offset int64, anchor window, reason string) error {
@@ -154,8 +166,8 @@ func (s *CursorReader) restart(ctx context.Context, offset int64, anchor window,
 	if err != nil {
 		return err
 	}
-	next := outbox.Position{Source: s.pos.Source, Generation: prefix + s.newID(), Offset: offset}
-	if err = s.store.Advance(ctx, s.pos, next, anchor.digest(), reason); err != nil {
+	next, err := s.rewrite(ctx, s.pos, prefix, offset, anchor, reason)
+	if err != nil {
 		return err
 	}
 	if _, err = s.file.Seek(offset, io.SeekStart); err != nil {

@@ -16,13 +16,15 @@ import (
 )
 
 type Store struct {
-	mu           sync.Mutex // serialize transactions on the dedicated SQLite connection
-	conn         *sql.Conn
-	limit        int64
-	paused       map[string]error // last temporary admission failure per source
-	lost         atomic.Uint64
-	firstLoss    atomic.Int64
-	sourceErrors atomic.Uint64
+	mu                    sync.Mutex // serialize transactions on the dedicated SQLite connection
+	conn                  *sql.Conn
+	limit                 int64
+	space                 chan struct{}
+	releases, logReleases atomic.Uint64
+	paused                map[string]error // last temporary admission failure per source
+	lost                  atomic.Uint64
+	firstLoss             atomic.Int64
+	sourceErrors          atomic.Uint64
 }
 
 // Open owns a dedicated connection so SQLite's synchronous setting applies to every commit.
@@ -50,6 +52,9 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, payload BLOB NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS cursor (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS log_successors(
+            source TEXT PRIMARY KEY, generation TEXT NOT NULL, identities BLOB NOT NULL,
+            unlinked INTEGER NOT NULL DEFAULT 1) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS deferred_log_time (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL,
 			clock INTEGER NOT NULL, ns INTEGER NOT NULL)`,
@@ -78,7 +83,7 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			return nil, err
 		}
 	}
-	if err := initQueueUsage(ctx, conn); err != nil {
+	if err := initQueueState(ctx, conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -86,11 +91,11 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &Store{conn: conn, limit: limit, paused: make(map[string]error)}, nil
+	return &Store{conn: conn, limit: limit, space: make(chan struct{}, 1), paused: make(map[string]error)}, nil
 }
 
 // Reconcile from the actual payloads, including databases last used by an older agent.
-func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
+func initQueueState(ctx context.Context, conn *sql.Conn) error {
 	tx, err := beginWrite(ctx, conn)
 	if err != nil {
 		return err
@@ -117,6 +122,9 @@ func initQueueUsage(ctx context.Context, conn *sql.Conn) error {
 	if _, err = tx.ExecContext(ctx, `UPDATE usage SET bytes=(
 		SELECT coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(reason AS BLOB))),0) FROM rejected
 	) WHERE bucket='rejected'`); err != nil {
+		return err
+	}
+	if err = migrateSuccessors(ctx, tx); err != nil {
 		return err
 	}
 	if err = initDispatch(ctx, tx); err != nil {
@@ -304,7 +312,16 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 // ApplyResults reports only terminal removals committed by this transaction.
 func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	notify := false
+	defer func() {
+		s.mu.Unlock()
+		if notify {
+			select {
+			case s.space <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	if batch == "" || ack.Response != "success" || ack.BatchID != batch {
 		return 0, errors.New("invalid acknowledgment")
 	}
@@ -318,7 +335,7 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 	}
 	defer tx.Rollback()
 	removed := 0
-	stored := false
+	stored, logs := false, false
 	for _, r := range ack.Results {
 		if !remaining[r.SampleID] {
 			return 0, errors.New("unknown or duplicate sample result")
@@ -375,6 +392,7 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		expected := int64(1)
 		if kind == "log data" {
 			expected = 2
+			logs = true
 		}
 		n, err := result.RowsAffected()
 		if err != nil {
@@ -393,7 +411,24 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 	if err := commitWrite(ctx, tx); err != nil {
 		return 0, err
 	}
+	if removed > 0 {
+		if logs {
+			s.logReleases.Add(1)
+		}
+		s.releases.Add(1)
+		notify = true
+	}
 	return removed, nil
+}
+
+// SpaceAvailable coalesces committed releases for the single log collector.
+// The channel stays open for the lifetime of the store.
+func (s *Store) SpaceAvailable() <-chan struct{} { return s.space }
+
+type Releases struct{ Queue, Logs uint64 }
+
+func (s *Store) Releases() Releases {
+	return Releases{Queue: s.releases.Load(), Logs: s.logReleases.Load()}
 }
 
 func (s *Store) Attempt(ctx context.Context, rows []Record) error {
@@ -433,6 +468,15 @@ func (s *Store) Saved(ctx context.Context, key string) ([]byte, error) {
 
 // Advance records a skipped byte range or a generation change atomically with its diagnostic.
 func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, reason string) error {
+	return s.advance(ctx, from, to, window, reason, false, nil)
+}
+
+// Rewrite changes the logical generation on the same pinned file.
+func (s *Store) Rewrite(ctx context.Context, from, to Position, window Digest, reason string) error {
+	return s.advance(ctx, from, to, window, reason, true, nil)
+}
+
+func (s *Store) advance(ctx context.Context, from, to Position, window Digest, reason string, rewrite bool, remaining []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := beginWrite(ctx, s.conn)
@@ -446,6 +490,17 @@ func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, r
 	end := to.Offset
 	if from.Generation != to.Generation {
 		end = from.Offset
+		switch {
+		case rewrite:
+			_, err = tx.ExecContext(ctx, "UPDATE log_successors SET generation=? WHERE source=? AND generation=?", to.Generation, from.Source, from.Generation)
+		case len(remaining) > 0:
+			err = saveSuccessors(ctx, tx, to, remaining, false)
+		default:
+			_, err = tx.ExecContext(ctx, "DELETE FROM log_successors WHERE source=?", from.Source)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if reason != "" {
 		err = requireOne(tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, end, reason))
