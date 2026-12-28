@@ -217,3 +217,41 @@ func TestRotationRetainedBoundary(t *testing.T) {
 		t.Fatal(st, err)
 	}
 }
+
+func TestIS67SuccessorCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	s := localStore(t, filepath.Join(t.TempDir(), "state.db"))
+	p := Position{Source: "app", Generation: "old"}
+	w := sha256.Sum256(nil)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s.Initialize(ctx, p, w, true))
+	check(s.RememberSuccessors(ctx, p, []string{"1/2/", "1/3/"}))
+	rewrite := Position{Source: p.Source, Generation: "rewritten"}
+	check(s.Rewrite(ctx, p, rewrite, w, "copytruncate_rewrite"))
+	if err := s.RememberSuccessors(ctx, p, []string{"stale"}); !errors.Is(err, errStale) {
+		t.Fatal(err)
+	}
+	next := Position{Source: p.Source, Generation: "new"}
+	execSQL(t, s, "CREATE TEMP TRIGGER fail_transition BEFORE INSERT ON skips BEGIN SELECT RAISE(ABORT,'rollback'); END")
+	if err := s.Advance(ctx, rewrite, next, w, "rotation_gap"); err == nil {
+		t.Fatal("committed failed transition")
+	}
+	got, err := s.Position(ctx, p.Source)
+	if err != nil || got != rewrite {
+		t.Fatal(got, err)
+	}
+	ids, err := s.Successors(ctx, got)
+	if err != nil || len(ids) != 2 || ids[0] != "1/2/" || ids[1] != "1/3/" {
+		t.Fatal(ids, err)
+	}
+	execSQL(t, s, "DROP TRIGGER fail_transition")
+	check(s.Advance(ctx, rewrite, next, w, "rotation_gap"))
+	if ids, err := s.Successors(ctx, rewrite); err != nil || len(ids) != 0 {
+		t.Fatal(ids, err)
+	}
+}

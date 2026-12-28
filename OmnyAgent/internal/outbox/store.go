@@ -52,6 +52,8 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 			seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, payload BLOB NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS cursor (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS log_successors(
+            source TEXT PRIMARY KEY, generation TEXT NOT NULL, identities BLOB NOT NULL) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS deferred_log_time (
 			source TEXT PRIMARY KEY, generation TEXT NOT NULL, position INTEGER NOT NULL,
 			clock INTEGER NOT NULL, ns INTEGER NOT NULL)`,
@@ -462,6 +464,15 @@ func (s *Store) Saved(ctx context.Context, key string) ([]byte, error) {
 
 // Advance records a skipped byte range or a generation change atomically with its diagnostic.
 func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, reason string) error {
+	return s.advance(ctx, from, to, window, reason, false)
+}
+
+// Rewrite changes the logical generation on the same pinned file.
+func (s *Store) Rewrite(ctx context.Context, from, to Position, window Digest, reason string) error {
+	return s.advance(ctx, from, to, window, reason, true)
+}
+
+func (s *Store) advance(ctx context.Context, from, to Position, window Digest, reason string, rewrite bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := beginWrite(ctx, s.conn)
@@ -475,6 +486,14 @@ func (s *Store) Advance(ctx context.Context, from, to Position, window Digest, r
 	end := to.Offset
 	if from.Generation != to.Generation {
 		end = from.Offset
+		if rewrite {
+			_, err = tx.ExecContext(ctx, "UPDATE log_successors SET generation=? WHERE source=? AND generation=?", to.Generation, from.Source, from.Generation)
+		} else {
+			_, err = tx.ExecContext(ctx, "DELETE FROM log_successors WHERE source=?", from.Source)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if reason != "" {
 		err = requireOne(tx.ExecContext(ctx, "INSERT INTO skips VALUES(?,?,?,?,?)", from.Source, from.Generation, from.Offset, end, reason))

@@ -88,6 +88,40 @@ func (s *CursorReader) findGeneration(saved string) (generation, bool, error) {
 	return current, false, firstErr
 }
 
+type reopenTarget struct {
+	generation
+	found    bool
+	observed generations
+	reason   string
+}
+
+func (s *CursorReader) locate(ctx context.Context, p outbox.Position) (reopenTarget, error) {
+	ids, err := s.store.Successors(ctx, p)
+	if err != nil {
+		return reopenTarget{}, err
+	}
+	if len(ids) == 0 {
+		g, found, err := s.findGeneration(p.Generation)
+		return reopenTarget{generation: g, found: found}, err
+	}
+	// These observations were made only after the old inode lost its last
+	// link. Even a matching device/inode can now be a recycled identity.
+	files, err := s.generations()
+	if err != nil {
+		return reopenTarget{}, err
+	}
+	n, reason, err := files.successor(ids)
+	if err != nil {
+		return reopenTarget{}, err
+	}
+	if _, err = s.store.Deferred(ctx, p); err == nil {
+		reason = "generation_missing_or_truncated"
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return reopenTarget{}, err
+	}
+	return reopenTarget{generation: files[n], observed: files, reason: reason}, nil
+}
+
 func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, error)) error {
 	key := s.host + "\x00" + s.Name + "\x00" + s.Path
 	p, saved, err := s.store.Checkpoint(ctx, key)
@@ -95,11 +129,10 @@ func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, er
 	if err != nil && !fresh {
 		return err
 	}
-	target := generation{path: s.Path}
+	target := reopenTarget{generation: generation{path: s.Path}}
 	retired := retiredGeneration(p.Generation)
-	var found bool
 	if !fresh && !retired {
-		target, found, err = s.findGeneration(p.Generation)
+		target, err = s.locate(ctx, p)
 		if err != nil {
 			return err
 		}
@@ -136,13 +169,24 @@ func (s *CursorReader) open(ctx context.Context, open func(string) (*os.File, er
 	}
 	if fresh {
 		p = outbox.Position{Source: key, Generation: prefix + s.newID(), Offset: info.Size()}
-	} else if retired {
-		p, err = s.newGeneration(ctx, p, prefix, "")
+	}
+	if retired || target.observed != nil {
+		if target.observed != nil {
+			after, err := s.generations()
+			if err != nil {
+				return err
+			}
+			if !target.observed.same(after) {
+				return errors.New("log generations changed while recovering replacement")
+			}
+		}
+		p, err = s.newGeneration(ctx, p, prefix, target.reason)
 		if err != nil {
 			return err
 		}
-	}
-	if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, !fresh && !found && !retired); err != nil {
+		s.committed, s.tail = window{}, window{}
+		s.pos, s.offset = p, 0
+	} else if err = s.restoreBoundary(ctx, f, p, saved, prefix, fresh, !fresh && !target.found); err != nil {
 		return err
 	}
 	if _, err = f.Seek(s.pos.Offset, io.SeekStart); err != nil {
@@ -221,7 +265,11 @@ func (s *CursorReader) restoreBoundary(ctx context.Context, f *os.File, p outbox
 	}
 	if reason != "" {
 		s.deferred = outbox.Observation{}
-		p, err = s.newGeneration(ctx, p, prefix, reason)
+		if missing {
+			p, err = s.newGeneration(ctx, p, prefix, reason)
+		} else {
+			p, err = s.rewrite(ctx, p, prefix, 0, window{}, reason)
+		}
 		w = window{}
 	} else if saved == nil {
 		err = s.store.Initialize(ctx, p, w.digest(), fresh)
@@ -230,9 +278,6 @@ func (s *CursorReader) restoreBoundary(ctx context.Context, f *os.File, p outbox
 		return err
 	}
 	s.committed, s.tail = w, w
-	if p.Generation != s.pos.Generation {
-		s.unlinked = unlinkWindow{}
-	}
 	s.pos = p
 	s.offset = p.Offset
 	return nil
@@ -244,12 +289,12 @@ type generation struct {
 }
 
 // Generation zero is the active file. Only canonical positive numbers define archive order.
-func (s *CursorReader) generations() (map[int]generation, error) {
+func (s *CursorReader) generations() (generations, error) {
 	entries, err := os.ReadDir(filepath.Dir(s.Path))
 	if err != nil {
 		return nil, err
 	}
-	files := make(map[int]generation)
+	files := make(generations)
 	base := filepath.Base(s.Path)
 	for _, entry := range entries {
 		n := 0
@@ -265,6 +310,15 @@ func (s *CursorReader) generations() (map[int]generation, error) {
 		}
 		path := filepath.Join(filepath.Dir(s.Path), entry.Name())
 		info, err := os.Stat(path)
+		if n > 0 && os.IsNotExist(err) {
+			broken, checkErr := danglingArchive(path)
+			if checkErr != nil {
+				return nil, checkErr
+			}
+			if broken {
+				continue
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -305,11 +359,22 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 		}
 	}
 	nextNumber := 0
-	for n := range files {
-		if number < 0 && s.unlinked.successor != nil && os.SameFile(files[n].info, s.unlinked.successor) && n > nextNumber {
-			nextNumber = n
-		} else if nextNumber < n && n < number {
-			nextNumber = n
+	reason := ""
+	if number < 0 && len(s.unlinked.successors) > 0 {
+		nextNumber, reason, err = files.successor(s.unlinked.successors)
+		if err != nil {
+			return err
+		}
+	} else {
+		for n := range files {
+			if nextNumber < n && n < number {
+				nextNumber = n
+			}
+		}
+		if number < 0 {
+			reason = "rotation_order_unknown"
+		} else if number > nextNumber+1 {
+			reason = "rotation_gap"
 		}
 	}
 	chosen, exists := files[nextNumber]
@@ -343,24 +408,10 @@ func (s *CursorReader) rotate(ctx context.Context, active os.FileInfo, open func
 	if err != nil {
 		return err
 	}
-	if len(files) != len(after) {
+	if !files.same(after) {
 		return nil
 	}
-	for n, g := range files {
-		other, ok := after[n]
-		if !ok || !os.SameFile(g.info, other.info) {
-			return nil
-		}
-	}
-	reason := ""
-	switch {
-	case !s.unlinked.first.IsZero() && s.offset > s.pos.Offset:
-		reason = "incomplete_rotated_line"
-	case number < 0:
-		reason = "rotation_order_unknown"
-	case number > nextNumber+1:
-		reason = "rotation_gap"
-	case s.offset > s.pos.Offset:
+	if s.offset > s.pos.Offset && (reason == "" || s.UnlinkedAtEOF()) {
 		reason = "incomplete_rotated_line"
 	}
 	id, err := fileID(info)
@@ -499,6 +550,11 @@ func (s *CursorReader) ReadNew(ctx context.Context, appendLine func(Line) error)
 			err = s.store.Advance(ctx, s.pos, next, line.Boundary.Window, "line_too_large")
 		} else {
 			err = appendLine(line)
+			if errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota) {
+				if observeErr := s.observeOnRefusal(ctx); observeErr != nil {
+					return observeErr
+				}
+			}
 		}
 		if err != nil {
 			return err

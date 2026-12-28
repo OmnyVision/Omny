@@ -126,6 +126,12 @@ func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, cloc
 		id := generateID()
 		entry := protocol.LogEntry{SampleID: id, Host: c.host, Source: s.Name, Message: msg, Severity: logtail.DetectSeverity(msg), Clock: now.Unix(), NS: int64(now.Nanosecond())}
 		err := enqueue(ctx, c.store, c.host, "log data", id, entry, &line.Boundary, line.End)
+		// An existing observation passed the size check before the quota refusal.
+		// A newly permitted extended ID must not turn it into a permanent skip.
+		if deferred && errors.Is(err, outbox.ErrRecordTooLarge) && !protocol.ValidSampleID(id) {
+			entry.SampleID = sampleID()
+			err = enqueue(ctx, c.store, c.host, "log data", entry.SampleID, entry, &line.Boundary, line.End)
+		}
 		if !deferred && (errors.Is(err, outbox.ErrLogQuota) || errors.Is(err, outbox.ErrQueueQuota)) {
 			if saveErr := c.store.RememberLogTime(ctx, pos, outbox.Observation{Time: now, Length: length, Digest: line.Digest()}); saveErr != nil {
 				return saveErr
