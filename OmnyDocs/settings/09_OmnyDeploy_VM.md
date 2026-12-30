@@ -165,7 +165,8 @@ sudo docker-compose ps
 | omny-webservice | 8081 |
 | omny-gateway | 9091, 10162/udp |
 | omny-proxy | 10052 |
-| omny-agent | 10050 |
+
+В комплекте Compose агент доступен в [сети мониторинга](../../OmnyDeploy/README.md#доступ-к-агенту). На хосте порты агента не публикуются.
 
 > Порт 80 на monitor-01 занят существующим nginx, поэтому фронт вынесен на **808**.
 

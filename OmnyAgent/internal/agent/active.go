@@ -23,13 +23,15 @@ import (
 // Scheduler реализует активный режим: периодически запрашивает у сервера
 // список активных проверок и отправляет собранные значения.
 type Scheduler struct {
-	autonomous   bool
-	permit       protocol.LogPermit
-	serverActive string
-	hostname     string
-	hostMetadata string
-	registry     *plugin.Registry
-	log          zerolog.Logger
+	collectLogs, hasSources   bool
+	metricFailure, logFailure obstruction
+	autonomous                bool
+	permit                    protocol.LogPermit
+	serverActive              string
+	hostname                  string
+	hostMetadata              string
+	registry                  *plugin.Registry
+	log                       zerolog.Logger
 
 	checkTimeout    time.Duration
 	refreshInterval time.Duration
@@ -88,7 +90,7 @@ func NewScheduler(reg *plugin.Registry, cfg config.Config, log zerolog.Logger, s
 		}
 		direct = func(req, out any) error { return roundTrip(addr, 3*time.Second, transport, cfg.ActiveFormat, req, out) }
 	}
-	return &Scheduler{autonomous: cfg.Logs.Autonomous, directAddress: cfg.Logs.Address, exchangeLogs: direct,
+	return &Scheduler{collectLogs: cfg.Logs.Enabled, hasSources: len(cfg.Logs.Sources) > 0, autonomous: cfg.Logs.Autonomous, directAddress: cfg.Logs.Address, exchangeLogs: direct,
 		serverActive: cfg.ServerActive,
 		hostname:     cfg.Hostname,
 		hostMetadata: cfg.HostMetadata,

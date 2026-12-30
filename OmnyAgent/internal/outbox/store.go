@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,16 +14,22 @@ import (
 	"omny.dev/pkg/protocol"
 )
 
+// A single token serializes the pinned connection. Sampling can wait in
+// line with writers without polling or leaving a waiter after its deadline.
+type connectionGate chan struct{}
+
+func (g connectionGate) Lock()   { g <- struct{}{} }
+func (g connectionGate) Unlock() { <-g }
+
 type Store struct {
-	mu                    sync.Mutex // serialize transactions on the dedicated SQLite connection
-	conn                  *sql.Conn
-	limit                 int64
-	space                 chan struct{}
-	releases, logReleases atomic.Uint64
-	paused                map[string]error // last temporary admission failure per source
-	lost                  atomic.Uint64
-	firstLoss             atomic.Int64
-	sourceErrors          atomic.Uint64
+	mu                                 connectionGate
+	statusQuery                        *sql.Stmt
+	conn                               *sql.Conn
+	limit                              int64
+	space                              chan struct{}
+	releases, logReleases              atomic.Uint64
+	events                             processEvents
+	latency, metricLatency, logLatency *int64
 }
 
 // Open owns a dedicated connection so SQLite's synchronous setting applies to every commit.
@@ -91,7 +96,11 @@ func Open(ctx context.Context, db *sql.DB, limit int64) (*Store, error) {
 		conn.Close()
 		return nil, err
 	}
-	return &Store{conn: conn, limit: limit, space: make(chan struct{}, 1), paused: make(map[string]error)}, nil
+	query, err := conn.PrepareContext(ctx, statusSQL)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return &Store{mu: make(connectionGate, 1), conn: conn, statusQuery: query, limit: limit, space: make(chan struct{}, 1)}, nil
 }
 
 // Reconcile from the actual payloads, including databases last used by an older agent.
@@ -105,10 +114,10 @@ func initQueueState(ctx context.Context, conn *sql.Conn) error {
 	if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO usage VALUES ('queue_logs',0)"); err != nil {
 		return err
 	}
-	var total, logs, count int64
+	var total, logs, count, metrics int64
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(length(CAST(payload AS BLOB))),0),
 		coalesce(sum(length(CAST(payload AS BLOB))) FILTER (WHERE kind='log data'),0),
-		count(*) FILTER (WHERE kind='log data') FROM queue`).Scan(&total, &logs, &count)
+		count(*) FILTER (WHERE kind='log data'),count(*) FILTER (WHERE kind='agent data') FROM queue`).Scan(&total, &logs, &count, &metrics)
 	if err != nil {
 		return err
 	}
@@ -127,6 +136,9 @@ func initQueueState(ctx context.Context, conn *sql.Conn) error {
 	if err = migrateSuccessors(ctx, tx); err != nil {
 		return err
 	}
+	if err = initDiagnostics(ctx, tx, metrics); err != nil {
+		return err
+	}
 	if err = initDispatch(ctx, tx); err != nil {
 		return err
 	}
@@ -137,7 +149,7 @@ func (s *Store) logLimit() int64 {
 	return s.limit - (1 + (s.limit-1)/4)
 }
 
-func (s *Store) Close() error { return s.conn.Close() }
+func (s *Store) Close() error { return errors.Join(s.statusQuery.Close(), s.conn.Close()) }
 
 type Position struct {
 	Source, Generation string
@@ -156,6 +168,7 @@ func (s *Store) Position(ctx context.Context, source string) (Position, error) {
 var ErrRecordTooLarge = errors.New("record_too_large")
 
 var (
+	ErrInvalidACK = errors.New("invalid acknowledgment")
 	ErrLogQuota   = errors.New("log_quota")
 	ErrQueueQuota = errors.New("queue_quota")
 	errQuota      = errors.New("rejected quota exceeded")
@@ -311,6 +324,11 @@ func (s *Store) Apply(ctx context.Context, batch string, sent []Record, ack prot
 
 // ApplyResults reports only terminal removals committed by this transaction.
 func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse) (int, error) {
+	return s.ApplyDelivery(ctx, batch, sent, ack, time.Time{})
+}
+
+// ApplyDelivery publishes exchange latency only after the terminal rows commit.
+func (s *Store) ApplyDelivery(ctx context.Context, batch string, sent []Record, ack protocol.InfoResponse, started time.Time) (int, error) {
 	s.mu.Lock()
 	notify := false
 	defer func() {
@@ -323,7 +341,7 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		}
 	}()
 	if batch == "" || ack.Response != "success" || ack.BatchID != batch {
-		return 0, errors.New("invalid acknowledgment")
+		return 0, ErrInvalidACK
 	}
 	remaining := make(map[string]bool, len(sent))
 	for _, r := range sent {
@@ -335,10 +353,10 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 	}
 	defer tx.Rollback()
 	removed := 0
-	stored, logs := false, false
+	var stored, logs, metricACK, logACK bool
 	for _, r := range ack.Results {
 		if !remaining[r.SampleID] {
-			return 0, errors.New("unknown or duplicate sample result")
+			return 0, fmt.Errorf("%w: unknown or duplicate sample result", ErrInvalidACK)
 		}
 		delete(remaining, r.SampleID)
 		switch r.Status {
@@ -347,10 +365,10 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		case "stored":
 		case "rejected":
 			if r.Reason == "" {
-				return 0, errors.New("missing rejection reason")
+				return 0, fmt.Errorf("%w: missing rejection reason", ErrInvalidACK)
 			}
 		default:
-			return 0, errors.New("unknown result status")
+			return 0, fmt.Errorf("%w: unknown result status", ErrInvalidACK)
 		}
 		var size int64
 		var kind string
@@ -374,6 +392,8 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		}
 		if r.Status == "stored" {
 			stored = true
+			metricACK = metricACK || kind == "agent data"
+			logACK = logACK || kind == "log data"
 			if _, err := tx.ExecContext(ctx, "DELETE FROM log_ranges WHERE id=?", r.SampleID); err != nil {
 				return 0, err
 			}
@@ -404,12 +424,32 @@ func (s *Store) ApplyResults(ctx context.Context, batch string, sent []Record, a
 		removed++
 	}
 	if stored {
-		if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO state VALUES('last_success',?)", time.Now().Unix()); err != nil {
-			return 0, err
+		now := time.Now().Unix()
+		for _, key := range []struct {
+			name   string
+			update bool
+		}{
+			{"last_success", true}, {"last_success_metrics", metricACK}, {"last_success_logs", logACK},
+		} {
+			if key.update {
+				if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO state(key,value) VALUES(?,?)", key.name, now); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
 	if err := commitWrite(ctx, tx); err != nil {
 		return 0, err
+	}
+	if stored && !started.IsZero() {
+		ms := max(0, time.Since(started).Milliseconds())
+		s.latency = &ms
+		if metricACK {
+			s.metricLatency = &ms
+		}
+		if logACK {
+			s.logLatency = &ms
+		}
 	}
 	if removed > 0 {
 		if logs {
@@ -509,98 +549,4 @@ func (s *Store) advance(ctx context.Context, from, to Position, window Digest, r
 		}
 	}
 	return commitWrite(ctx, tx)
-}
-
-func (s *Store) MetricLost()  { s.lost.Add(1); s.firstLoss.CompareAndSwap(0, time.Now().Unix()) }
-func (s *Store) SourceError() { s.sourceErrors.Add(1) }
-
-// SetLogPause tracks only sources currently blocked on admission, without exposing file paths.
-func (s *Store) SetLogPause(source string, reason error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if reason == nil {
-		delete(s.paused, source)
-	} else {
-		s.paused[source] = reason
-	}
-}
-
-type Status struct {
-	QueueLimit       int64            `json:"queue_limit_bytes"`
-	MetricReserve    int64            `json:"metric_reserve_bytes"`
-	LogLimit         int64            `json:"log_limit_bytes"`
-	LogBytes         int64            `json:"pending_log_bytes"`
-	MetricBytes      int64            `json:"pending_metric_bytes"`
-	PausedSources    int              `json:"paused_log_sources"`
-	PauseReason      string           `json:"log_pause_reason"`
-	OverQueueLimit   bool             `json:"over_queue_limit"`
-	OverLogLimit     bool             `json:"over_log_limit"`
-	Bytes            int64            `json:"pending_bytes"`
-	RejectedOverflow int64            `json:"rejected_overflow"`
-	RejectedBytes    int64            `json:"rejected_bytes"`
-	Oldest           int64            `json:"oldest_age_sec"`
-	Logs             int64            `json:"pending_logs"`
-	LastSuccess      int64            `json:"last_success"`
-	Lost             uint64           `json:"lost_measurements"`
-	FirstLoss        int64            `json:"first_loss"`
-	SourceErrors     uint64           `json:"source_errors"`
-	Skips            int64            `json:"skipped_ranges"`
-	Rejected         map[string]int64 `json:"rejected_by_reason"`
-}
-
-func (s *Store) Status(ctx context.Context) (Status, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := Status{Lost: s.lost.Load(), FirstLoss: s.firstLoss.Load(), SourceErrors: s.sourceErrors.Load(), Rejected: map[string]int64{}}
-	st.QueueLimit, st.LogLimit = s.limit, s.logLimit()
-	st.MetricReserve = st.QueueLimit - st.LogLimit
-	st.PausedSources = len(s.paused)
-	for _, reason := range s.paused {
-		st.PauseReason = reason.Error()
-		if reason == ErrQueueQuota {
-			break // Total quota takes precedence if different sources hit both limits.
-		}
-	}
-	err := s.conn.QueryRowContext(ctx, `
-		SELECT
-			(SELECT bytes FROM usage WHERE bucket='queue_logs') AS pending_log_bytes,
-			(SELECT bytes FROM usage WHERE bucket='queue') AS pending_bytes,
-			(SELECT bytes FROM usage WHERE bucket='rejected') AS rejected_bytes,
-			COALESCE((SELECT MAX(0,unixepoch()-json_extract(CAST(payload AS TEXT),'$.clock'))
-			          FROM queue ORDER BY seq LIMIT 1),0) AS oldest_age_sec,
-			(SELECT logs FROM queue_stats WHERE id=1) AS pending_logs,
-			COALESCE((SELECT value FROM state WHERE key='last_success'),0) AS last_success,
-			(SELECT coalesce(sum(n),0) FROM skip_totals) +
-			CASE WHEN (SELECT user_version FROM pragma_user_version)<? THEN (SELECT count(*) FROM skips) ELSE 0 END AS skipped_ranges,
-			COALESCE((SELECT value FROM state WHERE key='rejected_overflow'),0) AS rejected_overflow
-	`, historyVersion).Scan(
-		&st.LogBytes,
-		&st.Bytes,
-		&st.RejectedBytes,
-		&st.Oldest,
-		&st.Logs,
-		&st.LastSuccess,
-		&st.Skips,
-		&st.RejectedOverflow,
-	)
-	if err != nil {
-		return st, err
-	}
-	st.MetricBytes = st.Bytes - st.LogBytes
-	st.OverLogLimit = st.LogBytes > st.LogLimit
-	st.OverQueueLimit = st.Bytes > st.QueueLimit
-	rows, err := s.conn.QueryContext(ctx, "SELECT reason,count(*) FROM rejected GROUP BY reason")
-	if err != nil {
-		return st, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var reason string
-		var n int64
-		if err := rows.Scan(&reason, &n); err != nil {
-			return st, err
-		}
-		st.Rejected[reason] = n
-	}
-	return st, rows.Err()
 }

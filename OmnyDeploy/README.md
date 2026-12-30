@@ -122,13 +122,29 @@ docker compose -f docker-compose.prod.yml ps
 | omny-gateway | 9091 | gRPC GatewayService |
 | omny-gateway | 10162/udp | SNMP traps |
 | omny-proxy | 10052 | trapper прокси |
-| omny-agent | 10050 | пассивный режим агента |
-| omny-agent | 10055 | готовность и состояние очереди |
 | omny-proxy | 10053 | готовность и состояние очереди |
 | omny-gateway | 9092 | готовность и метрики |
 | omny-logs | 8083 | чтение журналов при подключённом локальном хранилище |
 | postgres | 5432 | БД |
 | nats | 4222/8222 | Шина событий |
+
+## Доступ к агенту
+
+В сборке и готовых образах агент подключён только к проектной сети `monitoring` под именем `omny-self`. Server, Proxy и подключённый OmnyLogs сохраняют свои остальные сети. Агенту не требуется доступ к PostgreSQL. Пассивный TCP на 10050 разрешён только именам `omny-server` и `omny-proxy`. HTTP на 10055 доступен всем участникам `monitoring` без авторизации. Не подключайте к ней посторонние контейнеры.
+
+Из каталога `OmnyDeploy` в том же проекте и с тем же набором файлов Compose выполните
+
+```bash
+docker compose exec -T omny-agent wget -qO- http://localhost:10055/readyz
+docker compose exec -T omny-agent wget -qO- http://localhost:10055/status
+docker compose exec -T omny-server wget -qO- http://omny-self:10055/status
+```
+
+Ответ готовности содержит `"status":"ready"`. [Диагностика](../OmnyDocs/api/services.md#диагностика-omnyagent) показывает доставку обоих потоков. Для сетевой проверки на отдельном тестовом Docker используйте `python3 -m verify.scenarios.agent_network`.
+
+При обновлении перенесите опрос с `localhost:10050` и `localhost:10055` хоста на доверенный клиент или `docker compose exec`. Внешнему оператору дайте защищённый доступ через SSH к узлу или авторизованный шлюз в доверенной сети. Для дополнительного пассивного клиента отдельно настройте сетевой маршрут и `Server`. Список `Server` не защищает HTTP.
+
+Примените согласованный набор конфигурации и образов командой `docker compose up -d` с прежним именем проекта и теми же слоями. Для отката верните прежние файлы и образы с теми же `ServerActive`, `Hostname` и томом `agent-data`. До запуска старой конфигурации закройте её публикации правилами доступа или отдельным Compose-слоем. Повторите запуск и проверьте очередь. Не удаляйте тома.
 
 ## Первый запуск
 

@@ -28,13 +28,14 @@ OmnyAgent/
 - **Registry** — диспетчеризация ключей по плагинам.
 - **Listener** — пассивный режим: JSON + plain-fallback, `AllowKey`/`DenyKey`.
 - **Scheduler** — активный режим: `active checks` → `agent data`.
-- **Health** — `/healthz` (liveness) и `/readyz` (readiness: TCP-проверка порта `ListenPort`) на `HealthListen` (по умолчанию `:10055`).
+- HTTP на `HealthListen` показывает состояние процесса и жизненный цикл слушателя. В активном режиме [состояние очереди](../api/services.md#диагностика-omnyagent) читает один фоновый работник.
 
 ## Плагины
 
 | Плагин | Ключи |
 |--------|-------|
 | AgentPlugin | `agent.ping`, `agent.version`, `agent.hostname` |
+| Diagnostics | [Очередь, потери, задержка и ошибки плагинов](../api/services.md#ключи-агента) |
 | SystemPlugin | `system.hostname`, `system.uname`, `system.uptime`, `system.cpu.count` |
 | MemoryPlugin | `vm.memory.size[<mode>]` |
 | VFSPlugin | `vfs.fs.size[<path>,<mode>]` |

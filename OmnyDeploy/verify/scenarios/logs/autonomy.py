@@ -114,7 +114,9 @@ def configure_network(
     while agent_address.endswith(f":{server_port}"):
         server_port = logs_port()
     server["ports"].append(f"127.0.0.1:{server_port}:10051")
-    server["networks"] = {"default": {"aliases": ["server-upstream"]}}
+    # Keep monitoring in the project for cleanup after the stock restart.
+    # The two receivers use only storage and control during the outage.
+    server["networks"]["default"] = {"aliases": ["server-upstream"]}
     for network in ("control", "storage"):
         config["networks"][network] = {"name": name + "-" + network}
     services["relay"] = {
@@ -597,6 +599,10 @@ def verify():
             scenario = AutonomyScenario(project, folder, address, fingerprints)
             scenario.run()
             scenario.verify_stock_restart()
+        remaining = output(
+            "docker", "network", "ls", "-q", "--filter", f"label=com.docker.compose.project={name}"
+        )
+        require(not remaining, f"Compose networks leaked after {name}: {remaining}")
 
 
 if __name__ == "__main__":

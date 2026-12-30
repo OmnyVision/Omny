@@ -28,6 +28,6 @@ OmnyDeploy/
 - **docker-compose.yml / .prod.yml** — полный стек: postgres (TimescaleDB), nats, omny-server, omny-frontend, omny-webservice, omny-gateway, omny-proxy, omny-agent.
 - **Healthcheck** — сервисы используют `/readyz` (readiness) для `depends_on: condition: service_healthy`:
   - server `:8080/readyz`, webservice `:8081/readyz`;
-  - gateway `:9092/readyz`, proxy `:10053/readyz`, agent `:10055/readyz`.
+  - gateway `:9092/readyz`, proxy `:10053/readyz`, agent `:10055/readyz` внутри [сети мониторинга](../../OmnyDeploy/README.md#доступ-к-агенту).
 - **helm/** — минимальный chart (postgres/nats/server/frontend), readinessProbe на `/readyz`.
 - **Секреты** — через `${VAR}`/env (`POSTGRES_PASSWORD`, `JWT_SECRET`), не в YAML.

@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
@@ -57,6 +56,8 @@ func main() {
 		plugin.NewDiscoveryPlugin(),
 	)
 
+	diagnostics := &plugin.Diagnostics{Counters: reg.Counters}
+	reg.Register(diagnostics)
 	listener := agent.NewListener(reg, cfg, log)
 	listenAddr := fmt.Sprintf(":%d", cfg.ListenPort)
 	passive, err := listener.Listen(listenAddr)
@@ -95,14 +96,17 @@ func main() {
 		if err != nil {
 			log.Fatal().Err(err).Msg("initialize scheduler")
 		}
-		mux.HandleFunc("/status", statusHandler(store, sched))
+		reader := newStatusReader(store, sched, reg)
+		diagnostics.Read = reader.Read
+		mux.Handle("/status", reader)
+		workers.Go(func() { reader.Run(ctx) })
 		workers.Go(func() { sched.Run(ctx) })
 		if cfg.Logs.Enabled {
 			lc := sched.LogCollector(cfg, log, store)
 			workers.Go(func() { lc.Run(ctx) })
 		}
 	}
-	healthServer := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	healthServer := healthHTTP(ctx, mux)
 	failures := make(chan error, 2)
 	workers.Go(func() {
 		if err := listener.Serve(ctx, passive); err != nil {
@@ -130,19 +134,4 @@ func main() {
 	default:
 	}
 	log.Info().Msg("shutting down")
-}
-
-func statusHandler(store *outbox.Store, sched *agent.Scheduler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		st, err := store.Status(r.Context())
-		if err != nil {
-			http.Error(w, "queue unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			outbox.Status
-			agent.DeliveryStatus
-		}{st, sched.DeliveryStatus()})
-	}
 }

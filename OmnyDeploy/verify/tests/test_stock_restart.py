@@ -1,5 +1,6 @@
 import os
 import subprocess
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -43,6 +44,35 @@ class StockRestartTests(TestCase):
         self.assertIs(up.kwargs["env"], ps.kwargs["env"])
         self.assertEqual(up.kwargs["env"]["OMNY_LOGS_IMAGE"], "logs")
         self.assertEqual(up.kwargs["env"]["OMNY_SERVER_IMAGE"], "server")
+
+    @patch.object(autonomy, "logs_port", side_effect=[21001, 21002])
+    @patch.object(autonomy, "LogServer")
+    def test_monitoring_retained_without_bypassing_relay(self, _server, _port):
+        services = {
+            "omny-server": {
+                "networks": {"default": None, "monitoring": None},
+                "healthcheck": {},
+                "ports": [],
+            },
+            "postgres-logs": {},
+            "logs-migrate": {},
+        }
+        for name in ("omny-logs", "logs-secondary"):
+            services[name] = {
+                "networks": {"default": None, "monitoring": None},
+                "depends_on": {"omny-server": {}},
+                "environment": {},
+                "healthcheck": {"test": ["ready"]},
+                "volumes": [],
+            }
+        model = {"services": services, "networks": {"monitoring": {}}, "volumes": {}}
+        autonomy.configure_network(model, "isolated", Path("test"))
+        server = services["omny-server"]["networks"]
+        self.assertIn("monitoring", server)
+        for name in ("omny-logs", "logs-secondary"):
+            networks = set(services[name]["networks"])
+            self.assertTrue(networks.isdisjoint(server))
+            self.assertEqual(networks.intersection(services["relay"]["networks"]), {"control"})
 
     def test_partial_start(self):
         self.run_cmd.side_effect = [subprocess.TimeoutExpired("up", 1), Mock(stdout=""), None]

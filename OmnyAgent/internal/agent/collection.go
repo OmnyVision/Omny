@@ -149,6 +149,7 @@ type checkResult uint8
 const (
 	accepted checkResult = iota
 	cancelled
+	noData
 	timedOut
 	unsupportedKey
 	pluginFailed
@@ -300,7 +301,7 @@ func (s *Scheduler) finishCheck(parent, ctx context.Context, cancel context.Canc
 	if outcome == accepted {
 		id := sampleID()
 		d := protocol.AgentData{Host: s.hostname, Key: c.key, Value: value, Clock: now.Unix(), NS: int64(now.Nanosecond()), SampleID: id}
-		if err := enqueue(parent, s.store, s.hostname, "agent data", id, d, nil, 0); err != nil {
+		if err = enqueue(parent, s.store, s.hostname, "agent data", id, d, nil, 0); err != nil {
 			outcome = writeFailed
 			if parent.Err() != nil && (errors.Is(err, parent.Err()) || errors.Is(err, sql.ErrTxDone)) {
 				outcome = cancelled
@@ -308,7 +309,7 @@ func (s *Scheduler) finishCheck(parent, ctx context.Context, cancel context.Canc
 		}
 	}
 	if outcome == timedOut || outcome == unsupportedKey || outcome == pluginFailed || outcome == writeFailed {
-		s.store.MetricLost()
+		s.store.MetricLostFor(err)
 	}
 	return outcome
 }
@@ -319,6 +320,9 @@ func checkOutcome(parent, ctx context.Context, now time.Time, err error) checkRe
 	}
 	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return timedOut
+	}
+	if errors.Is(err, plugin.ErrNoData) {
+		return noData
 	}
 	if errors.Is(err, plugin.ErrUnsupported) {
 		return unsupportedKey

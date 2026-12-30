@@ -24,7 +24,7 @@ services:
       - ${LOGS_SERVER_CONFIG:?set server config}:/etc/omny/omny-server.yaml:ro
       - ${LOGS_SERVER_TLS_DIR:?set server certificate directory}:/etc/omny/tls:ro
   omny-logs:
-    networks: [default, logs-storage]
+    networks: [default, logs-storage, monitoring]
     image: ${OMNY_LOGS_IMAGE}
     restart: unless-stopped
     environment:

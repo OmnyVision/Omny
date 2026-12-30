@@ -8,7 +8,7 @@
 
 | Режим | Порт | Описание |
 |-------|------|----------|
-| Пассивный | 10050 | Сервер подключается и запрашивает значение по ключу |
+| Пассивный | 10050 внутри [сети Compose](../OmnyDeploy/README.md#доступ-к-агенту) или на отдельном узле | Сервер подключается и запрашивает значение по ключу |
 | Активный | 10051 | Агент сам подключается к серверу, получает список ключей, шлёт данные |
 
 ---
@@ -31,7 +31,7 @@
 
 | Плагин | Ключи |
 |--------|-------|
-| Agent | `agent.ping`, `agent.version`, `agent.hostname` |
+| Agent | `agent.ping`, `agent.version`, `agent.hostname` и [диагностические ключи](api/services.md#ключи-агента) |
 | System | `system.hostname`, `system.uname`, `system.uptime`, `system.cpu.count`, `system.cpu.util` |
 | Memory | `vm.memory.size[total/available/used/pused]` |
 | VFS | `vfs.fs.size[<path>,total/free/used/pfree]` |
