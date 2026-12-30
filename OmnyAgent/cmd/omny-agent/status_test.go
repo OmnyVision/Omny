@@ -16,6 +16,7 @@ import (
 	"omny.dev/agent/internal/agent"
 	"omny.dev/agent/internal/config"
 	"omny.dev/agent/internal/outbox"
+	"omny.dev/agent/internal/plugin"
 	"omny.dev/pkg/protocol"
 )
 
@@ -35,8 +36,8 @@ func TestQuotaStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := statusHandler(q, sched)
-	read := func() map[string]any {
+
+	read := func(handler *statusReader) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
@@ -58,7 +59,9 @@ func TestQuotaStatus(t *testing.T) {
 	}
 	q.SetLogPause("active", err)
 	q.SetLogPause("quiet", nil)
-	values := read()
+	handler, stop := startStatus(t, q, sched)
+	defer stop()
+	values := read(handler)
 	for k, want := range map[string]any{"queue_limit_bytes": 8.0, "metric_reserve_bytes": 2.0, "log_limit_bytes": 6.0,
 		"pending_bytes": 7.0, "pending_metric_bytes": 1.0, "pending_log_bytes": 6.0, "paused_log_sources": 1.0, "log_pause_reason": "log_quota",
 		"delivery": "waiting_for_schedule", "log_route": "waiting_for_schedule", "log_route_reason": "", "skipped_ranges": 0.0, "lost_measurements": 0.0, "source_errors": 0.0, "pending_logs": 1.0} {
@@ -67,7 +70,7 @@ func TestQuotaStatus(t *testing.T) {
 		}
 	}
 	q.SetLogPause("active", nil)
-	values = read()
+	values = read(handler)
 	if values["paused_log_sources"] != 0.0 || values["log_pause_reason"] != "" {
 		t.Fatal(values)
 	}
@@ -99,7 +102,8 @@ func TestLogRouteStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			handler := statusHandler(q, sched)
+			handler, stop := startStatus(t, q, sched)
+			defer stop()
 			read := func() agent.DeliveryStatus {
 				t.Helper()
 				w := httptest.NewRecorder()
@@ -163,4 +167,68 @@ func TestLogRouteStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIS11StatusContract(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, db)
+	q, err := outbox.Open(ctx, db, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkClose(t, q)
+	sched, err := agent.NewScheduler(nil, config.Default(), zerolog.Nop(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, stop := startStatus(t, q, sched)
+	defer stop()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
+	const legacy = `{"queue_limit_bytes":1024,"metric_reserve_bytes":256,"log_limit_bytes":768,
+ "pending_log_bytes":0,"pending_metric_bytes":0,"paused_log_sources":0,"log_pause_reason":"",
+ "over_queue_limit":false,"over_log_limit":false,"pending_bytes":0,"rejected_overflow":0,
+ "rejected_bytes":0,"oldest_age_sec":0,"pending_logs":0,"last_success":0,"lost_measurements":0,
+ "first_loss":0,"source_errors":0,"skipped_ranges":0,"rejected_by_reason":{},
+ "delivery":"waiting_for_schedule","log_route":"waiting_for_schedule","log_route_reason":""}`
+	var old, got map[string]json.RawMessage
+	var typed struct {
+		outbox.Status
+		agent.DeliveryStatus
+	}
+	if json.Unmarshal([]byte(legacy), &old) != nil || json.Unmarshal(w.Body.Bytes(), &got) != nil || json.Unmarshal(w.Body.Bytes(), &typed) != nil || w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	for k, v := range old {
+		if string(got[k]) != string(v) {
+			t.Errorf("%s = %s want %s", k, got[k], v)
+		}
+	}
+	for _, k := range []string{"logs", "metrics"} {
+		var stream map[string]json.RawMessage
+		if err := json.Unmarshal(got[k], &stream); err != nil {
+			t.Fatal(err)
+		}
+		for field, v := range map[string]string{"last_ack": "null", "ack_scope": "null", "pending": "0", "pending_bytes": "0", "oldest_age_sec": "0", "quota_used_pct": "0", "latency_ms": "null"} {
+			if string(stream[field]) != v {
+				t.Errorf("%s.%s=%s", k, field, stream[field])
+			}
+		}
+	}
+	var age int64
+	if string(got["stale"]) != "false" || json.Unmarshal(got["snapshot_age_ms"], &age) != nil || age < 0 || age >= 1000 || typed.Rejected == nil {
+		t.Fatal(w.Body)
+	}
+}
+
+func startStatus(t *testing.T, q *outbox.Store, s *agent.Scheduler) (*statusReader, func()) {
+	r := newStatusReader(q, s, plugin.NewRegistry())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	return r, func() { cancel(); <-done }
 }

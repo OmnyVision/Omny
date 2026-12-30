@@ -96,10 +96,10 @@ def check_delivery(folder):
     build = ("docker-compose.yml", "docker-compose.logs.yml")
     ingest = (*build, "docker-compose.logs-ingest.yml")
     for files, count in (
-        (FILES[:2], 12),
-        (build, 16),
-        (ingest, 18),
-        ((*ingest, "docker-compose.logs-autonomy.yml"), 18),
+        (FILES[:2], 10),
+        (build, 14),
+        (ingest, 16),
+        ((*ingest, "docker-compose.logs-autonomy.yml"), 16),
     ):
 
         def load(project, paths):
@@ -124,10 +124,23 @@ def check_delivery(folder):
             other = target["services"][key]
             for attr in ("image", "networks", "volumes", "healthcheck", "depends_on", "command"):
                 require(service.get(attr) == other.get(attr), f"{key} changed {attr}")
+        services = source["services"]
+        agent = services["omny-agent"]
+        require(not agent.get("ports"), "agent ports published")
+        require(set(agent["networks"]) == {"monitoring"}, "agent network")
+        require("omny-self" in agent["networks"]["monitoring"]["aliases"], "missing DNS alias")
+        require("http://localhost:10055/readyz" in agent["healthcheck"]["test"], "agent readiness")
         require(
-            "omny-self" in target["services"]["omny-agent"]["networks"]["default"]["aliases"],
-            "missing DNS alias",
+            any(
+                v.get("source") == "agent-data" and v["target"] == "/var/lib/omny-agent"
+                for v in agent["volumes"]
+            ),
+            "agent queue mount",
         )
+        peers = {k for k, v in services.items() if "monitoring" in v["networks"]}
+        require(peers == {"omny-agent", "omny-server", "omny-proxy", "omny-logs"}, "agent peers")
+        for peer in peers - {"omny-agent"}:
+            require("default" in services[peer]["networks"], f"{peer} missing default")
         print("config", files, count, "-> 0", flush=True)
 
 

@@ -37,21 +37,101 @@ Liveness возвращает HTTP 200 и `{"status":"ok"}`. Readiness возв�
 
 `GET /metrics` OmnyServer возвращает `text/plain; version=0.0.4` для Prometheus. Среди рядов — `omny_uptime_seconds`, `omny_values_processed`, `omny_ingest_duplicates_total`, `omny_ingest_retries_total`, `omny_ingest_rejected_total` и `omny_polls_failed`.
 
-**Agent, GET /status.** HTTP 200, объект JSON без обёртки result. При ошибке чтения очереди — HTTP 503 с текстом `queue unavailable`.
+### Диагностика OmnyAgent
+
+`GET /status` доступен при заданном `ServerActive`. Пассивный процесс возвращает 404 и не открывает SQLite. Проверка `/healthz` отражает жизнь процесса. Для `/readyz` агент проверяет контекст работающего локального слушателя после открытия обоих сокетов. При остановке, пока HTTP ещё доступен, возможен ответ 503. Проверка не открывает новое TCP-соединение. Сбой получателя, занятая БД или заполненная очередь сами по себе не снимают готовность.
+
+Фоновый читатель запускается сразу и через 250 мс после каждой попытки. Бюджет выборки 120 мс включает ожидание соединения, для SQLite на время чтения задан `busy_timeout` 40 мс. Первая HTTP-выборка ждёт до 150 мс. Одновременно обслуживаются до 16 запросов статуса. HTTP ограничивает чтение заголовков двумя секундами, весь запрос и запись ответа тремя секундами каждый, простой keep-alive 15 секундами.
+
+При успехе возвращается плоский JSON. `snapshot_at` — время начала последней успешной выборки в Unix-секундах, `snapshot_age_ms` — её возраст в миллисекундах перед кодированием. На момент выдачи возраст меньше 1000 мс, `stale` всегда false. При ошибке чтения, истечении срока, отсутствии снимка или перегрузке статус возвращает HTTP 503 с текстовым телом `queue unavailable` и переводом строки. Сохраните последнее наблюдение отдельно и отметьте разрыв в данных. Паузы, маршрут, потеря и счётчики плагинов считываются при обращении и могут опережать выборку SQLite на её возраст.
+
+Пример ответа после успешной доставки
 
 ```json
-{"queue_limit_bytes":268435456,"metric_reserve_bytes":67108864,"log_limit_bytes":201326592,"pending_log_bytes":0,"pending_metric_bytes":0,"paused_log_sources":0,"log_pause_reason":"","over_queue_limit":false,"over_log_limit":false,"pending_bytes":0,"rejected_bytes":0,"rejected_overflow":0,"oldest_age_sec":0,"pending_logs":0,"last_success":1795840089,"lost_measurements":0,"first_loss":0,"source_errors":0,"skipped_ranges":0,"rejected_by_reason":{},"delivery":"ready","log_route":"conflict","log_route_reason":"address_mismatch"}
+{
+  "queue_limit_bytes": 1024, "metric_reserve_bytes": 256, "log_limit_bytes": 768,
+  "pending_log_bytes": 0, "pending_metric_bytes": 0, "paused_log_sources": 0,
+  "log_pause_reason": "", "over_queue_limit": false, "over_log_limit": false,
+  "pending_bytes": 0, "rejected_bytes": 0, "rejected_overflow": 0,
+  "oldest_age_sec": 0, "pending_logs": 0, "last_success": 1800000000,
+  "lost_measurements": 0, "first_loss": 0, "source_errors": 0, "skipped_ranges": 0,
+  "rejected_by_reason": {}, "delivery": "ready", "log_route": "proxy", "log_route_reason": "",
+  "snapshot_at": 1800000001, "snapshot_age_ms": 52, "stale": false,
+  "quota_used_pct": 0, "delivery_latency_ms": 12, "plugin_errors": 0, "plugin_timeouts": 0,
+  "metrics": {
+    "state": "idle", "reason": "", "pending": 0, "pending_bytes": 0, "oldest_age_sec": 0,
+    "last_ack": 1800000000, "ack_scope": "next_hop", "latency_ms": 12, "quota_used_pct": 0,
+    "blocked_since": null, "blocked_for_sec": 0, "stalled": false, "recent_loss": ""
+  },
+  "logs": {
+    "state": "idle", "reason": "", "pending": 0, "pending_bytes": 0, "oldest_age_sec": 0,
+    "last_ack": 1799999998, "ack_scope": "next_hop", "latency_ms": 8, "quota_used_pct": 0,
+    "blocked_since": null, "blocked_for_sec": 0, "stalled": false, "recent_loss": "",
+    "collection_enabled": true, "paused_sources": 0, "pause_reason": "", "pause_for_sec": 0
+  }
+}
 ```
+
+Фрагмент при повторе доставки журналов и одновременной паузе чтения
+
+```json
+{"logs":{"state":"degraded","reason":"retry","pending":3,"pending_bytes":720,"oldest_age_sec":110,
+"last_ack":null,"ack_scope":null,"latency_ms":null,"quota_used_pct":93.75,
+"blocked_since":1800000000,"blocked_for_sec":85,"stalled":false,"recent_loss":"",
+"collection_enabled":true,"paused_sources":1,"pause_reason":"log_quota","pause_for_sec":12}}
+```
+
+Фрагмент после перезапуска, до нового обмена
+
+```json
+{"last_success":1800000000,"lost_measurements":0,"first_loss":0,"delivery_latency_ms":null,
+"metrics":{"last_ack":1800000000,"ack_scope":"next_hop","latency_ms":null},
+"logs":{"last_ack":null,"ack_scope":null,"latency_ms":null}}
+```
+
+#### Как читать потоки
+
+- `pending` считает все ожидающие записи, включая отложенные повторы и журналы без действующего разрешения. `pending_bytes` учитывает сериализованные данные. Возраст головы берётся по минимальному `seq` из исходного `clock` в Unix-секундах. Пустая очередь и будущее время дают 0, отсутствие целочисленного времени у непустого потока даёт null. Общий `oldest_age_sec` сохраняет прежний 0 при отсутствии времени.
+- `last_ack` — локальное время в Unix-секундах, записанное при применении `stored` в успешно зафиксированной транзакции. `next_hop` подтверждает только ближайшего получателя. Прокси может ещё доставлять запись дальше. До первого доказанного ACK время и область равны null. Несколько фиксаций могут иметь одну секунду. `retry`, пропуск результата и `rejected` время не обновляют. Последний освобождает очередь и учитывается в диагностике отказов.
+- `latency_ms` и общий `delivery_latency_ms` измеряют последний успешный обмен соответствующего потока и последний среди обоих потоков от начала обмена до фиксации включительно. До первого такого обмена после запуска возвращается null.
+- Общий процент и процент метрик равны 100 × соответствующий объём / `queue_limit_bytes`. Для логов знаменатель равен `log_limit_bytes`. Резерв метрик равен четверти лимита с округлением вверх. Метрики могут занять всю очередь. Нулевой знаменатель даёт null, снижение предела допускает более 100%. Флаги превышения включаются строго выше предела. Следующая строка может не поместиться раньше.
+- `disabled` означает выключенный сбор (`collection_disabled`) или отсутствие источников (`no_sources`) без остатка. При остатке доставка продолжается. `collection_enabled` отражает настройку сбора. При доступном маршруте и пустом потоке нормальное состояние — `idle`, с остатком — `pending`.
+- `degraded` показывает первую активную причину в порядке приоритета. Сначала проверяются маршрут и допуск (`waiting_for_schedule`, `waiting_for_sample_results`, `unsupported`, причина `conflict`, `waiting_for_permit`). Затем идут ошибки отправки непустого потока (`network`, `timeout`, `refused`, `invalid_ack`, `storage_error`, `retry`, `missing_results`, `rejected`), пауза, свежее событие и застой. Пауза и `stalled` видны и при другой основной причине. После полного успешного ответа ошибка попытки снимается, при опустошении она перестаёт влиять на состояние.
+- `blocked_since` — Unix-секунда начала текущей причины по наблюдениям процесса или null. `blocked_for_sec` и `pause_for_sec` — прошедшие целые секунды. Для нескольких файлов берётся старейшая непрерывная пауза, смена квоты её не обнуляет. Для маршрута и головы отсчёт начинается с первого наблюдения в процессе. `stalled` включается через 120 секунд без смены непустой головы даже при подтверждениях новых записей. Это один обычный период обновления расписания и два максимальных интервала повтора по 60 секунд. Начало застоя датируется пересечением порога.
+- `recent_loss` хранит последнюю причину в течение 60 секунд после последнего события, включая пустую очередь. Для метрик это `measurement_lost`, `record_too_large` или `queue_quota`. Для журналов — `source_error` или `record_too_large` при зафиксированном пропуске. Ошибка чтения сама по себе не доказывает потерю строки. Интервалы в процессе измеряются монотонными часами. После перезапуска паузы и интервалы наблюдаются заново.
+
+#### Ключи агента
+
+Все ключи принимаются без параметров, подчиняются обычным правилам доступа и читают локальные данные. Нет данных — пассивный ответ `ZBX_NOTSUPPORTED` с пояснением, в активном режиме пропуск до следующего планового запуска без увеличения потерь. При недоступной выборке SQLite работают локальные счётчики. В полностью пассивном режиме доступны только два счётчика плагинов.
+
+| Ключ | Значение |
+|---|---|
+| `agent.queue.size` | `pending_bytes` без отказов и служебных страниц |
+| `agent.queue.util` | `quota_used_pct` без знака процента |
+| `agent.queue.oldest` | Общий `oldest_age_sec` |
+| `agent.metrics.lost` | `lost_measurements` с запуска |
+| `agent.logs.pending` | `pending_logs` в записях |
+| `agent.delivery.latency` | `delivery_latency_ms` |
+| `agent.plugin.errors` | `plugin_errors` с запуска |
+| `agent.plugin.timeouts` | `plugin_timeouts` с запуска |
+
+Учитывается один исход принятого активного или пассивного вызова. Истечение бюджета исполнения учитывается отдельно от прочих ошибок. Ожидание слота, неизвестный ключ, отсутствие данных, отмена и повторная выдача опоздавшего результата счётчики не увеличивают. `first_loss`, потери, ошибки чтения и счётчики плагинов сбрасываются при перезапуске.
+
+При обновлении агент сверяет агрегаты по содержимому очереди и создаёт индекс по виду и порядку. Старый общий успех не переносится в оба потока. При откате сохраните тот же каталог, адрес и имя получателя. Старый писатель сохраняет точность количества записей через триггеры, но обновляет только общее время. При повторном обновлении раздельные времена показывают последние подтверждения, известные новой версии, с пробелом на время отката.
+
+#### Общие поля
 
 `delivery` отражает готовность метрик и принимает `waiting_for_schedule`, `waiting_for_sample_results` или `ready`. `pending_bytes` и `rejected_bytes` показывают размер очередей. `last_success` и `first_loss` — Unix-секунды. `rejected_by_reason` группирует сохранённые отказы по причине. `rejected_overflow` — накопительный счётчик отказов получателя, для которых не хватило квоты на сохранение диагностики. Счётчик сохраняется в SQLite после перезапуска.
 
-`log_route` показывает, куда текущий планировщик может отправлять логи. До получения расписания он сообщает `waiting_for_schedule`, без ACK метрик — `waiting_for_sample_results`, без ACK логов — `unsupported`. Маршрут `direct` ведёт на OmnyLogs по mTLS, `proxy` — на OmnyProxy через `ServerActive`. При `conflict` поле `log_route_reason` содержит `missing_local_address` (локальный адрес пуст), `address_mismatch` (адреса различаются) или `direct_transport_unavailable` (нет подготовленного прямого клиента). Во всех остальных состояниях причина пуста.
+`log_route` показывает, куда текущий планировщик может отправлять логи. До получения расписания он сообщает `waiting_for_schedule`, без ACK метрик — `waiting_for_sample_results`, без ACK логов — `unsupported`. Маршрут `direct` ведёт на OmnyLogs по mTLS, `proxy` — через `ServerActive`. При `conflict` поле `log_route_reason` содержит `missing_local_address` (локальный адрес пуст), `address_mismatch` (адреса различаются) или `direct_transport_unavailable` (нет подготовленного прямого клиента). Во всех остальных состояниях причина пуста.
 
 `skipped_ranges` — целочисленная сумма событий пропуска за время жизни локальной БД, включая границы смены поколения с неизвестным объёмом потерь. Сумма хранится по группам причин в `skip_totals`. Таблица `skips` содержит только последние 1024 события, уже включённые в итог. При обнаруженной перезаписи `copytruncate_rewrite` диапазон `[offset, offset)` относится к прежнему поколению. По этому счётчику нельзя определить число утраченных байтов или строк. При видимом уменьшении открытого файла потеря ранее прочитанного фрагмента даёт одну отметку `incomplete_rotated_line` на подтверждённой границе старого поколения. Если незавершённой строки не было, счётчик не меняется.
 
 `pending_metric_bytes` и `pending_log_bytes` в сумме дают `pending_bytes`. `queue_limit_bytes` задаёт общий предел, `metric_reserve_bytes` — резерв для метрик, `log_limit_bytes` — предельный объём логов. `over_queue_limit` и `over_log_limit` показывают **превышение** соответствующего предела, включая старую БД с выключенным сбором. `paused_log_sources` считает источники, ожидающие места после последней попытки чтения. `log_pause_reason` принимает `queue_quota` при нехватке общего места, `log_quota` при исчерпании доли логов или пустую строку при отсутствии паузы. Когда причины различаются, отображается `queue_quota`. Ожидание между повторами и само получение ACK не сбрасывают паузу. При следующей попытке чтения причина обновляется при новом отказе по квоте и снимается при возобновлении чтения, другой ошибке или остановке сборщика. Штатная пауза сохраняет позицию и не увеличивает `source_errors` и `skipped_ranges`. Readiness проверяет listener.
 
-**Proxy, GET /status.** HTTP 200. `config_id` обозначает загруженный снимок. `queue` — число записей, `oldest_age_sec` — возраст старшей записи, `last_success` — время успешной доставки. Счётчики показывают пропуски опросов и ошибки сбора или отправки.
+### Состояние OmnyProxy
+
+`GET /status`. HTTP 200. `config_id` обозначает загруженный снимок. `queue` — число записей, `oldest_age_sec` — возраст старшей записи, `last_success` — время успешной доставки. Счётчики показывают пропуски опросов и ошибки сбора или отправки.
 
 ```json
 {"queue":0,"spool_files":0,"spool_bytes":50,"unconfirmed_bytes":0,"service_bytes":50,"rejected":0,"oldest_age_sec":0,"config_id":"a578ca51d3f2b003","missed_polls":0,"send_failures":0,"last_success":1795840081,"poll_failures":0}

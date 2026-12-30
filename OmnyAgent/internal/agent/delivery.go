@@ -64,6 +64,9 @@ func (s *Scheduler) deliverBatch(ctx context.Context, kind string) (bool, error)
 	}
 	d, budget := envelope(s.hostname, kind, sampleID())
 	batch, err := s.store.NextBatch(ctx, kind, budget, allowed.prefix)
+	if err != nil && ctx.Err() == nil {
+		s.observeFailure(kind, "storage_error")
+	}
 	if err != nil || len(batch.Records) == 0 {
 		return false, err
 	}
@@ -77,6 +80,9 @@ func (s *Scheduler) deliverBatch(ctx context.Context, kind string) (bool, error)
 		return stopDelivery(err)
 	}
 	if err := s.store.Attempt(ctx, batch.Records); err != nil {
+		if ctx.Err() == nil {
+			s.observeFailure(kind, "storage_error")
+		}
 		return false, err
 	}
 	for _, r := range batch.Records {
@@ -87,10 +93,17 @@ func (s *Scheduler) deliverBatch(ctx context.Context, kind string) (bool, error)
 		return stopDelivery(err)
 	}
 	var ack protocol.InfoResponse
+	started := time.Now()
 	if err := exchange(d, &ack); err != nil {
+		if ctx.Err() == nil && !errors.Is(err, errAdmissionChanged) {
+			s.observeFailure(kind, exchangeReason(err))
+		}
 		return stopDelivery(err)
 	}
-	removed, err := s.store.ApplyResults(ctx, d.Batch, batch.Records, ack)
+	removed, err := s.store.ApplyDelivery(ctx, d.Batch, batch.Records, ack, started)
+	if ctx.Err() == nil {
+		s.observeFailure(kind, ackReason(ack, len(batch.Records), err))
+	}
 	return batch.Stop != outbox.Exhausted && removed > 0, err
 }
 

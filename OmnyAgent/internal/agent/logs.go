@@ -138,7 +138,11 @@ func (c *LogCollector) readAt(ctx context.Context, s *logtail.CursorReader, cloc
 			}
 		}
 		if errors.Is(err, outbox.ErrRecordTooLarge) {
-			return c.store.Advance(ctx, pos, line.Boundary.At(line.End), line.Boundary.Window, "record_too_large")
+			err := c.store.Advance(ctx, pos, line.Boundary.At(line.End), line.Boundary.Window, "record_too_large")
+			if err == nil {
+				c.store.OversizedLog()
+			}
+			return err
 		}
 		return err
 	})

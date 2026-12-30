@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // ErrUnsupported возвращается, когда ни один плагин не обрабатывает ключ.
@@ -19,7 +21,8 @@ type Plugin interface {
 
 // Registry направляет ключи элементов данных зарегистрированным плагинам.
 type Registry struct {
-	byKey map[string]registeredPlugin
+	byKey            map[string]registeredPlugin
+	errors, timeouts atomic.Uint64
 }
 
 type registeredPlugin struct {
@@ -52,14 +55,24 @@ func (r *Registry) Register(p Plugin) {
 
 // Call publishes its result by closing done only after the plugin releases its slot.
 type Call struct {
-	done  chan struct{}
-	value string
-	err   error
+	registry *Registry
+	once     sync.Once
+	done     chan struct{}
+	value    string
+	err      error
 }
 
 func (c *Call) Done() <-chan struct{} { return c.done }
 
-func (c *Call) Wait(ctx context.Context) (string, error) {
+func (c *Call) Wait(ctx context.Context) (value string, err error) {
+	defer c.once.Do(func() {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			c.registry.timeouts.Add(1)
+		case err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrUnsupported) && !errors.Is(err, ErrNoData):
+			c.registry.errors.Add(1)
+		}
+	})
 	select {
 	case <-c.done:
 		return c.value, c.err
@@ -90,10 +103,13 @@ func (r *Registry) start(ctx context.Context, key string, wait bool) (*Call, err
 	if !ok {
 		return nil, ErrUnsupported
 	}
-	return p.start(ctx, name, params, wait)
+	if _, diagnostic := p.Plugin.(*Diagnostics); diagnostic && key != name {
+		return nil, ErrUnsupported
+	}
+	return p.start(ctx, r, name, params, wait)
 }
 
-func (p registeredPlugin) start(ctx context.Context, key string, params []string, wait bool) (*Call, error) {
+func (p registeredPlugin) start(ctx context.Context, r *Registry, key string, params []string, wait bool) (*Call, error) {
 	if wait {
 		select {
 		case p.slots <- struct{}{}:
@@ -107,7 +123,7 @@ func (p registeredPlugin) start(ctx context.Context, key string, params []string
 			return nil, nil
 		}
 	}
-	c := &Call{done: make(chan struct{})}
+	c := &Call{registry: r, done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
 		defer func() { <-p.slots }()

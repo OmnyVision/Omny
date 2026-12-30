@@ -30,12 +30,9 @@ CGO_ENABLED=1 go build -o omny-agent ./cmd/omny-agent
 ./omny-agent -config omny-agent.yaml
 ```
 
-Проверка: `printf '{"request":"agent.ping"}\n' | nc localhost 10050` → `{"response":"1"}`.
+Для локального слушателя, если `Server` разрешает loopback, команда `printf '{"request":"agent.ping"}\n' | nc localhost 10050` возвращает `{"response":"1"}`.
 
-Health-эндпоинты:
-
-- `GET /healthz` — liveness (процесс жив);
-- `GET /readyz` — readiness: пассивный listener принимает соединения (TCP-проверка порта `ListenPort`).
+`GET /healthz` проверяет жизнь процесса, `GET /readyz` учитывает запуск и остановку локального слушателя без пробного подключения. Для активного режима используйте [диагностику очереди и ключи](../api/services.md#диагностика-omnyagent). В Compose опрос доступен в [сети мониторинга](../../OmnyDeploy/README.md#доступ-к-агенту).
 
 `HealthListen` — адрес HTTP health/readiness сервера (по умолчанию `:10055`).
 
@@ -46,7 +43,7 @@ Health-эндпоинты:
 - `Hostname` — уникальное имя хоста (для авторегистрации).
 - `HostMetadata` — метаданные для авторегистрации (`linux nginx`).
 - `AllowKey`/`DenyKey` — ограничение доступных ключей.
-- `HealthListen` — HTTP health/readiness (liveness `/healthz`, readiness `/readyz` проверяет порт `ListenPort`).
+- `HealthListen` — адрес HTTP для `/healthz`, `/readyz` и активного `/status`. Ограничьте доступ на сетевом уровне.
 - **TLS/PSK** — реализованы: `TLSConnect`/`TLSAccept` (`unencrypted`|`omny_psk`|`cert`), `TLSPSKIdentity` + `TLSPSKFile`/`TLSPSKEnv` (секрет через ссылку), `TLSCertFile`/`TLSKeyFile`/`TLSCAFile`. `Profile: production` требует `omny_psk`/`cert`.
 - Запуск под непривилегированным пользователем, systemd-юнит.
 
